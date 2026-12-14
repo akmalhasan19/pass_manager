@@ -21,7 +21,12 @@ export default tseslint.config(
   },
   {
     // Test files: allow console.log for performance output, require() for helpers
-    files: ['tests/**/*.{ts,tsx}', 'scripts/**/*.js'],
+    files: [
+      'tests/**/*.{ts,tsx}',
+      'scripts/**/*.js',
+      'browser-extension/tests/**/*.{ts,tsx}',
+      'browser-extension/scripts/**/*.{ts,tsx}',
+    ],
     rules: {
       'no-console': 'off',
       '@typescript-eslint/no-require-imports': 'off',

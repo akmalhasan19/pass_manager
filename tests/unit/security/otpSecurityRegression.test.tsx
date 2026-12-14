@@ -19,7 +19,12 @@ import OtpSection from '../../../src/renderer/components/otp/OtpSection';
 vi.mock('framer-motion', () => ({
   motion: {
     div: React.forwardRef((props: Record<string, unknown>, ref: React.Ref<HTMLDivElement>) => {
-      const { initial, animate, exit, transition, layout, ...rest } = props;
+      const rest = { ...props };
+      delete rest.initial;
+      delete rest.animate;
+      delete rest.exit;
+      delete rest.transition;
+      delete rest.layout;
       return <div ref={ref} {...rest} />;
     }),
   },
@@ -66,7 +71,12 @@ vi.mock('../../../src/renderer/components/ui/Modal', () => ({
     isOpen: boolean;
     children: React.ReactNode;
     ariaLabel?: string;
-  }) => (isOpen ? <div role="dialog" aria-label={ariaLabel}>{children}</div> : null),
+  }) =>
+    isOpen ? (
+      <div role="dialog" aria-label={ariaLabel}>
+        {children}
+      </div>
+    ) : null,
 }));
 
 vi.mock('../../../src/renderer/components/otp/QrScannerModal', () => ({
@@ -171,9 +181,7 @@ describe('OTP Security Regression Tests', () => {
   // =========================================================================
   describe('1. OTP secret must not appear in rendered DOM', () => {
     it('OtpWidget does not render the OTP secret in any DOM text content', async () => {
-      const { container } = render(
-        <OtpWidget itemId="item-1" config={{ ...DEFAULT_CONFIG }} />,
-      );
+      const { container } = render(<OtpWidget itemId="item-1" config={{ ...DEFAULT_CONFIG }} />);
       await flush();
 
       const fullText = container.textContent || '';
@@ -191,9 +199,7 @@ describe('OTP Security Regression Tests', () => {
     });
 
     it('OtpWidget does not include the secret in accessible labels or aria attributes', async () => {
-      const { container } = render(
-        <OtpWidget itemId="item-2" config={{ ...DEFAULT_CONFIG }} />,
-      );
+      const { container } = render(<OtpWidget itemId="item-2" config={{ ...DEFAULT_CONFIG }} />);
       await flush();
 
       const allElements = container.querySelectorAll('*');
@@ -212,9 +218,7 @@ describe('OTP Security Regression Tests', () => {
     });
 
     it('OtpWidget does not expose secret in innerHTML or outerHTML', async () => {
-      const { container } = render(
-        <OtpWidget itemId="item-3" config={{ ...DEFAULT_CONFIG }} />,
-      );
+      const { container } = render(<OtpWidget itemId="item-3" config={{ ...DEFAULT_CONFIG }} />);
       await flush();
 
       expect(container.innerHTML).not.toContain(SECRET);
@@ -316,9 +320,7 @@ describe('OTP Security Regression Tests', () => {
     });
 
     it('localStorage does not contain OTP secrets after widget lifecycle', async () => {
-      const { unmount } = render(
-        <OtpWidget itemId="item-9" config={{ ...DEFAULT_CONFIG }} />,
-      );
+      const { unmount } = render(<OtpWidget itemId="item-9" config={{ ...DEFAULT_CONFIG }} />);
       await flush();
 
       unmount();

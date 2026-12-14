@@ -2,11 +2,11 @@
   "version": 1,
   "vaults": [
     {
-      "id": "b766a188-6f79-4905-81c6-d962afb66ff5",
+      "id": "a1cd3e3a-3621-4bd2-bdf7-8da40876bc64",
       "name": "Vault Alpha",
-      "databasePath": "C:\\Users\\user\\pass_manager\\test-data\\vault-isolation\\vaults\\vault-b766a188-6f79-4905-81c6-d962afb66ff5.db",
-      "createdAt": 1781927914253,
-      "lastOpenedAt": 1781927917645,
+      "databasePath": "C:\\Users\\yourlilsan\\pass_manager\\test-data\\vault-isolation\\vaults\\vault-a1cd3e3a-3621-4bd2-bdf7-8da40876bc64.db",
+      "createdAt": 1797258840645,
+      "lastOpenedAt": 1797258844987,
       "lastOpenedVersion": "0.1.0",
       "description": null,
       "color": null,
@@ -16,11 +16,11 @@
       "isCustomLocation": false
     },
     {
-      "id": "0f42fe74-a333-4fd7-9b61-0d0fa3b2557f",
+      "id": "337feb4e-ce80-4963-974f-08a13a54a4ba",
       "name": "Vault Beta",
-      "databasePath": "C:\\Users\\user\\pass_manager\\test-data\\vault-isolation\\vaults\\vault-0f42fe74-a333-4fd7-9b61-0d0fa3b2557f.db",
-      "createdAt": 1781927915684,
-      "lastOpenedAt": 1781927918476,
+      "databasePath": "C:\\Users\\yourlilsan\\pass_manager\\test-data\\vault-isolation\\vaults\\vault-337feb4e-ce80-4963-974f-08a13a54a4ba.db",
+      "createdAt": 1797258842452,
+      "lastOpenedAt": 1797258845916,
       "lastOpenedVersion": "0.1.0",
       "description": null,
       "color": null,

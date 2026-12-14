@@ -28,13 +28,13 @@ export default function OtpOnboardingBanner(): React.ReactElement | null {
   return (
     <div
       role="status"
-      className="mx-4 mb-4 rounded-xl border border-primary/20 bg-primary/5 p-4 dark:border-primary/30 dark:bg-primary/10"
+      className="border-primary/20 bg-primary/5 dark:border-primary/30 dark:bg-primary/10 mx-4 mb-4 rounded-xl border p-4"
     >
       <div className="flex items-start gap-3">
-        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10">
+        <div className="bg-primary/10 mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className="h-4 w-4 text-primary"
+            className="text-primary h-4 w-4"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"

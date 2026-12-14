@@ -47,36 +47,20 @@ vi.mock('electron', () => ({
   },
 }));
 
-import {
-  detectKdfMigrationCandidate,
-  getVaultAuthPath,
-} from '@main/file-system/vaultAuthStorage';
-import {
-  unlockVault,
-  clearKeys,
-} from '@main/ipc/authHandlers';
-import {
-  closeDatabase,
-  initializeSqlJs,
-  getActiveVaultId,
-} from '@main/database/connection';
+import { detectKdfMigrationCandidate, getVaultAuthPath } from '@main/file-system/vaultAuthStorage';
+import { unlockVault, clearKeys } from '@main/ipc/authHandlers';
+import { closeDatabase, initializeSqlJs } from '@main/database/connection';
 import {
   createVault,
   invalidateRegistryCache,
   resolveVaultDatabasePath,
 } from '@main/file-system/vaultRegistry';
-import {
-  generateSalt,
-  hashKeyForVerification,
-  deriveMasterKey,
-} from '@main/crypto/keyDerivation';
+import { generateSalt, hashKeyForVerification, deriveMasterKey } from '@main/crypto/keyDerivation';
 import { KDF_VERSION } from '@shared/constants';
 import type { AuthMetadata } from '@shared/types';
 
 const MASTER_PASSWORD = 'MyStr0ng!M@sterP@ssword';
 const TEST_PBKDF2_ITERATIONS = 1000;
-
-type IpcResult<T = unknown> = Promise<{ success: boolean; data?: T; error?: string }>;
 
 function resetTestData(): void {
   closeDatabase();
@@ -89,10 +73,6 @@ function resetTestData(): void {
   mkdirSync(testDataDir, { recursive: true });
   mkdirSync(join(testDataDir, 'vaults'), { recursive: true });
   mkdirSync(join(testDataDir, 'vault-auth'), { recursive: true });
-}
-
-function sha256Hex(buffer: Buffer | string): string {
-  return hashKeyForVerification(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer));
 }
 
 async function buildLegacyNoFieldAuthMetadata(): Promise<{
@@ -217,11 +197,7 @@ describe('Sub-Task 6.1: Single-Vault Legacy Migration', () => {
       const authMetadata = await buildPbkdf2AuthMetadata();
       writeFileSync(
         getVaultAuthPath(vault.id),
-        JSON.stringify(
-          { ...authMetadata, salt: authMetadata.salt.toString('base64') },
-          null,
-          2,
-        ),
+        JSON.stringify({ ...authMetadata, salt: authMetadata.salt.toString('base64') }, null, 2),
       );
 
       const status = detectKdfMigrationCandidate(vault.id);
@@ -238,11 +214,7 @@ describe('Sub-Task 6.1: Single-Vault Legacy Migration', () => {
       const authMetadata = await buildArgon2idAuthMetadata();
       writeFileSync(
         getVaultAuthPath(vault.id),
-        JSON.stringify(
-          { ...authMetadata, salt: authMetadata.salt.toString('base64') },
-          null,
-          2,
-        ),
+        JSON.stringify({ ...authMetadata, salt: authMetadata.salt.toString('base64') }, null, 2),
       );
 
       const status = detectKdfMigrationCandidate(vault.id);
@@ -294,11 +266,7 @@ describe('Sub-Task 6.1: Single-Vault Legacy Migration', () => {
       const authMetadata = await buildPbkdf2AuthMetadata();
       writeFileSync(
         getVaultAuthPath(vault.id),
-        JSON.stringify(
-          { ...authMetadata, salt: authMetadata.salt.toString('base64') },
-          null,
-          2,
-        ),
+        JSON.stringify({ ...authMetadata, salt: authMetadata.salt.toString('base64') }, null, 2),
       );
 
       const result = await unlockVault(vault.id, MASTER_PASSWORD);
@@ -311,13 +279,12 @@ describe('Sub-Task 6.1: Single-Vault Legacy Migration', () => {
       const authMetadata = await buildArgon2idAuthMetadata();
       writeFileSync(
         getVaultAuthPath(vault.id),
-        JSON.stringify(
-          { ...authMetadata, salt: authMetadata.salt.toString('base64') },
-          null,
-          2,
-        ),
+        JSON.stringify({ ...authMetadata, salt: authMetadata.salt.toString('base64') }, null, 2),
       );
-      writeFileSync(vault.databasePath, 'SQLite format 3\0', 'utf-8');
+      // Existing (empty) database file: a zero-byte file is opened as a fresh
+      // database by the connection layer. A header-only stub would be a
+      // corrupt database and correctly fail the unlock before migration.
+      writeFileSync(vault.databasePath, '', 'utf-8');
 
       const result = await unlockVault(vault.id, MASTER_PASSWORD);
       expect(result.success).toBe(true);

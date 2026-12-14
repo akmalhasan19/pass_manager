@@ -24,10 +24,7 @@
 
 import type {
   AnyProtocolMessage,
-  HostRequest,
-  ExtensionResponse,
 } from './protocol';
-import { ErrorCode } from './protocol';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -70,13 +67,6 @@ export interface WsDiscoveryConfig {
 interface WsAuthMessage {
   type: 'WS_AUTH';
   token: string;
-}
-
-/** WebSocket authentication success response. */
-interface WsAuthSuccessMessage {
-  type: 'WS_AUTH_SUCCESS';
-  sessionId: string;
-  timestamp: number;
 }
 
 /** Connection status. */
@@ -322,7 +312,7 @@ export class WebSocketTransport {
           this.authenticated = false;
 
           // Reject all pending requests
-          for (const [id, pending] of this.pendingRequests) {
+          for (const [, pending] of this.pendingRequests) {
             clearTimeout(pending.timer);
             pending.reject(new Error(`WebSocket closed: code ${event.code}`));
           }

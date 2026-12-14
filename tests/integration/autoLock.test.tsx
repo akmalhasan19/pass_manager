@@ -225,9 +225,7 @@ describe('Auto-Lock Timer Integration', () => {
   it('should reset timer when activeVaultId changes (vault switch)', () => {
     mockSettings = { autoLockTime: 10000 };
 
-    const { rerender } = render(
-      React.createElement(TestComp, { onResult: () => {} }),
-    );
+    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
 
     // Advance 8 seconds (near lock threshold)
     act(() => {
@@ -255,9 +253,7 @@ describe('Auto-Lock Timer Integration', () => {
   it('should not carry idle state from old vault to new vault', () => {
     mockSettings = { autoLockTime: 5000 };
 
-    const { rerender } = render(
-      React.createElement(TestComp, { onResult: () => {} }),
-    );
+    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
 
     // Advance 4 seconds (close to lock)
     act(() => {
@@ -299,9 +295,7 @@ describe('Auto-Lock Timer Integration', () => {
     mockSettings = { autoLockTime: 5000 };
     mockIsAuthenticated = true;
 
-    const { rerender } = render(
-      React.createElement(TestComp, { onResult: () => {} }),
-    );
+    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
 
     // Switch vault while authenticated
     mockActiveVaultId = 'vault-2';
@@ -323,9 +317,7 @@ describe('Auto-Lock Timer Integration', () => {
   it('should reset the lock-in-progress flag when the active vault changes after a lock', () => {
     mockSettings = { autoLockTime: 5000 };
 
-    const { rerender } = render(
-      React.createElement(TestComp, { onResult: () => {} }),
-    );
+    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
 
     // Let the timer lock the old vault.
     act(() => {

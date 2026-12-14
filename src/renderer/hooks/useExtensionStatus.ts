@@ -18,7 +18,9 @@ interface ExtensionStatusState {
   refresh: () => Promise<void>;
   install: () => Promise<{ success: boolean; error?: string }>;
   uninstall: () => Promise<{ success: boolean; error?: string }>;
-  openStore: (browser: 'chrome' | 'firefox' | 'edge') => Promise<{ success: boolean; error?: string }>;
+  openStore: (
+    browser: 'chrome' | 'firefox' | 'edge',
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 export function useExtensionStatus(): ExtensionStatusState {

@@ -1,7 +1,6 @@
 const MAX_LOG_ENTRIES = 500;
 
-const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
-type LogLevel = (typeof LOG_LEVELS)[number];
+type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface AuditLogEntry {
   id: number;
@@ -46,9 +45,11 @@ function addEntry(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): void {
       console.warn(`${tag} ${entry.message}${urlInfo}${tabInfo}${duration}`);
       break;
     case 'info':
+      // eslint-disable-next-line no-console -- This module is the audit logger sink
       console.info(`${tag} ${entry.message}${urlInfo}${tabInfo}${duration}`);
       break;
     default:
+      // eslint-disable-next-line no-console -- This module is the audit logger sink
       console.debug(`${tag} ${entry.message}${urlInfo}${tabInfo}${duration}`);
       break;
   }

@@ -194,36 +194,26 @@ export type AnyProtocolMessage = AnyHandshakeMessage | EncryptedMessageEnvelope;
 // Type guards
 // ---------------------------------------------------------------------------
 
-export function isHandshakeInit(
-  msg: AnyProtocolMessage,
-): msg is HandshakeInitMessage {
+export function isHandshakeInit(msg: AnyProtocolMessage): msg is HandshakeInitMessage {
   return msg.type === HandshakeMessageType.HANDSHAKE_INIT;
 }
 
-export function isHandshakeComplete(
-  msg: AnyProtocolMessage,
-): msg is HandshakeCompleteMessage {
+export function isHandshakeComplete(msg: AnyProtocolMessage): msg is HandshakeCompleteMessage {
   return msg.type === HandshakeMessageType.HANDSHAKE_COMPLETE;
 }
 
-export function isEncryptedMessage(
-  msg: AnyProtocolMessage,
-): msg is EncryptedMessageEnvelope {
+export function isEncryptedMessage(msg: AnyProtocolMessage): msg is EncryptedMessageEnvelope {
   return (
     msg.type === HandshakeMessageType.ENCRYPTED_REQUEST ||
     msg.type === HandshakeMessageType.ENCRYPTED_RESPONSE
   );
 }
 
-export function isTokenRefresh(
-  msg: AnyProtocolMessage,
-): msg is TokenRefreshMessage {
+export function isTokenRefresh(msg: AnyProtocolMessage): msg is TokenRefreshMessage {
   return msg.type === HandshakeMessageType.TOKEN_REFRESH;
 }
 
-export function isTokenRefreshed(
-  msg: AnyProtocolMessage,
-): msg is TokenRefreshedMessage {
+export function isTokenRefreshed(msg: AnyProtocolMessage): msg is TokenRefreshedMessage {
   return msg.type === HandshakeMessageType.TOKEN_REFRESHED;
 }
 

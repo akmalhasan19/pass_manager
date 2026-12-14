@@ -2,11 +2,17 @@ import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
 import type { Database as SqlJsDatabase } from 'sql.js';
-import { runMany, getDatabase, openDatabaseForVault, saveDatabase, closeDatabase } from './connection';
+import {
+  runMany,
+  getDatabase,
+  openDatabaseForVault,
+  saveDatabase,
+  closeDatabase,
+} from './connection';
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 3;
+const CURRENT_VERSION = 4;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -112,9 +118,12 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
 
     if (currentVersion < 2) {
       addColumnIfMissing(targetDb, 'ALTER TABLE items ADD COLUMN otp_secret BLOB');
-      addColumnIfMissing(targetDb, "ALTER TABLE items ADD COLUMN otp_period INTEGER DEFAULT 30");
-      addColumnIfMissing(targetDb, "ALTER TABLE items ADD COLUMN otp_digits INTEGER DEFAULT 6");
-      addColumnIfMissing(targetDb, "ALTER TABLE items ADD COLUMN otp_algorithm TEXT DEFAULT 'SHA1'");
+      addColumnIfMissing(targetDb, 'ALTER TABLE items ADD COLUMN otp_period INTEGER DEFAULT 30');
+      addColumnIfMissing(targetDb, 'ALTER TABLE items ADD COLUMN otp_digits INTEGER DEFAULT 6');
+      addColumnIfMissing(
+        targetDb,
+        "ALTER TABLE items ADD COLUMN otp_algorithm TEXT DEFAULT 'SHA1'",
+      );
     }
 
     if (currentVersion < 3) {
@@ -149,11 +158,51 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
           const encryptedBuf = encryptString(row.otp_secret, encryptionKey);
           targetDb.run(
             'UPDATE items SET otp_secret = ?, otp_period = ?, otp_digits = ?, otp_algorithm = ? WHERE id = ?',
-            [encryptedBuf as unknown as ArrayBuffer, row.otp_period, row.otp_digits, row.otp_algorithm, row.id],
+            [
+              encryptedBuf as unknown as ArrayBuffer,
+              row.otp_period,
+              row.otp_digits,
+              row.otp_algorithm,
+              row.id,
+            ],
           );
           secureClear(encryptedBuf);
         }
       }
+    }
+
+    if (currentVersion < 4) {
+      // v3 -> v4: accurate password age, password history, custom fields.
+      addColumnIfMissing(targetDb, 'ALTER TABLE items ADD COLUMN password_updated_at INTEGER');
+      targetDb.run(
+        'UPDATE items SET password_updated_at = updated_at WHERE password_encrypted IS NOT NULL AND password_updated_at IS NULL',
+      );
+      targetDb.run(`CREATE TABLE IF NOT EXISTS item_password_history (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        password_encrypted BLOB NOT NULL,
+        changed_at INTEGER NOT NULL
+      )`);
+      targetDb.run(
+        'CREATE INDEX IF NOT EXISTS idx_password_history_item ON item_password_history(item_id, changed_at DESC)',
+      );
+      targetDb.run(`CREATE TABLE IF NOT EXISTS item_custom_fields (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        field_type TEXT NOT NULL DEFAULT 'text' CHECK (field_type IN ('text', 'hidden', 'url', 'date')),
+        value_encrypted BLOB NOT NULL,
+        sort_order INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      targetDb.run(
+        'CREATE INDEX IF NOT EXISTS idx_custom_fields_item ON item_custom_fields(item_id, sort_order ASC)',
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('clipboardAutoClearSeconds', '45')",
+      );
+      targetDb.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('globalShortcuts', '')");
     }
 
     targetDb.run('UPDATE settings SET value = ? WHERE key = ?', [

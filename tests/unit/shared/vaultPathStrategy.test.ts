@@ -15,9 +15,7 @@ import {
 describe('generateVaultId', () => {
   it('returns a valid UUID v4 string', () => {
     const id = generateVaultId();
-    expect(id).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-    );
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   });
 
   it('generates unique IDs on successive calls', () => {
@@ -156,9 +154,7 @@ describe('resolveVaultDatabasePath - managed directory', () => {
   it('resolves to managed dir when no custom path is given', () => {
     const vaultId = '550e8400-e29b-41d4-a716-446655440000';
     const result = resolveVaultDatabasePath(vaultId, managedDir);
-    expect(result).toBe(
-      join(managedDir, 'vault-550e8400-e29b-41d4-a716-446655440000.db'),
-    );
+    expect(result).toBe(join(managedDir, 'vault-550e8400-e29b-41d4-a716-446655440000.db'));
   });
 
   it('resolves to managed dir when custom path is undefined', () => {
@@ -217,9 +213,9 @@ describe('resolveVaultDatabasePath - custom path', () => {
 
   it('rejects relative custom paths', () => {
     const vaultId = generateVaultId();
-    expect(() =>
-      resolveVaultDatabasePath(vaultId, managedDir, 'relative/path/vault.db'),
-    ).toThrow('Custom database path must be an absolute path');
+    expect(() => resolveVaultDatabasePath(vaultId, managedDir, 'relative/path/vault.db')).toThrow(
+      'Custom database path must be an absolute path',
+    );
   });
 
   it('rejects custom path with path traversal (..)', () => {
@@ -238,9 +234,9 @@ describe('resolveVaultDatabasePath - custom path', () => {
 
   it('rejects custom path with null bytes', () => {
     const vaultId = generateVaultId();
-    expect(() =>
-      resolveVaultDatabasePath(vaultId, managedDir, '/mnt/external/vault\0.db'),
-    ).toThrow('Custom database path contains invalid traversal sequences');
+    expect(() => resolveVaultDatabasePath(vaultId, managedDir, '/mnt/external/vault\0.db')).toThrow(
+      'Custom database path contains invalid traversal sequences',
+    );
   });
 });
 

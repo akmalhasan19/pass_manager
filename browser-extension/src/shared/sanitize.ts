@@ -138,6 +138,7 @@ export function sanitizeDisplayTitle(input: string): string {
   let clean = stripHtmlTags(input);
 
   // Remove non-printable and control characters (except newlines and tabs)
+  // eslint-disable-next-line no-control-regex
   clean = clean.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 
   // Normalize whitespace
@@ -160,6 +161,7 @@ export function sanitizeUsername(input: string): string {
   let clean = stripHtmlTags(input);
 
   // Remove non-printable characters
+  // eslint-disable-next-line no-control-regex
   clean = clean.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 
   // Remove leading/trailing whitespace
@@ -185,6 +187,7 @@ export function sanitizeFormField(value: string): string | null {
   if (trimmed.length === 0) return null;
 
   // Strip control characters but keep printable Unicode
+  // eslint-disable-next-line no-control-regex
   const clean = trimmed.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 
   // Max reasonable length for a credential field

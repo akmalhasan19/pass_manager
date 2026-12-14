@@ -15,7 +15,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { logger } from '../../shared/logger';
 import {
-  NATIVE_HOST_NAME,
   generateManifest,
   getHostExecutablePath,
   getManifestPath,
@@ -29,9 +28,6 @@ import {
   unregisterHost,
   isHostRegistered,
   readManifestFile,
-  writeManifestFile,
-  setRegistryKey,
-  getRegistryKeyPath,
   type RegistrationResult,
 } from './registration';
 
@@ -127,7 +123,8 @@ export function installNativeHost(options: InstallOptions): InstallResult {
   try {
     hostPath = options.hostPath ?? getHostExecutablePath();
   } catch (cause) {
-    const msg = `Cannot resolve host executable path: ${cause instanceof Error ? cause.message : String(cause)}. ` +
+    const msg =
+      `Cannot resolve host executable path: ${cause instanceof Error ? cause.message : String(cause)}. ` +
       'Ensure the app is running as an Electron application or provide an explicit hostPath.';
     logger.error('Native host install failed', { error: msg });
     result.allSucceeded = false;
@@ -137,7 +134,8 @@ export function installNativeHost(options: InstallOptions): InstallResult {
 
   // Validate the executable exists
   if (!existsSync(hostPath)) {
-    const msg = `Host executable not found at: ${hostPath}. ` +
+    const msg =
+      `Host executable not found at: ${hostPath}. ` +
       'The application may not be properly installed.';
     logger.error('Native host install failed', { error: msg, hostPath });
     result.allSucceeded = false;
@@ -288,10 +286,7 @@ export function uninstallNativeHost(options?: {
  * @param options - Status check options.
  * @returns Per-browser status and whether any browser has the host installed.
  */
-export function getNativeHostStatus(options?: {
-  browsers?: BrowserId[];
-  platform?: PlatformId;
-}): {
+export function getNativeHostStatus(options?: { browsers?: BrowserId[]; platform?: PlatformId }): {
   browsers: Record<BrowserId, { registered: boolean; manifestPath: string }>;
   anyInstalled: boolean;
 } {
@@ -330,7 +325,10 @@ export function getNativeHostStatus(options?: {
  * @param browser - Browser to check.
  * @returns Object with availability details.
  */
-export function checkHostAvailability(platform?: PlatformId, browser?: BrowserId): {
+export function checkHostAvailability(
+  platform?: PlatformId,
+  browser?: BrowserId,
+): {
   manifestExists: boolean;
   executableExists: boolean;
   available: boolean;
@@ -363,7 +361,8 @@ export function checkHostAvailability(platform?: PlatformId, browser?: BrowserId
   result.executableExists = existsSync(manifest.path);
 
   if (!result.executableExists) {
-    result.error = `Executable not found at: ${manifest.path}. ` +
+    result.error =
+      `Executable not found at: ${manifest.path}. ` +
       'The application may have been moved or uninstalled.';
     return result;
   }

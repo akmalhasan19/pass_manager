@@ -43,12 +43,17 @@ export const IPC_CHANNELS = {
   ITEM_SEARCH: 'item:search',
   ITEM_SEARCH_BY_TAG: 'item:searchByTag',
   ITEM_GET_ALL: 'item:getAll',
+  ITEM_GET_PASSWORD_HISTORY: 'item:getPasswordHistory',
+  ITEM_RESTORE_PASSWORD_HISTORY: 'item:restorePasswordHistory',
+  ITEM_CLEAR_PASSWORD_HISTORY: 'item:clearPasswordHistory',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',
   OTP_CHECK_TIME_SYNC: 'otp:checkTimeSync',
 
   HEALTH_ANALYZE: 'health:analyze',
+  HEALTH_CHECK_BREACHES: 'health:checkBreaches',
+  HEALTH_BREACH_PROGRESS: 'health:breachProgress',
 
   TAG_GET_ALL: 'tag:getAll',
   TAG_CREATE: 'tag:create',
@@ -100,6 +105,7 @@ export const IPC_CHANNELS = {
   SHORTCUT_UNREGISTER: 'shortcut:unregister',
   SHORTCUT_ACTION: 'shortcut:action',
   SHORTCUT_ENABLED_STATE: 'shortcut:enabledState',
+  SHORTCUT_RESET_DEFAULTS: 'shortcut:resetDefaults',
 
   // Auto-updater
   UPDATE_AVAILABLE: 'update:available',
@@ -122,6 +128,7 @@ export const IPC_CHANNELS = {
 
   // Clipboard management
   CLIPBOARD_COPY: 'clipboard:copy',
+  CLIPBOARD_CLEAR: 'clipboard:clear',
   CLIPBOARD_STATUS: 'clipboard:status',
   CLIPBOARD_ON_STATUS_CHANGE: 'clipboard:onStatusChange',
   CLIPBOARD_CLEAR_STATUS_LISTENER: 'clipboard:clearStatusListener',

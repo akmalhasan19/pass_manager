@@ -58,8 +58,8 @@ export default function Modal({
     if (!modalRef.current) return [];
     return Array.from(
       modalRef.current.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      )
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
     );
   }, []);
 

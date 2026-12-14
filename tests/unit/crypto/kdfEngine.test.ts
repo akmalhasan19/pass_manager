@@ -183,7 +183,9 @@ describe('Argon2idEngine native module failure fallback', () => {
           status: 'unavailable' as const,
           error: 'mock native module load failure',
         }),
-        deriveKeyArgon2id: vi.fn().mockRejectedValue(new Error('native argon2 should not be called')),
+        deriveKeyArgon2id: vi
+          .fn()
+          .mockRejectedValue(new Error('native argon2 should not be called')),
       };
     });
   });

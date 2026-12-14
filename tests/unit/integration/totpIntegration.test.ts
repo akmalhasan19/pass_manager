@@ -1,10 +1,6 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeAll } from 'vitest';
-import {
-  decodeQrImage,
-  parseOtpauthUri,
-  parsedToTotpConfig,
-} from '../../../src/renderer/utils/parseOtpauthUri';
+import { describe, it, expect } from 'vitest';
+import { parseOtpauthUri, parsedToTotpConfig } from '../../../src/renderer/utils/parseOtpauthUri';
 import { otpTimerService } from '../../../src/renderer/services/otpTimerService';
 import type { ExportPayload } from '../../../src/shared/types';
 
@@ -172,9 +168,9 @@ describe('TOTP Integration Tests', () => {
 
   it('otpTimerService resets all subscriptions and stops the interval', () => {
     // Simulate multiple widgets subscribing
-    const unsub1 = otpTimerService.subscribe(() => {});
-    const unsub2 = otpTimerService.subscribe(() => {});
-    const unsub3 = otpTimerService.subscribe(() => {});
+    otpTimerService.subscribe(() => {});
+    otpTimerService.subscribe(() => {});
+    otpTimerService.subscribe(() => {});
 
     expect(otpTimerService.subscriberCount).toBe(3);
 

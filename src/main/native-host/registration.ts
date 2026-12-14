@@ -14,7 +14,6 @@
  */
 
 import { writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   NATIVE_HOST_NAME,
@@ -157,10 +156,7 @@ export function readManifestFile(
  * @param browser - Target browser.
  * @returns true if the file was removed, false if it didn't exist.
  */
-export function removeManifestFile(
-  platform?: PlatformId,
-  browser?: BrowserId,
-): boolean {
+export function removeManifestFile(platform?: PlatformId, browser?: BrowserId): boolean {
   const manifestPath = getManifestPath(platform, browser);
 
   if (!existsSync(manifestPath)) {
@@ -356,10 +352,7 @@ export function registerHost(
  * @param browser - Target browser.
  * @returns true if both the file and registry key were removed.
  */
-export function unregisterHost(
-  platform?: PlatformId,
-  browser?: BrowserId,
-): boolean {
+export function unregisterHost(platform?: PlatformId, browser?: BrowserId): boolean {
   const targetPlatform = platform ?? process.platform;
   const fileRemoved = removeManifestFile(platform, browser);
 
@@ -378,10 +371,7 @@ export function unregisterHost(
  * @param browser - Target browser.
  * @returns true if the manifest file exists (and registry key exists on Windows).
  */
-export function isHostRegistered(
-  platform?: PlatformId,
-  browser?: BrowserId,
-): boolean {
+export function isHostRegistered(platform?: PlatformId, browser?: BrowserId): boolean {
   const targetPlatform = platform ?? process.platform;
   const manifestExists = existsSync(getManifestPath(platform, browser));
 

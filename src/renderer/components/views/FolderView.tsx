@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import type { Item, ItemDecrypted, TotpConfig } from '../../../shared/types';
-import { useToast } from '../../hooks/useToast';
+import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { useTranslation } from '../../i18n/useTranslation';
 
 type SortOption = 'name' | 'createdAt' | 'updatedAt' | 'sortOrder';
@@ -61,7 +61,7 @@ export default function FolderView({
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [copiedOtpItemId, setCopiedOtpItemId] = useState<string | null>(null);
   const copiedOtpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { showSuccess } = useToast();
+  const { copySecure } = useSecureClipboard();
   const { t } = useTranslation();
 
   const sortedItemIds = useMemo(() => {
@@ -113,16 +113,17 @@ export default function FolderView({
         // The plaintext secret is never sent to the renderer.
         const result = await window.electron.otp.generate(itemId);
         if (!result.success || !result.data) return;
-        await navigator.clipboard.writeText(result.data.code);
+        // SECURITY: copy via the secure clipboard service (auto-clear enforced).
+        const copied = await copySecure(result.data.code, 'otp');
+        if (!copied) return;
         if (copiedOtpTimerRef.current) clearTimeout(copiedOtpTimerRef.current);
         setCopiedOtpItemId(itemId);
-        showSuccess(t('item.otpBadge.copied'));
         copiedOtpTimerRef.current = setTimeout(() => setCopiedOtpItemId(null), 2000);
       } catch {
         // Silently ignore clipboard failures
       }
     },
-    [showSuccess, t],
+    [copySecure],
   );
 
   useEffect(() => {
@@ -305,7 +306,7 @@ export default function FolderView({
             </p>
             {currentFolderId && onNewItem && (
               <button
-                className="mt-4 flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary-container"
+                className="bg-primary text-on-primary hover:bg-primary-container mt-4 flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors"
                 onClick={onNewItem}
               >
                 <svg

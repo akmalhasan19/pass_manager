@@ -308,9 +308,7 @@ describe('UX Regression — Multi-Vault Lock Screen & Management', () => {
 
       render(<LockScreenPage />);
 
-      expect(
-        screen.getByText('Masukkan kata sandi master Anda untuk membuka kunci'),
-      ).toBeDefined();
+      expect(screen.getByText('Masukkan kata sandi master Anda untuk membuka kunci')).toBeDefined();
       expect(screen.getByText('Pilih Vault')).toBeDefined();
       expect(screen.getByRole('button', { name: /buka kunci/i })).toBeDefined();
       expect(screen.getByRole('button', { name: /impor vault/i })).toBeDefined();
@@ -323,9 +321,7 @@ describe('UX Regression — Multi-Vault Lock Screen & Management', () => {
 
       render(<VaultManagementDialog isOpen={true} vault={secondVault} onClose={vi.fn()} />);
 
-      expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe(
-        'Dialog manajemen vault',
-      );
+      expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Dialog manajemen vault');
       expect(screen.getByText('Kelola Vault')).toBeDefined();
       expect(screen.getByRole('button', { name: /atur sebagai default/i })).toBeDefined();
       expect(screen.getByRole('button', { name: /hapus vault/i })).toBeDefined();

@@ -33,10 +33,7 @@ import {
   type ExtensionResponse,
 } from '../../shared/protocols/nativeMessaging';
 import { type SessionState } from '../crypto/handshake';
-import {
-  createErrorResponse,
-  isExtensionIdAuthorized,
-} from '../../shared/protocols/validation';
+import { createErrorResponse, isExtensionIdAuthorized } from '../../shared/protocols/validation';
 import { getActiveAuthVaultId } from '../ipc/authHandlers';
 
 // ---------------------------------------------------------------------------
@@ -143,12 +140,15 @@ const state: ServerState = {
 const rateLimiter = new RateLimiter();
 
 /** Active WebSocket connections with their session info. */
-const activeConnections = new Map<WebSocket, {
-  sessionId: string;
-  connectedAt: number;
-  extensionId: string;
-  vaultId: string | null;
-}>();
+const activeConnections = new Map<
+  WebSocket,
+  {
+    sessionId: string;
+    connectedAt: number;
+    extensionId: string;
+    vaultId: string | null;
+  }
+>();
 
 // ---------------------------------------------------------------------------
 // JWT Helpers
@@ -191,9 +191,7 @@ function verifyJwtToken(token: string, secret: string): { sessionId: string } | 
 // HTTP Discovery Server
 // ---------------------------------------------------------------------------
 
-function createDiscoveryServer(
-  config: WebSocketFallbackConfig,
-): http.Server {
+function createDiscoveryServer(_config: WebSocketFallbackConfig): http.Server {
   const server = http.createServer((req, res) => {
     // Security: Only allow localhost connections
     const addr = req.socket.remoteAddress;
@@ -245,10 +243,7 @@ function createDiscoveryServer(
 // WebSocket Server
 // ---------------------------------------------------------------------------
 
-function createWsServer(
-  config: WebSocketFallbackConfig,
-  httpServer: http.Server,
-): WebSocketServer {
+function createWsServer(config: WebSocketFallbackConfig, httpServer: http.Server): WebSocketServer {
   const wss = new WebSocketServer({
     server: httpServer,
     maxPayload: 1024 * 1024, // 1 MB
@@ -258,11 +253,11 @@ function createWsServer(
   const heartbeatInterval = setInterval(() => {
     wss.clients.forEach((ws) => {
       // Check if connection is still alive
-      if ((ws as any).__alive === false) {
+      if ((ws as unknown as { __alive?: boolean }).__alive === false) {
         ws.terminate();
         return;
       }
-      (ws as any).__alive = false;
+      (ws as unknown as { __alive?: boolean }).__alive = false;
       ws.ping();
     });
   }, HEARTBEAT_INTERVAL_MS);
@@ -291,10 +286,10 @@ function createWsServer(
     }, 5000);
 
     // Set alive flag for heartbeat
-    (ws as any).__alive = true;
+    (ws as unknown as { __alive?: boolean }).__alive = true;
 
     ws.on('pong', () => {
-      (ws as any).__alive = true;
+      (ws as unknown as { __alive?: boolean }).__alive = true;
     });
 
     // Authenticated flag
@@ -372,9 +367,7 @@ function createWsServer(
           error: err instanceof Error ? err.message : String(err),
         });
         ws.send(
-          JSON.stringify(
-            createErrorResponse('unknown', ErrorCode.INVALID_MESSAGE, 'Invalid JSON'),
-          ),
+          JSON.stringify(createErrorResponse('unknown', ErrorCode.INVALID_MESSAGE, 'Invalid JSON')),
         );
       }
     });
@@ -548,9 +541,7 @@ export async function startWebSocketFallbackServer(
  * This provides the WebSocket port and JWT tokens to the extension.
  * Must be called AFTER startWebSocketFallbackServer.
  */
-export async function startDiscoveryServer(
-  config: WebSocketFallbackConfig = {},
-): Promise<number> {
+export async function startDiscoveryServer(config: WebSocketFallbackConfig = {}): Promise<number> {
   const discoveryPort = config.discoveryPort ?? DISCOVERY_PORT;
 
   // Create a dedicated HTTP server for the discovery endpoint

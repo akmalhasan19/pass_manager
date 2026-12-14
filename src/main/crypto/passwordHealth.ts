@@ -69,7 +69,7 @@ function evaluatePasswordStrength(password: string): { isWeak: boolean; reason?:
  * Checks for:
  * - **Weak passwords**: Shorter than 12 chars or fewer than 3 character types
  * - **Reused passwords**: Identical passwords used across multiple items (SHA-256 hash comparison)
- * - **Old passwords**: Passwords not updated in >90 days (configurable)
+ * - **Old passwords**: Password unchanged for >90 days (`passwordUpdatedAt`, falling back to `updatedAt` for legacy items)
  *
  * Returns an overall score (A-F) based on the ratio of weak/reused passwords.
  *
@@ -116,7 +116,11 @@ export function analyzeHealth(
       strongCount++;
     }
 
-    const ageMs = now - item.updatedAt;
+    // Password age is measured from the last password change, not from the
+    // item's generic updatedAt — editing title/notes/tags must not make an
+    // outdated password look fresh. Items created before password tracking
+    // existed fall back to updatedAt.
+    const ageMs = now - (item.passwordUpdatedAt ?? item.updatedAt);
     if (ageMs > oldThresholdMs) {
       const daysSinceChange = Math.floor(ageMs / (24 * 60 * 60 * 1000));
       oldPasswords.push({

@@ -158,11 +158,9 @@ describe('OnePasswordCsvImporter', () => {
 
   describe('CSV without optional columns', () => {
     it('should handle CSV with only required columns', () => {
-      const csv = [
-        'title,username,password',
-        'Entry1,user1,pass1',
-        'Entry2,user2,pass2',
-      ].join('\n');
+      const csv = ['title,username,password', 'Entry1,user1,pass1', 'Entry2,user2,pass2'].join(
+        '\n',
+      );
 
       const payload = importer.parse(csv);
       expect(payload.items.length).toBe(2);
@@ -189,41 +187,28 @@ describe('OnePasswordCsvImporter', () => {
     });
 
     it('should throw ImportFormatError for CSV missing title column', () => {
-      const csv = [
-        'username,password,url',
-        'user1,pass1,https://example.com',
-      ].join('\n');
+      const csv = ['username,password,url', 'user1,pass1,https://example.com'].join('\n');
       expect(() => importer.parse(csv)).toThrow(ImportFormatError);
       expect(() => importer.parse(csv)).toThrow('Missing required columns');
       expect(() => importer.parse(csv)).toThrow('title');
     });
 
     it('should throw ImportFormatError for CSV missing username column', () => {
-      const csv = [
-        'title,password,url',
-        'Entry1,pass1,https://example.com',
-      ].join('\n');
+      const csv = ['title,password,url', 'Entry1,pass1,https://example.com'].join('\n');
       expect(() => importer.parse(csv)).toThrow(ImportFormatError);
       expect(() => importer.parse(csv)).toThrow('Missing required columns');
       expect(() => importer.parse(csv)).toThrow('username');
     });
 
     it('should throw ImportFormatError for CSV missing password column', () => {
-      const csv = [
-        'title,username,url',
-        'Entry1,user1,https://example.com',
-      ].join('\n');
+      const csv = ['title,username,url', 'Entry1,user1,https://example.com'].join('\n');
       expect(() => importer.parse(csv)).toThrow(ImportFormatError);
       expect(() => importer.parse(csv)).toThrow('Missing required columns');
       expect(() => importer.parse(csv)).toThrow('password');
     });
 
     it('should throw ImportFormatError when all rows are empty after parsing', () => {
-      const csv = [
-        'title,username,password,url,notes',
-        ',,,',
-        ' , , , ',
-      ].join('\n');
+      const csv = ['title,username,password,url,notes', ',,,', ' , , , '].join('\n');
       expect(() => importer.parse(csv)).toThrow(ImportFormatError);
       expect(() => importer.parse(csv)).toThrow('No valid items found');
     });
@@ -275,11 +260,7 @@ describe('OnePasswordCsvImporter', () => {
     });
 
     it('should throw ImportFormatError for CSV with only whitespace rows', () => {
-      const whitespace = [
-        'title,username,password',
-        '   ,   ,   ',
-        '\t,\t,\t',
-      ].join('\n');
+      const whitespace = ['title,username,password', '   ,   ,   ', '\t,\t,\t'].join('\n');
       expect(() => importer.parse(whitespace)).toThrow(ImportFormatError);
     });
 

@@ -1,10 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   existsSync,
   unlinkSync,
   writeFileSync,
   mkdirSync,
-  rmSync,
   readdirSync,
   readFileSync,
 } from 'node:fs';
@@ -26,13 +25,24 @@ import {
 import { generateVaultId } from '../../../src/shared/vaultPathStrategy';
 import type { VaultRegistryEntry } from '../../../src/shared/types';
 
-const testDataDir = join(process.cwd(), 'data');
+// Isolated userData dir per test file: production falls back to cwd()/data
+// when Electron is unavailable, which races with other test files sharing
+// that directory when Vitest runs files in parallel.
+const testDataDir = join(process.cwd(), 'test-data', 'vault-failure-recovery-test');
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: (name: string) => (name === 'userData' ? testDataDir : process.cwd()),
+  },
+}));
+
 const registryPath = join(testDataDir, 'vault-registry.json');
 const vaultsDir = join(testDataDir, 'vaults');
 const authDir = join(testDataDir, 'vault-auth');
 
 function cleanTestData(): void {
   invalidateRegistryCache();
+  mkdirSync(testDataDir, { recursive: true });
 
   // Delete registry
   if (existsSync(registryPath)) {
@@ -95,7 +105,10 @@ function createAuthFileOnDisk(vaultId: string): void {
  * Creates a vault and also creates its matching auth metadata file on disk,
  * simulating a fully initialized vault in production.
  */
-function createInitializedVault(name: string, options?: { isDefault?: boolean }): VaultRegistryEntry {
+function createInitializedVault(
+  name: string,
+  options?: { isDefault?: boolean },
+): VaultRegistryEntry {
   const vault = createVault({ name, ...options });
   writeFileSync(vault.databasePath, 'SQLite format 3\0mock database content');
   createAuthFileOnDisk(vault.id);
@@ -265,9 +278,7 @@ describe('Vault Failure Recovery', () => {
       const registry = commitRecovery(recovered);
       expect(registry.vaults).toHaveLength(1);
       expect(registry.vaults[0].id).toBe(id);
-      expect(registry.vaults[0].name).toBe(
-        recovered[0].name,
-      );
+      expect(registry.vaults[0].name).toBe(recovered[0].name);
 
       // Original vault should no longer be in registry
       invalidateRegistryCache();
@@ -391,8 +402,8 @@ describe('Vault Failure Recovery', () => {
     });
 
     it('returns empty array when all vault files and auth exist', () => {
-      const v1 = createInitializedVault('Vault 1');
-      const v2 = createInitializedVault('Vault 2');
+      createInitializedVault('Vault 1');
+      createInitializedVault('Vault 2');
 
       invalidateRegistryCache();
 
@@ -404,8 +415,8 @@ describe('Vault Failure Recovery', () => {
     });
 
     it('assigns new default if the default vault was removed', () => {
-      const v1 = createVault({ name: 'Default', isDefault: true });
-      // v1 has no db file and no auth — will be removed
+      createVault({ name: 'Default', isDefault: true });
+      // The default vault has no db file and no auth — will be removed
       const v2 = createInitializedVault('Other');
 
       invalidateRegistryCache();
@@ -420,7 +431,7 @@ describe('Vault Failure Recovery', () => {
     });
 
     it('creates a backup before removing vaults', () => {
-      const vault = createVault({ name: 'To Remove' });
+      createVault({ name: 'To Remove' });
 
       const backupsBefore = readdirSync(testDataDir).filter((f) =>
         f.startsWith('vault-registry.json.backup'),

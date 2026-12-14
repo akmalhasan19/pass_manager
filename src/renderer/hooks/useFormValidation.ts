@@ -52,7 +52,11 @@ interface UseFormValidationReturn<T extends string> {
 export function useFormValidation<T extends string>(
   options: UseFormValidationOptions<T>,
 ): UseFormValidationReturn<T> {
-  const { fields, initialValues = {} as Partial<Record<T, string>>, validateOnChange = true } = options;
+  const {
+    fields,
+    initialValues = {} as Partial<Record<T, string>>,
+    validateOnChange = true,
+  } = options;
   const { t } = useTranslation();
 
   const fieldNames = useMemo(() => Object.keys(fields) as T[], [fields]);

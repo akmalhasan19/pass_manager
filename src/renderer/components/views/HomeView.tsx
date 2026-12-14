@@ -125,7 +125,7 @@ export default function HomeView(): React.ReactElement {
       <div className="notion-scrollbar flex-1 overflow-y-auto p-6">
         {isCreating && (
           <div className="mb-6 flex items-start gap-2">
-            <span className="text-base leading-none mt-1">📁</span>
+            <span className="mt-1 text-base leading-none">📁</span>
             <div className="flex-1">
               <div className="flex items-center gap-2">
                 <input

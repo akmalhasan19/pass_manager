@@ -25,7 +25,7 @@ export function sanitizeUrl(value: string): string {
 }
 
 export function sanitizeItem(item: ImportItem): ImportItem {
-  return {
+  const sanitized: ImportItem = {
     ...item,
     title: sanitizeString(item.title),
     username: sanitizeString(item.username),
@@ -34,6 +34,15 @@ export function sanitizeItem(item: ImportItem): ImportItem {
     notes: item.notes ? sanitizeString(item.notes) : null,
     emoji: item.emoji ? sanitizeString(item.emoji) : null,
   };
+  // Labels are plaintext metadata and must be sanitized; values stay
+  // untouched like passwords (they may legitimately contain secrets).
+  if (item.customFields) {
+    sanitized.customFields = item.customFields.map((field) => ({
+      ...field,
+      label: sanitizeString(field.label),
+    }));
+  }
+  return sanitized;
 }
 
 export function sanitizeFolder(folder: ImportFolder): ImportFolder {

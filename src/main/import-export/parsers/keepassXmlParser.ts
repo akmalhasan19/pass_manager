@@ -8,18 +8,12 @@ import {
   ImportParseError,
   type Importer,
 } from '../importer';
-import type { ImportFormat, ImportFolder } from '../../../shared/types';
+import type { CustomFieldInput, ImportFormat, ImportFolder } from '../../../shared/types';
 
 const DTD_DOCTYPE_RE = /<!DOCTYPE\s/i;
 const ENTITY_DECL_RE = /<!ENTITY\s/i;
 
-const KEEPASS_KNOWN_KEYS = new Set([
-  'Title',
-  'UserName',
-  'Password',
-  'URL',
-  'Notes',
-]);
+const KEEPASS_KNOWN_KEYS = new Set(['Title', 'UserName', 'Password', 'URL', 'Notes']);
 
 interface KeepassStringField {
   Key: string;
@@ -65,6 +59,13 @@ function extractStringValue(field: KeepassStringField): string {
   return '';
 }
 
+/** True when a KeePass `<String>` value carries `@_Protected="True"`. */
+function isProtectedField(field: KeepassStringField): boolean {
+  if (!field.Value || typeof field.Value === 'string') return false;
+  const protectedAttr = field.Value['@_Protected'];
+  return typeof protectedAttr === 'string' && protectedAttr.toLowerCase() === 'true';
+}
+
 function parseTimestamp(ts: string | undefined): number {
   if (!ts) return Date.now();
   const d = new Date(ts);
@@ -85,13 +86,16 @@ function decodeUuid(uuid: string | undefined): string {
   return nanoid();
 }
 
-function parseEntry(entry: KeepassEntry, _folderId: string): {
+function parseEntry(
+  entry: KeepassEntry,
+  _folderId: string,
+): {
   title: string;
   username: string;
   password: string;
   url: string;
   notes: string;
-  customFields: string;
+  customFields: CustomFieldInput[];
   timestamps: { createdAt: number; updatedAt: number };
 } {
   const result = {
@@ -100,7 +104,7 @@ function parseEntry(entry: KeepassEntry, _folderId: string): {
     password: '',
     url: '',
     notes: '',
-    customFields: '',
+    customFields: [] as CustomFieldInput[],
     timestamps: { createdAt: Date.now(), updatedAt: Date.now() },
   };
 
@@ -116,15 +120,20 @@ function parseEntry(entry: KeepassEntry, _folderId: string): {
     else if (key === 'Notes') result.notes = value;
   }
 
-  const customParts: string[] = [];
+  // Map unknown <String> keys to structured custom fields instead of
+  // folding them into notes: @Protected="True" -> 'hidden', else 'text'.
   for (const field of fields) {
     const key = field.Key;
     const value = extractStringValue(field);
     if (!KEEPASS_KNOWN_KEYS.has(key) && value) {
-      customParts.push(`${key}: ${value}`);
+      result.customFields.push({
+        label: key,
+        fieldType: isProtectedField(field) ? 'hidden' : 'text',
+        value,
+        sortOrder: result.customFields.length,
+      });
     }
   }
-  result.customFields = customParts.join('\n');
 
   if (entry.Times) {
     result.timestamps.createdAt = parseTimestamp(entry.Times.Creation);
@@ -159,13 +168,8 @@ function parseGroup(
     const parsed = parseEntry(entry, folderId);
     const itemId = decodeUuid(entry.UUID);
 
-    let combinedNotes = parsed.notes;
-    if (parsed.customFields) {
-      combinedNotes = combinedNotes
-        ? `${combinedNotes}\n\n--- Custom Fields ---\n${parsed.customFields}`
-        : `--- Custom Fields ---\n${parsed.customFields}`;
-    }
-
+    // Custom fields are mapped to structured ImportItem.customFields, not
+    // folded into notes.
     items.push({
       id: itemId,
       folderId,
@@ -173,7 +177,7 @@ function parseGroup(
       username: parsed.username,
       password: parsed.password,
       url: parsed.url,
-      notes: combinedNotes || null,
+      notes: parsed.notes || null,
       emoji: null,
       coverImage: null,
       createdAt: parsed.timestamps.createdAt,
@@ -181,6 +185,7 @@ function parseGroup(
       isFavorite: false,
       sortOrder: 0,
       tagIds: [],
+      ...(parsed.customFields.length > 0 ? { customFields: parsed.customFields } : {}),
     });
   }
 
@@ -235,9 +240,7 @@ export class KeePassXmlImporter implements Importer {
 
     const root = (keepassFile as KeepassFile).Root;
     if (!root || typeof root !== 'object') {
-      throw new ImportFormatError(
-        'Invalid KeePass XML file. Missing <Root> element.',
-      );
+      throw new ImportFormatError('Invalid KeePass XML file. Missing <Root> element.');
     }
 
     const payload = createImportPayload();

@@ -1,12 +1,17 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { existsSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { IPC_CHANNELS } from '@shared/ipcChannels';
-import { registerAuthHandlers, clearKeys, lockCurrentVault } from '@main/ipc/authHandlers';
+import { registerAuthHandlers, clearKeys } from '@main/ipc/authHandlers';
 import { registerVaultHandlers } from '@main/ipc/vaultHandlers';
 import { registerItemHandlers } from '@main/ipc/itemHandlers';
 import { registerFolderHandlers } from '@main/ipc/folderHandlers';
-import { closeDatabase, getActiveVaultId, isDatabaseOpen, getActiveDatabasePath } from '@main/database/connection';
+import {
+  closeDatabase,
+  getActiveVaultId,
+  isDatabaseOpen,
+  getActiveDatabasePath,
+} from '@main/database/connection';
 import { invalidateRegistryCache, listVaults, getVaultById } from '@main/file-system/vaultRegistry';
 
 const testDataDir = join(process.cwd(), 'test-data', 'ipc-integration');

@@ -35,29 +35,26 @@ export default function ColumnMapper({
 
   const usedColumns = new Set(Object.values(mapping).filter(Boolean));
 
-  const handleSelect = useCallback(
-    (fieldKey: CsvColumn, csvColumn: string) => {
-      setMapping((prev) => {
-        const next = { ...prev };
+  const handleSelect = useCallback((fieldKey: CsvColumn, csvColumn: string) => {
+    setMapping((prev) => {
+      const next = { ...prev };
 
-        for (const [k, v] of Object.entries(next)) {
-          if (v === csvColumn) {
-            delete next[k as CsvColumn];
-          }
+      for (const [k, v] of Object.entries(next)) {
+        if (v === csvColumn) {
+          delete next[k as CsvColumn];
         }
+      }
 
-        if (csvColumn === '') {
-          delete next[fieldKey];
-        } else {
-          next[fieldKey] = csvColumn;
-        }
+      if (csvColumn === '') {
+        delete next[fieldKey];
+      } else {
+        next[fieldKey] = csvColumn;
+      }
 
-        return next;
-      });
-      setError('');
-    },
-    [],
-  );
+      return next;
+    });
+    setError('');
+  }, []);
 
   const hasDuplicates = useCallback(() => {
     const values = Object.values(mapping).filter(Boolean);
@@ -74,9 +71,7 @@ export default function ColumnMapper({
       { key: 'tags', labelKey: 'columnMapper.fields.tags', required: false },
     ];
 
-    const missing = fields.filter(
-      (f) => f.required && !mapping[f.key],
-    );
+    const missing = fields.filter((f) => f.required && !mapping[f.key]);
 
     if (missing.length > 0) {
       setError(
@@ -103,12 +98,42 @@ export default function ColumnMapper({
   };
 
   const fieldDefs: { key: CsvColumn; labelKey: string; descKey: string; required: boolean }[] = [
-    { key: 'title', labelKey: 'columnMapper.fields.title', descKey: 'columnMapper.fields.title.desc', required: true },
-    { key: 'username', labelKey: 'columnMapper.fields.username', descKey: 'columnMapper.fields.username.desc', required: true },
-    { key: 'password', labelKey: 'columnMapper.fields.password', descKey: 'columnMapper.fields.password.desc', required: true },
-    { key: 'url', labelKey: 'columnMapper.fields.url', descKey: 'columnMapper.fields.url.desc', required: false },
-    { key: 'notes', labelKey: 'columnMapper.fields.notes', descKey: 'columnMapper.fields.notes.desc', required: false },
-    { key: 'tags', labelKey: 'columnMapper.fields.tags', descKey: 'columnMapper.fields.tags.desc', required: false },
+    {
+      key: 'title',
+      labelKey: 'columnMapper.fields.title',
+      descKey: 'columnMapper.fields.title.desc',
+      required: true,
+    },
+    {
+      key: 'username',
+      labelKey: 'columnMapper.fields.username',
+      descKey: 'columnMapper.fields.username.desc',
+      required: true,
+    },
+    {
+      key: 'password',
+      labelKey: 'columnMapper.fields.password',
+      descKey: 'columnMapper.fields.password.desc',
+      required: true,
+    },
+    {
+      key: 'url',
+      labelKey: 'columnMapper.fields.url',
+      descKey: 'columnMapper.fields.url.desc',
+      required: false,
+    },
+    {
+      key: 'notes',
+      labelKey: 'columnMapper.fields.notes',
+      descKey: 'columnMapper.fields.notes.desc',
+      required: false,
+    },
+    {
+      key: 'tags',
+      labelKey: 'columnMapper.fields.tags',
+      descKey: 'columnMapper.fields.tags.desc',
+      required: false,
+    },
   ];
 
   return (
@@ -171,9 +196,7 @@ export default function ColumnMapper({
                 <span className="text-sm font-medium text-surface-800 dark:text-surface-200">
                   {t(field.labelKey)}
                 </span>
-                {field.required && (
-                  <span className="text-xs text-danger-500">*</span>
-                )}
+                {field.required && <span className="text-xs text-danger-500">*</span>}
               </div>
               <p className="text-xs text-surface-400">{t(field.descKey)}</p>
             </div>
@@ -219,10 +242,10 @@ export default function ColumnMapper({
       </div>
 
       {error && (
-        <div 
+        <div
           role="alert"
           id={errorId}
-          className="rounded-lg border border-danger-200 bg-danger-50 p-2.5 text-xs text-danger-600 dark:border-danger-800 dark:bg-danger-900/20 dark:text-danger-400"
+          className="border-danger-200 dark:border-danger-800 dark:bg-danger-900/20 rounded-lg border bg-danger-50 p-2.5 text-xs text-danger-600 dark:text-danger-400"
         >
           {error}
         </div>

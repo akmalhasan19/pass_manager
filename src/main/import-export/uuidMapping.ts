@@ -54,10 +54,7 @@ export function detectCollisions(
   return collisions;
 }
 
-export function buildImportIdMapping(
-  payload: ExportPayload,
-  collisions: CollisionReport,
-): UuidMap {
+export function buildImportIdMapping(payload: ExportPayload, collisions: CollisionReport): UuidMap {
   const map = createUuidMap();
 
   const collisionFolderSet = new Set(collisions.folders);

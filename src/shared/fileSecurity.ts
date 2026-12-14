@@ -25,18 +25,53 @@ export const FILE_SIZE_LIMITS = {
  */
 export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
   // Documents
-  '.txt', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-  '.odt', '.ods', '.odp', '.rtf', '.csv', '.tsv', '.md',
+  '.txt',
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.odt',
+  '.ods',
+  '.odp',
+  '.rtf',
+  '.csv',
+  '.tsv',
+  '.md',
   // Images
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.ico',
+  '.svg',
   // Audio/Video
-  '.mp3', '.mp4', '.wav', '.ogg', '.webm', '.m4a', '.avi',
+  '.mp3',
+  '.mp4',
+  '.wav',
+  '.ogg',
+  '.webm',
+  '.m4a',
+  '.avi',
   // Archives
-  '.zip', '.gz', '.tar', '.7z',
+  '.zip',
+  '.gz',
+  '.tar',
+  '.7z',
   // Data
-  '.json', '.xml', '.yaml', '.yml',
+  '.json',
+  '.xml',
+  '.yaml',
+  '.yml',
   // Other
-  '.enc', '.key', '.pem', '.cer',
+  '.enc',
+  '.key',
+  '.pem',
+  '.cer',
 ]);
 
 /**
@@ -44,13 +79,45 @@ export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
  * This is a blocklist as additional defense even if the allowlist is used.
  */
 export const BLOCKED_EXTENSIONS = new Set([
-  '.exe', '.bat', '.cmd', '.com', '.msi', '.scr', '.pif',
-  '.vbs', '.vbe', '.js', '.jse', '.ws', '.wsf', '.wsc',
-  '.ps1', '.psm1', '.psd1', '.ps1xml', '.pssc', '.psrc',
-  '.reg', '.dll', '.sys', '.drv', '.cpl',
-  '.app', '.sh', '.bash', '.command',
-  '.jar', '.class', '.py', '.pyc', '.rb', '.pl',
-  '.hta', '.cpl', '.msc', '.gadget',
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.com',
+  '.msi',
+  '.scr',
+  '.pif',
+  '.vbs',
+  '.vbe',
+  '.js',
+  '.jse',
+  '.ws',
+  '.wsf',
+  '.wsc',
+  '.ps1',
+  '.psm1',
+  '.psd1',
+  '.ps1xml',
+  '.pssc',
+  '.psrc',
+  '.reg',
+  '.dll',
+  '.sys',
+  '.drv',
+  '.cpl',
+  '.app',
+  '.sh',
+  '.bash',
+  '.command',
+  '.jar',
+  '.class',
+  '.py',
+  '.pyc',
+  '.rb',
+  '.pl',
+  '.hta',
+  '.cpl',
+  '.msc',
+  '.gadget',
 ]);
 
 /**
@@ -121,8 +188,8 @@ export function sanitizeFileName(fileName: string): string {
   // Allow: alphanumeric, dots, hyphens, underscores, spaces
   const sanitized = nameOnly
     .replace(/[^\w.\- ()[\]]/g, '_')
-    .replace(/\.{2,}/g, '.')  // No consecutive dots
-    .replace(/^\./, '_')      // No leading dot (hidden files)
+    .replace(/\.{2,}/g, '.') // No consecutive dots
+    .replace(/^\./, '_') // No leading dot (hidden files)
     .trim();
 
   // Limit length (255 is typical filesystem max)

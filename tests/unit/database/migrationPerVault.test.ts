@@ -82,9 +82,9 @@ describe('Per-vault migration', () => {
     // Database file should now exist with the schema applied
     expect(existsSync(vault.databasePath)).toBe(true);
 
-    // Schema version should be set to CURRENT_VERSION (3)
+    // Schema version should be set to CURRENT_VERSION (4)
     const version = readSchemaVersion(vault.id);
-    expect(version).toBe(3);
+    expect(version).toBe(4);
   });
 
   it('creates all expected tables in the vault database', () => {
@@ -97,6 +97,8 @@ describe('Per-vault migration', () => {
       const tables = [
         'folders',
         'items',
+        'item_password_history',
+        'item_custom_fields',
         'tags',
         'item_tags',
         'attachments',
@@ -105,9 +107,7 @@ describe('Per-vault migration', () => {
       ];
 
       for (const table of tables) {
-        const stmt = db.prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-        );
+        const stmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?");
         stmt.bind([table]);
         const found = stmt.step();
         stmt.free();
@@ -145,11 +145,11 @@ describe('Per-vault migration', () => {
       expect(row.value).toBe('custom_value');
       stmt.free();
 
-      // Schema version should still be 3
+      // Schema version should still be 4
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(3);
+      expect(parseInt(versionRow.value, 10)).toBe(4);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -164,9 +164,9 @@ describe('Per-vault migration', () => {
     migrateVaultDatabase(personal.id);
     migrateVaultDatabase(work.id);
 
-    // Both should have schema version 3
-    expect(readSchemaVersion(personal.id)).toBe(3);
-    expect(readSchemaVersion(work.id)).toBe(3);
+    // Both should have schema version 4
+    expect(readSchemaVersion(personal.id)).toBe(4);
+    expect(readSchemaVersion(work.id)).toBe(4);
 
     // Insert vault-specific data into Personal
     openDatabaseForVault(personal.id);
@@ -327,11 +327,11 @@ describe('Per-vault migration', () => {
       expect(row.otp_digits).toBe(6);
       expect(row.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version was updated to CURRENT_VERSION (3)
+      // Verify schema_version was updated to CURRENT_VERSION (4)
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(3);
+      expect(parseInt(versionRow.value, 10)).toBe(4);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -403,11 +403,11 @@ describe('Per-vault migration', () => {
       expect(otpRow.otp_digits).toBe(6);
       expect(otpRow.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version is set to 3
+      // Verify schema_version is set to 4
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(3);
+      expect(parseInt(versionRow.value, 10)).toBe(4);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -424,9 +424,7 @@ describe('Per-vault migration', () => {
     // Verify tables exist
     const tables = ['folders', 'items', 'tags', 'settings'];
     for (const table of tables) {
-      const stmt = db.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-      );
+      const stmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?");
       stmt.bind([table]);
       const found = stmt.step();
       stmt.free();
@@ -434,5 +432,121 @@ describe('Per-vault migration', () => {
     }
 
     db.close();
+  });
+
+  it('migrates a version-3 database to v4: backfills password_updated_at and preserves existing data', () => {
+    const vault = createVaultMetadata({ name: 'Legacy v3' });
+
+    // Simulate a version-3 database: OTP columns present, but no
+    // password_updated_at column and no v4 tables/settings defaults.
+    openDatabaseForVault(vault.id);
+    try {
+      const db = getDatabase();
+      db.run(`CREATE TABLE IF NOT EXISTS items (
+        id TEXT PRIMARY KEY,
+        folder_id TEXT,
+        title TEXT NOT NULL,
+        username TEXT DEFAULT '',
+        password_encrypted BLOB,
+        url TEXT DEFAULT '',
+        notes_encrypted BLOB,
+        emoji TEXT,
+        cover_image TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        is_favorite INTEGER DEFAULT 0,
+        sort_order INTEGER DEFAULT 0,
+        otp_secret BLOB,
+        otp_period INTEGER DEFAULT 30,
+        otp_digits INTEGER DEFAULT 6,
+        otp_algorithm TEXT DEFAULT 'SHA1'
+      )`);
+      db.run(`CREATE TABLE IF NOT EXISTS folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        name TEXT NOT NULL,
+        emoji TEXT,
+        cover_image TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        sort_order INTEGER DEFAULT 0
+      )`);
+      db.run(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      db.run(`INSERT INTO settings (key, value) VALUES ('schema_version', '3')`);
+      // Item WITH a password: password_updated_at should backfill to updated_at (2000).
+      db.run(
+        "INSERT INTO items (id, title, password_encrypted, created_at, updated_at) VALUES ('v3-with-pw', 'Has Password', X'0102', 1000, 2000)",
+      );
+      // Item WITHOUT a password: password_updated_at should stay NULL.
+      db.run(
+        "INSERT INTO items (id, title, created_at, updated_at) VALUES ('v3-no-pw', 'No Password', 1000, 3000)",
+      );
+    } finally {
+      closeDatabase();
+    }
+
+    migrateVaultDatabase(vault.id);
+    // Idempotent: a second run must not change the backfilled values.
+    migrateVaultDatabase(vault.id);
+
+    openDatabaseForVault(vault.id);
+    try {
+      const db = getDatabase();
+
+      // Schema version upgraded to 4
+      const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
+      expect(versionStmt.step()).toBe(true);
+      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(4);
+      versionStmt.free();
+
+      // Existing data preserved; password_updated_at backfilled from updated_at
+      const withPwStmt = db.prepare('SELECT title, password_updated_at FROM items WHERE id = ?');
+      withPwStmt.bind(['v3-with-pw']);
+      expect(withPwStmt.step()).toBe(true);
+      const withPw = withPwStmt.getAsObject() as {
+        title: string;
+        password_updated_at: number;
+      };
+      withPwStmt.free();
+      expect(withPw.title).toBe('Has Password');
+      expect(withPw.password_updated_at).toBe(2000);
+
+      // Item without a password keeps a NULL password_updated_at
+      const noPwStmt = db.prepare('SELECT password_updated_at FROM items WHERE id = ?');
+      noPwStmt.bind(['v3-no-pw']);
+      expect(noPwStmt.step()).toBe(true);
+      expect(
+        (noPwStmt.getAsObject() as { password_updated_at: unknown }).password_updated_at,
+      ).toBeNull();
+      noPwStmt.free();
+
+      // New v4 tables and indexes exist
+      for (const name of [
+        'item_password_history',
+        'item_custom_fields',
+        'idx_password_history_item',
+        'idx_custom_fields_item',
+      ]) {
+        const stmt = db.prepare('SELECT name FROM sqlite_master WHERE name = ?');
+        stmt.bind([name]);
+        expect(stmt.step(), `"${name}" should exist after v4 migration`).toBe(true);
+        stmt.free();
+      }
+
+      // New default settings were inserted
+      const clipboardStmt = db.prepare(
+        "SELECT value FROM settings WHERE key = 'clipboardAutoClearSeconds'",
+      );
+      expect(clipboardStmt.step()).toBe(true);
+      expect((clipboardStmt.getAsObject() as { value: string }).value).toBe('45');
+      clipboardStmt.free();
+
+      const shortcutsStmt = db.prepare("SELECT value FROM settings WHERE key = 'globalShortcuts'");
+      expect(shortcutsStmt.step()).toBe(true);
+      expect((shortcutsStmt.getAsObject() as { value: string }).value).toBe('');
+      shortcutsStmt.free();
+    } finally {
+      closeDatabase();
+    }
   });
 });

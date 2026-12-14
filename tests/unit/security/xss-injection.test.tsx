@@ -51,11 +51,7 @@ const RICH_TEXT_DANGERS = [
   /style\s*=\s*["'][^"']*expression\s*\(/i,
 ];
 
-function assertNoExecutableMarkup(
-  result: string,
-  label: string,
-  patterns: RegExp[],
-): void {
+function assertNoExecutableMarkup(result: string, label: string, patterns: RegExp[]): void {
   for (const pattern of patterns) {
     expect(result, `${label}: must not match ${pattern.source}`).not.toMatch(pattern);
   }
@@ -140,9 +136,7 @@ describe('UI rendering does not execute scripts', () => {
     expect(root.querySelector('svg')).toBeNull();
 
     for (const { name, value } of getAllAttributes(root)) {
-      expect(name, `attribute ${name}="${value}" must not be an event handler`).not.toMatch(
-        /^on/i,
-      );
+      expect(name, `attribute ${name}="${value}" must not be an event handler`).not.toMatch(/^on/i);
     }
 
     expect(window.alert).not.toHaveBeenCalled();
@@ -168,9 +162,7 @@ describe('UI rendering does not execute scripts', () => {
     expect(root.querySelector('svg')).toBeNull();
 
     for (const { name, value } of getAllAttributes(root)) {
-      expect(name, `attribute ${name}="${value}" must not be an event handler`).not.toMatch(
-        /^on/i,
-      );
+      expect(name, `attribute ${name}="${value}" must not be an event handler`).not.toMatch(/^on/i);
     }
 
     expect(window.alert).not.toHaveBeenCalled();

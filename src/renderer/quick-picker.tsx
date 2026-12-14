@@ -6,7 +6,9 @@ import './styles/globals.css';
 const rootElement = document.getElementById('root');
 
 if (!rootElement) {
-  throw new Error('Root element not found. Make sure there is a <div id="root"> in quick-picker.html.');
+  throw new Error(
+    'Root element not found. Make sure there is a <div id="root"> in quick-picker.html.',
+  );
 }
 
 const root = ReactDOM.createRoot(rootElement);

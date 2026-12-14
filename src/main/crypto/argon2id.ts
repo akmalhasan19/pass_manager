@@ -147,7 +147,12 @@ function detectNativeBinaryPath(): string | null {
  * Returns true if checksum matches or no checksums are available.
  * Returns false if checksum mismatches (possible corruption or tampering).
  */
-function verifyNativeChecksum(): { valid: boolean; binaryPath: string | null; expected?: string; actual?: string } {
+function verifyNativeChecksum(): {
+  valid: boolean;
+  binaryPath: string | null;
+  expected?: string;
+  actual?: string;
+} {
   const binaryPath = detectNativeBinaryPath();
 
   if (!binaryPath) {

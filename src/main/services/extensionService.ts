@@ -38,10 +38,7 @@ import type {
   UpdateExtensionSettingsRequest,
   EncryptedCredentialItem,
 } from '../../shared/protocols/nativeMessaging';
-import {
-  HostRequestType,
-  ExtensionResponseType,
-} from '../../shared/protocols/nativeMessaging';
+import { HostRequestType, ExtensionResponseType } from '../../shared/protocols/nativeMessaging';
 import { logger } from '../../shared/logger';
 import { writeToClipboard } from './clipboardService';
 
@@ -96,7 +93,8 @@ function validateVaultContext(session: SessionState): ExtensionResponse | null {
       timestamp: Date.now(),
       protocolVersion: 1,
       type: ExtensionResponseType.VAULT_LOCKED,
-      message: 'Vault is locked. Please open the SecurePass Manager app and unlock your vault to continue.',
+      message:
+        'Vault is locked. Please open the SecurePass Manager app and unlock your vault to continue.',
     };
   }
 
@@ -113,7 +111,8 @@ function validateVaultContext(session: SessionState): ExtensionResponse | null {
       protocolVersion: 1,
       type: ExtensionResponseType.ERROR,
       code: ErrorCode.UNAUTHORIZED,
-      message: 'Session is bound to a different vault. Please re-handshake by restarting the extension.',
+      message:
+        'Session is bound to a different vault. Please re-handshake by restarting the extension.',
     };
   }
 
@@ -216,36 +215,37 @@ function normalizeExtensionSettings(settings: unknown): ExtensionSettings | null
 
   const raw = settings as Partial<ExtensionSettings>;
   const defaultItemClickAction =
-    typeof raw.defaultItemClickAction === 'string'
-      && VALID_EXTENSION_CLICK_ACTIONS.includes(raw.defaultItemClickAction as typeof VALID_EXTENSION_CLICK_ACTIONS[number])
-      ? raw.defaultItemClickAction as typeof VALID_EXTENSION_CLICK_ACTIONS[number]
-      : 'autofill';
-  const clipboardClearAfterSeconds = typeof raw.clipboardClearAfterSeconds === 'number'
-    && Number.isFinite(raw.clipboardClearAfterSeconds)
-    ? Math.min(
-      300,
-      Math.max(MIN_EXTENSION_CLIPBOARD_CLEAR_SECONDS, Math.floor(raw.clipboardClearAfterSeconds)),
+    typeof raw.defaultItemClickAction === 'string' &&
+    VALID_EXTENSION_CLICK_ACTIONS.includes(
+      raw.defaultItemClickAction as (typeof VALID_EXTENSION_CLICK_ACTIONS)[number],
     )
-    : 45;
+      ? (raw.defaultItemClickAction as (typeof VALID_EXTENSION_CLICK_ACTIONS)[number])
+      : 'autofill';
+  const clipboardClearAfterSeconds =
+    typeof raw.clipboardClearAfterSeconds === 'number' &&
+    Number.isFinite(raw.clipboardClearAfterSeconds)
+      ? Math.min(
+          300,
+          Math.max(
+            MIN_EXTENSION_CLIPBOARD_CLEAR_SECONDS,
+            Math.floor(raw.clipboardClearAfterSeconds),
+          ),
+        )
+      : 45;
 
   return {
-    offerToSavePasswords: typeof raw.offerToSavePasswords === 'boolean'
-      ? raw.offerToSavePasswords
-      : true,
-    autoFillFormsAutomatically: typeof raw.autoFillFormsAutomatically === 'boolean'
-      ? raw.autoFillFormsAutomatically
-      : true,
-    clearClipboardAfterCopy: typeof raw.clearClipboardAfterCopy === 'boolean'
-      ? raw.clearClipboardAfterCopy
-      : true,
+    offerToSavePasswords:
+      typeof raw.offerToSavePasswords === 'boolean' ? raw.offerToSavePasswords : true,
+    autoFillFormsAutomatically:
+      typeof raw.autoFillFormsAutomatically === 'boolean' ? raw.autoFillFormsAutomatically : true,
+    clearClipboardAfterCopy:
+      typeof raw.clearClipboardAfterCopy === 'boolean' ? raw.clearClipboardAfterCopy : true,
     clipboardClearAfterSeconds,
     defaultItemClickAction,
   };
 }
 
-function validateCreateItemFields(
-  request: CreateItemRequest,
-):
+function validateCreateItemFields(request: CreateItemRequest):
   | {
       ok: true;
       title: string;
@@ -268,7 +268,11 @@ function validateCreateItemFields(
   }
   const titleCharError = validateCharacters('itemTitle', title);
   if (titleCharError) {
-    return { ok: false, code: ErrorCode.INVALID_MESSAGE, message: 'Item title contains invalid characters.' };
+    return {
+      ok: false,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'Item title contains invalid characters.',
+    };
   }
 
   const username =
@@ -282,7 +286,11 @@ function validateCreateItemFields(
   }
   const usernameCharError = validateCharacters('username', username);
   if (usernameCharError) {
-    return { ok: false, code: ErrorCode.INVALID_MESSAGE, message: 'Username contains invalid characters.' };
+    return {
+      ok: false,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'Username contains invalid characters.',
+    };
   }
 
   if (request.password.length > MAX_FIELD_LENGTHS.PASSWORD) {
@@ -294,7 +302,11 @@ function validateCreateItemFields(
   }
   const passwordCharError = validateCharacters('password', request.password);
   if (passwordCharError) {
-    return { ok: false, code: ErrorCode.INVALID_MESSAGE, message: 'Password contains invalid characters.' };
+    return {
+      ok: false,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'Password contains invalid characters.',
+    };
   }
 
   const url = sanitizeField('url', request.url);
@@ -314,7 +326,11 @@ function validateCreateItemFields(
   }
   const urlCharError = validateCharacters('url', url);
   if (urlCharError) {
-    return { ok: false, code: ErrorCode.INVALID_MESSAGE, message: 'URL contains invalid characters.' };
+    return {
+      ok: false,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'URL contains invalid characters.',
+    };
   }
 
   const notes = request.notes !== undefined ? sanitizeField('notes', request.notes) : null;
@@ -328,7 +344,11 @@ function validateCreateItemFields(
   if (notes) {
     const notesCharError = validateCharacters('notes', notes);
     if (notesCharError) {
-      return { ok: false, code: ErrorCode.INVALID_MESSAGE, message: 'Notes contain invalid characters.' };
+      return {
+        ok: false,
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Notes contain invalid characters.',
+      };
     }
   }
 
@@ -543,12 +563,7 @@ function handleGetMatchingItems(
     }
 
     const encryptedItems = matchingItems.map((item) =>
-      buildEncryptedCredential(
-        item,
-        masterKey,
-        session.sharedKey,
-        false,
-      ),
+      buildEncryptedCredential(item, masterKey, session.sharedKey, false),
     );
 
     return {
@@ -738,9 +753,7 @@ function handleCopyToClipboard(
   }
 }
 
-function handleUpdateExtensionSettings(
-  request: UpdateExtensionSettingsRequest,
-): ExtensionResponse {
+function handleUpdateExtensionSettings(request: UpdateExtensionSettingsRequest): ExtensionResponse {
   const normalizedSettings = normalizeExtensionSettings(request.settings);
   if (!normalizedSettings) {
     return {
@@ -806,10 +819,7 @@ function handleUpdateExtensionSettings(
   }
 }
 
-function handleCreateItem(
-  request: CreateItemRequest,
-  _session: SessionState,
-): ExtensionResponse {
+function handleCreateItem(request: CreateItemRequest, _session: SessionState): ExtensionResponse {
   if (!isDatabaseOpen()) {
     return createVaultLockedResponse(request);
   }
@@ -901,10 +911,7 @@ function handleCreateItem(
  * 2. Wipe all key material
  * 3. Return confirmation
  */
-function handleLockVault(
-  request: LockVaultRequest,
-  _session: SessionState,
-): ExtensionResponse {
+function handleLockVault(request: LockVaultRequest, _session: SessionState): ExtensionResponse {
   try {
     const lockedVaultId = lockCurrentVault();
 
@@ -942,7 +949,8 @@ function createVaultLockedResponse(request: { requestId: string }): ExtensionRes
     timestamp: Date.now(),
     protocolVersion: 1,
     type: ExtensionResponseType.VAULT_LOCKED,
-    message: 'Vault is locked. Please open the SecurePass Manager app and unlock your vault to continue.',
+    message:
+      'Vault is locked. Please open the SecurePass Manager app and unlock your vault to continue.',
   };
 }
 

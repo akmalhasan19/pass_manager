@@ -6,11 +6,7 @@ import {
   type ExistingItemRef,
 } from '../../../src/main/import-export/duplicateDetection';
 import { createImportItem } from '../../../src/main/import-export/importer';
-import type {
-  ImportItem,
-  ImportPayload,
-  DuplicateResolutionMap,
-} from '../../../src/shared/types';
+import type { ImportItem, ImportPayload, DuplicateResolutionMap } from '../../../src/shared/types';
 
 function makeItem(
   overrides: Partial<ImportItem> & { title: string; username: string; password: string },
@@ -44,9 +40,7 @@ describe('detectDuplicates', () => {
       makeItem({ title: 'Twitter', username: 'u1', password: 'p1', url: 'https://twitter.com' }),
       makeItem({ title: 'GitHub', username: 'u2', password: 'p2', url: 'https://github.com' }),
     ];
-    const existing = [
-      makeExisting('e1', 'Twitter', 'https://twitter.com'),
-    ];
+    const existing = [makeExisting('e1', 'Twitter', 'https://twitter.com')];
 
     const report = detectDuplicates(importItems, existing);
     expect(report.duplicates).toHaveLength(1);
@@ -60,9 +54,7 @@ describe('detectDuplicates', () => {
     const importItems = [
       makeItem({ title: 'TWITTER', username: 'u1', password: 'p1', url: 'HTTPS://TWITTER.COM' }),
     ];
-    const existing = [
-      makeExisting('e1', 'twitter', 'https://twitter.com'),
-    ];
+    const existing = [makeExisting('e1', 'twitter', 'https://twitter.com')];
 
     const report = detectDuplicates(importItems, existing);
     expect(report.duplicates).toHaveLength(1);
@@ -89,9 +81,7 @@ describe('detectDuplicates', () => {
     const importItems = [
       makeItem({ title: 'My Account', username: 'u1', password: 'p1', url: 'https://site1.com' }),
     ];
-    const existing = [
-      makeExisting('e1', 'My Account', 'https://site2.com'),
-    ];
+    const existing = [makeExisting('e1', 'My Account', 'https://site2.com')];
 
     const report = detectDuplicates(importItems, existing);
     expect(report.duplicates).toHaveLength(0);
@@ -105,9 +95,7 @@ describe('detectDuplicates', () => {
   });
 
   it('should handle empty existing items', () => {
-    const items = [
-      makeItem({ title: 'A', username: 'u', password: 'p', url: 'https://a.com' }),
-    ];
+    const items = [makeItem({ title: 'A', username: 'u', password: 'p', url: 'https://a.com' })];
     const report = detectDuplicates(items, []);
     expect(report.duplicates).toHaveLength(0);
   });
@@ -252,9 +240,7 @@ describe('applyResolutionMap', () => {
   });
 
   it('should handle no duplicates with empty items array', () => {
-    const items = [
-      makeItem({ title: 'A', username: 'u', password: 'p', url: 'https://a.com' }),
-    ];
+    const items = [makeItem({ title: 'A', username: 'u', password: 'p', url: 'https://a.com' })];
     const payload = makePayload(items);
 
     const map: DuplicateResolutionMap = {

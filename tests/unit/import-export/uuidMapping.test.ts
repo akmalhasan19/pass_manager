@@ -39,8 +39,36 @@ function makePayload(overrides?: Partial<ExportPayload>): ExportPayload {
 describe('detectCollisions', () => {
   it('should return empty report when no collisions exist', () => {
     const payload = makePayload({
-      folders: [{ id: 'f1', parentId: null, name: 'A', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 }],
-      items: [{ id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: [] }],
+      folders: [
+        {
+          id: 'f1',
+          parentId: null,
+          name: 'A',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
+      ],
+      items: [
+        {
+          id: 'i1',
+          folderId: 'f1',
+          title: 'T',
+          username: 'u',
+          passwordEncrypted: null,
+          url: '',
+          notesEncrypted: null,
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          isFavorite: false,
+          sortOrder: 0,
+          tagIds: [],
+        },
+      ],
       tags: [{ id: 't1', name: 'tag1', color: '#ff0000' }],
     });
 
@@ -51,8 +79,26 @@ describe('detectCollisions', () => {
   it('should detect folder collisions', () => {
     const payload = makePayload({
       folders: [
-        { id: 'f1', parentId: null, name: 'A', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
-        { id: 'f2', parentId: null, name: 'B', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
+        {
+          id: 'f1',
+          parentId: null,
+          name: 'A',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
+        {
+          id: 'f2',
+          parentId: null,
+          name: 'B',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
       ],
     });
 
@@ -64,7 +110,24 @@ describe('detectCollisions', () => {
 
   it('should detect item collisions', () => {
     const payload = makePayload({
-      items: [{ id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: [] }],
+      items: [
+        {
+          id: 'i1',
+          folderId: 'f1',
+          title: 'T',
+          username: 'u',
+          passwordEncrypted: null,
+          url: '',
+          notesEncrypted: null,
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          isFavorite: false,
+          sortOrder: 0,
+          tagIds: [],
+        },
+      ],
     });
 
     const result = detectCollisions(payload, new Set(), new Set(['i1']), new Set());
@@ -82,8 +145,36 @@ describe('detectCollisions', () => {
 
   it('should detect mixed collisions', () => {
     const payload = makePayload({
-      folders: [{ id: 'f1', parentId: null, name: 'A', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 }],
-      items: [{ id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: [] }],
+      folders: [
+        {
+          id: 'f1',
+          parentId: null,
+          name: 'A',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
+      ],
+      items: [
+        {
+          id: 'i1',
+          folderId: 'f1',
+          title: 'T',
+          username: 'u',
+          passwordEncrypted: null,
+          url: '',
+          notesEncrypted: null,
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          isFavorite: false,
+          sortOrder: 0,
+          tagIds: [],
+        },
+      ],
       tags: [{ id: 't1', name: 'tag1', color: '#ff0000' }],
     });
 
@@ -97,8 +188,36 @@ describe('detectCollisions', () => {
 describe('buildImportIdMapping', () => {
   it('should keep original IDs when no collisions', () => {
     const payload = makePayload({
-      folders: [{ id: 'f1', parentId: null, name: 'A', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 }],
-      items: [{ id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: [] }],
+      folders: [
+        {
+          id: 'f1',
+          parentId: null,
+          name: 'A',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
+      ],
+      items: [
+        {
+          id: 'i1',
+          folderId: 'f1',
+          title: 'T',
+          username: 'u',
+          passwordEncrypted: null,
+          url: '',
+          notesEncrypted: null,
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          isFavorite: false,
+          sortOrder: 0,
+          tagIds: [],
+        },
+      ],
       tags: [{ id: 't1', name: 'tag1', color: '#ff0000' }],
     });
     const collisions: CollisionReport = { folders: [], items: [], tags: [] };
@@ -112,8 +231,36 @@ describe('buildImportIdMapping', () => {
 
   it('should generate new IDs for colliding entities', () => {
     const payload = makePayload({
-      folders: [{ id: 'f1', parentId: null, name: 'A', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 }],
-      items: [{ id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: [] }],
+      folders: [
+        {
+          id: 'f1',
+          parentId: null,
+          name: 'A',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
+      ],
+      items: [
+        {
+          id: 'i1',
+          folderId: 'f1',
+          title: 'T',
+          username: 'u',
+          passwordEncrypted: null,
+          url: '',
+          notesEncrypted: null,
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          isFavorite: false,
+          sortOrder: 0,
+          tagIds: [],
+        },
+      ],
       tags: [{ id: 't1', name: 'tag1', color: '#ff0000' }],
     });
     const collisions: CollisionReport = { folders: ['f1'], items: ['i1'], tags: ['t1'] };
@@ -134,8 +281,26 @@ describe('buildImportIdMapping', () => {
   it('should generate unique new IDs for each collision', () => {
     const payload = makePayload({
       folders: [
-        { id: 'f1', parentId: null, name: 'A', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
-        { id: 'f2', parentId: null, name: 'B', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
+        {
+          id: 'f1',
+          parentId: null,
+          name: 'A',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
+        {
+          id: 'f2',
+          parentId: null,
+          name: 'B',
+          emoji: null,
+          coverImage: null,
+          createdAt: 1,
+          updatedAt: 1,
+          sortOrder: 0,
+        },
       ],
     });
     const collisions: CollisionReport = { folders: ['f1', 'f2'], items: [], tags: [] };
@@ -194,11 +359,32 @@ describe('resolveFolderId / resolveItemId / resolveTagId', () => {
 describe('remapFolderReferences', () => {
   it('should remap folder IDs and parentId references', () => {
     const folders: ExportPayload['folders'] = [
-      { id: 'f1', parentId: null, name: 'Root', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
-      { id: 'f2', parentId: 'f1', name: 'Child', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
+      {
+        id: 'f1',
+        parentId: null,
+        name: 'Root',
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        sortOrder: 0,
+      },
+      {
+        id: 'f2',
+        parentId: 'f1',
+        name: 'Child',
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        sortOrder: 0,
+      },
     ];
     const map: UuidMap = {
-      folders: new Map([['f1', 'new_f1'], ['f2', 'new_f2']]),
+      folders: new Map([
+        ['f1', 'new_f1'],
+        ['f2', 'new_f2'],
+      ]),
       items: new Map(),
       tags: new Map(),
     };
@@ -214,7 +400,16 @@ describe('remapFolderReferences', () => {
 
   it('should preserve parentId null for root folders', () => {
     const folders: ExportPayload['folders'] = [
-      { id: 'f1', parentId: null, name: 'Root', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
+      {
+        id: 'f1',
+        parentId: null,
+        name: 'Root',
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        sortOrder: 0,
+      },
     ];
     const map: UuidMap = {
       folders: new Map([['f1', 'new_f1']]),
@@ -228,7 +423,16 @@ describe('remapFolderReferences', () => {
 
   it('should handle folders without ID mapping (pass-through)', () => {
     const folders: ExportPayload['folders'] = [
-      { id: 'f1', parentId: null, name: 'Root', emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, sortOrder: 0 },
+      {
+        id: 'f1',
+        parentId: null,
+        name: 'Root',
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        sortOrder: 0,
+      },
     ];
     const map: UuidMap = {
       folders: new Map(),
@@ -244,12 +448,30 @@ describe('remapFolderReferences', () => {
 describe('remapItemReferences', () => {
   it('should remap item IDs, folderId and tagIds', () => {
     const items: ExportPayload['items'] = [
-      { id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: ['t1', 't2'] },
+      {
+        id: 'i1',
+        folderId: 'f1',
+        title: 'T',
+        username: 'u',
+        passwordEncrypted: null,
+        url: '',
+        notesEncrypted: null,
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        isFavorite: false,
+        sortOrder: 0,
+        tagIds: ['t1', 't2'],
+      },
     ];
     const map: UuidMap = {
       folders: new Map([['f1', 'new_f1']]),
       items: new Map([['i1', 'new_i1']]),
-      tags: new Map([['t1', 'new_t1'], ['t2', 'new_t2']]),
+      tags: new Map([
+        ['t1', 'new_t1'],
+        ['t2', 'new_t2'],
+      ]),
     };
 
     const result = remapItemReferences(items, map);
@@ -262,12 +484,31 @@ describe('remapItemReferences', () => {
 
   it('should preserve tagIds order', () => {
     const items: ExportPayload['items'] = [
-      { id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: ['t3', 't1', 't2'] },
+      {
+        id: 'i1',
+        folderId: 'f1',
+        title: 'T',
+        username: 'u',
+        passwordEncrypted: null,
+        url: '',
+        notesEncrypted: null,
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        isFavorite: false,
+        sortOrder: 0,
+        tagIds: ['t3', 't1', 't2'],
+      },
     ];
     const map: UuidMap = {
       folders: new Map([['f1', 'new_f1']]),
       items: new Map([['i1', 'new_i1']]),
-      tags: new Map([['t1', 'nt1'], ['t2', 'nt2'], ['t3', 'nt3']]),
+      tags: new Map([
+        ['t1', 'nt1'],
+        ['t2', 'nt2'],
+        ['t3', 'nt3'],
+      ]),
     };
 
     const result = remapItemReferences(items, map);
@@ -276,7 +517,22 @@ describe('remapItemReferences', () => {
 
   it('should handle empty tagIds', () => {
     const items: ExportPayload['items'] = [
-      { id: 'i1', folderId: 'f1', title: 'T', username: 'u', passwordEncrypted: null, url: '', notesEncrypted: null, emoji: null, coverImage: null, createdAt: 1, updatedAt: 1, isFavorite: false, sortOrder: 0, tagIds: [] },
+      {
+        id: 'i1',
+        folderId: 'f1',
+        title: 'T',
+        username: 'u',
+        passwordEncrypted: null,
+        url: '',
+        notesEncrypted: null,
+        emoji: null,
+        coverImage: null,
+        createdAt: 1,
+        updatedAt: 1,
+        isFavorite: false,
+        sortOrder: 0,
+        tagIds: [],
+      },
     ];
     const map: UuidMap = {
       folders: new Map([['f1', 'new_f1']]),
@@ -298,7 +554,10 @@ describe('remapTagReferences', () => {
     const map: UuidMap = {
       folders: new Map(),
       items: new Map(),
-      tags: new Map([['t1', 'new_t1'], ['t2', 'new_t2']]),
+      tags: new Map([
+        ['t1', 'new_t1'],
+        ['t2', 'new_t2'],
+      ]),
     };
 
     const result = remapTagReferences(tags, map);
@@ -311,9 +570,7 @@ describe('remapTagReferences', () => {
   });
 
   it('should preserve tag metadata', () => {
-    const tags: ExportPayload['tags'] = [
-      { id: 't1', name: 'Important', color: '#ff6600' },
-    ];
+    const tags: ExportPayload['tags'] = [{ id: 't1', name: 'Important', color: '#ff6600' }];
     const map: UuidMap = {
       folders: new Map(),
       items: new Map(),
@@ -329,8 +586,26 @@ describe('remapTagReferences', () => {
 describe('remapAttachmentReferences', () => {
   it('should generate new IDs for attachments and remap references', () => {
     const attachments: ExportPayload['attachments'] = [
-      { id: 'a1', itemId: 'i1', folderId: null, fileName: 'doc.pdf', mimeType: 'application/pdf', fileSize: 100, dataEncrypted: 'base64data', createdAt: 1 },
-      { id: 'a2', itemId: null, folderId: 'f1', fileName: 'img.png', mimeType: 'image/png', fileSize: 200, dataEncrypted: 'base64data', createdAt: 2 },
+      {
+        id: 'a1',
+        itemId: 'i1',
+        folderId: null,
+        fileName: 'doc.pdf',
+        mimeType: 'application/pdf',
+        fileSize: 100,
+        dataEncrypted: 'base64data',
+        createdAt: 1,
+      },
+      {
+        id: 'a2',
+        itemId: null,
+        folderId: 'f1',
+        fileName: 'img.png',
+        mimeType: 'image/png',
+        fileSize: 200,
+        dataEncrypted: 'base64data',
+        createdAt: 2,
+      },
     ];
     const map: UuidMap = {
       folders: new Map([['f1', 'new_f1']]),
@@ -353,7 +628,16 @@ describe('remapAttachmentReferences', () => {
 
   it('should preserve attachment metadata', () => {
     const attachments: ExportPayload['attachments'] = [
-      { id: 'a1', itemId: 'i1', folderId: null, fileName: 'report.pdf', mimeType: 'application/pdf', fileSize: 5000, dataEncrypted: 'encdata', createdAt: 100 },
+      {
+        id: 'a1',
+        itemId: 'i1',
+        folderId: null,
+        fileName: 'report.pdf',
+        mimeType: 'application/pdf',
+        fileSize: 5000,
+        dataEncrypted: 'encdata',
+        createdAt: 100,
+      },
     ];
     const map: UuidMap = {
       folders: new Map(),
@@ -371,7 +655,16 @@ describe('remapAttachmentReferences', () => {
 
   it('should handle null itemId and folderId', () => {
     const attachments: ExportPayload['attachments'] = [
-      { id: 'a1', itemId: null, folderId: null, fileName: 'orphan.bin', mimeType: 'application/octet-stream', fileSize: 0, dataEncrypted: '', createdAt: 0 },
+      {
+        id: 'a1',
+        itemId: null,
+        folderId: null,
+        fileName: 'orphan.bin',
+        mimeType: 'application/octet-stream',
+        fileSize: 0,
+        dataEncrypted: '',
+        createdAt: 0,
+      },
     ];
     const map: UuidMap = {
       folders: new Map(),

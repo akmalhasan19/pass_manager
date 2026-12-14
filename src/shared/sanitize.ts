@@ -133,7 +133,9 @@ export type SanitizableField =
   | 'password'
   | 'url'
   | 'tagName'
-  | 'vaultName';
+  | 'vaultName'
+  | 'customFieldLabel'
+  | 'customFieldValue';
 
 /**
  * Apply field-specific sanitization to a value before it is validated or
@@ -146,6 +148,11 @@ export type SanitizableField =
  *   - `password`:
  *       passwords may contain any printable characters and quotes; they
  *       are passed through unchanged.
+ *   - `customFieldLabel`:
+ *       stripped like other plain-text names via `sanitizePlainText`.
+ *   - `customFieldValue`:
+ *       values may be secrets (API keys, codes) containing any printable
+ *       characters; they are passed through unchanged like passwords.
  *   - `url`:
  *       strip HTML tags but keep the URL intact; `sanitizeUrl` (in
  *       `validation.ts`) is the canonical entry point for full URL
@@ -161,8 +168,10 @@ export function sanitizeForField(field: SanitizableField, value: string): string
     case 'tagName':
     case 'username':
     case 'vaultName':
+    case 'customFieldLabel':
       return sanitizePlainText(value);
     case 'password':
+    case 'customFieldValue':
       return String(value);
     case 'url':
       return sanitizePlainText(value);

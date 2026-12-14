@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { HealthReport } from '../../../shared/types';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { BreachCheckReport, HealthReport } from '../../../shared/types';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTranslation } from '../../i18n/useTranslation';
+import ConfirmDialog from '../ui/ConfirmDialog';
 
 interface PasswordHealthViewProps {
   onSelectItem?: (id: string) => void;
@@ -42,6 +43,23 @@ const SCORE_LABELS: Record<string, string> = {
   D: 'health.score.poor',
   F: 'health.score.critical',
 };
+
+const SCORE_ORDER: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, F: 4 };
+
+/**
+ * Downgrade the displayed grade when compromised passwords were found:
+ * at least D when any password is breached, F when over 20% are breached.
+ */
+function effectiveScoreFor(
+  score: HealthReport['score'],
+  breachReport: BreachCheckReport | null,
+): HealthReport['score'] {
+  if (!breachReport || breachReport.breachedCount === 0) return score;
+  const ratio =
+    breachReport.totalChecked > 0 ? breachReport.breachedCount / breachReport.totalChecked : 0;
+  if (ratio > 0.2) return 'F';
+  return (SCORE_ORDER[score] ?? 0) >= SCORE_ORDER.D ? score : 'D';
+}
 
 interface StatCardProps {
   label: string;
@@ -131,22 +149,35 @@ export default function PasswordHealthView({
   const [report, setReport] = useState<HealthReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [breachReport, setBreachReport] = useState<BreachCheckReport | null>(null);
+  const [breachChecking, setBreachChecking] = useState(false);
+  const [breachProgress, setBreachProgress] = useState<{ completed: number; total: number } | null>(
+    null,
+  );
+  const [breachError, setBreachError] = useState<string | null>(null);
+  const [showBreachConfirm, setShowBreachConfirm] = useState(false);
   const { settings } = useSettingsStore();
   const { t } = useTranslation();
+  // useTranslation returns a new function per render; keep the latest in a ref
+  // so callbacks/effects depending on translations do not re-run (and reload
+  // the report) on every render.
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const loadReport = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const result = await window.electron.health.analyze(settings.passwordHealthOldDays);
-      if (!result.success) throw new Error(result.error || t('health.error.analyzeFailed'));
+      if (!result.success)
+        throw new Error(result.error || tRef.current('health.error.analyzeFailed'));
       setReport(result.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('health.error.analyzeFailed'));
+      setError(err instanceof Error ? err.message : tRef.current('health.error.analyzeFailed'));
     } finally {
       setLoading(false);
     }
-  }, [settings.passwordHealthOldDays, t]);
+  }, [settings.passwordHealthOldDays]);
 
   useEffect(() => {
     loadReport();
@@ -158,6 +189,49 @@ export default function PasswordHealthView({
     },
     [onSelectItem],
   );
+
+  // SECURITY: Breach results are transient UI state only. Clear them on
+  // unmount and when the OS lock-screen event signals a vault lock, and
+  // always drop the main-process progress listener.
+  useEffect(() => {
+    const clearBreachState = () => {
+      setBreachReport(null);
+      setBreachError(null);
+      setBreachProgress(null);
+      setShowBreachConfirm(false);
+    };
+    window.addEventListener('power-monitor-lock-screen', clearBreachState as EventListener);
+    return () => {
+      window.removeEventListener('power-monitor-lock-screen', clearBreachState as EventListener);
+      clearBreachState();
+      window.electron.health.removeBreachProgressListener?.();
+    };
+  }, []);
+
+  const runBreachCheck = useCallback(async () => {
+    setBreachChecking(true);
+    setBreachError(null);
+    setBreachReport(null);
+    setBreachProgress(null);
+    try {
+      window.electron.health.onBreachProgress?.((progress) => {
+        setBreachProgress(progress);
+      });
+      const result = await window.electron.health.checkBreaches();
+      if (!result.success) {
+        throw new Error(result.error || tRef.current('health.breach.errorFailed'));
+      }
+      setBreachReport(result.data);
+    } catch (err) {
+      setBreachError(
+        err instanceof Error ? err.message : tRef.current('health.breach.errorFailed'),
+      );
+    } finally {
+      window.electron.health.removeBreachProgressListener?.();
+      setBreachChecking(false);
+      setBreachProgress(null);
+    }
+  }, []);
 
   if (loading) {
     return <LoadingSkeleton />;
@@ -180,14 +254,11 @@ export default function PasswordHealthView({
       <div className="notion-empty-state h-full">
         <div className="notion-empty-state-icon">🛡️</div>
         <p className="notion-empty-state-title">{t('health.empty.title')}</p>
-        <p className="notion-empty-state-description">
-          {t('health.empty.description')}
-        </p>
+        <p className="notion-empty-state-description">{t('health.empty.description')}</p>
       </div>
     );
   }
 
-  const color = SCORE_COLORS[report.score];
   const weakPct = Math.round((report.weak / report.total) * 100);
   const strongPct = Math.round((report.strong / report.total) * 100);
   const reusedPct = Math.round((report.reused / report.total) * 100);
@@ -203,10 +274,20 @@ export default function PasswordHealthView({
   const ringR = 40;
   const ringC = 2 * Math.PI * ringR;
 
+  const effectiveScore = effectiveScoreFor(report.score, breachReport);
+  const effectiveColor = SCORE_COLORS[effectiveScore];
+  const gradeAdjusted = effectiveScore !== report.score;
+  const breachProgressPct =
+    breachProgress && breachProgress.total > 0
+      ? Math.round((breachProgress.completed / breachProgress.total) * 100)
+      : 0;
+
   return (
     <div className="notion-scrollbar space-y-6 overflow-y-auto p-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold text-surface-900 dark:text-white">{t('health.heading')}</h1>
+        <h1 className="text-xl font-semibold text-surface-900 dark:text-white">
+          {t('health.heading')}
+        </h1>
         <button className="notion-button-ghost h-8 gap-1.5 text-xs" onClick={loadReport}>
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -226,21 +307,111 @@ export default function PasswordHealthView({
         </button>
       </div>
 
-      <div className={`notion-card flex items-center gap-6 p-6 ${color.bg}`}>
+      <div className="notion-card space-y-3 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300">
+              {t('health.breach.title')}
+            </h3>
+            <p className="mt-1 text-xs text-surface-500 dark:text-surface-400">
+              {t('health.breach.description')}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="notion-button-primary h-8 shrink-0 text-xs disabled:opacity-50"
+            disabled={breachChecking}
+            onClick={() => setShowBreachConfirm(true)}
+          >
+            {t('health.breach.checkButton')}
+          </button>
+        </div>
+
+        {breachChecking && (
+          <div className="space-y-1.5">
+            <p className="text-xs text-surface-500 dark:text-surface-400">
+              {t('health.breach.checking', {
+                completed: breachProgress?.completed ?? 0,
+                total: breachProgress?.total ?? 0,
+              })}
+            </p>
+            <div className="h-2 overflow-hidden rounded-full bg-surface-200 dark:bg-surface-700">
+              <div
+                className="h-full rounded-full bg-red-500 transition-all duration-300"
+                style={{ width: `${breachProgressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {breachError && (
+          <div className="rounded-lg bg-amber-100 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+            {breachError === 'NETWORK_UNAVAILABLE' ? t('health.breach.offline') : breachError}
+          </div>
+        )}
+
+        {breachReport && (
+          <div className="space-y-3">
+            {breachReport.failedCount > 0 && (
+              <div className="rounded-lg bg-amber-100 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                {t('health.breach.partialFailed', { count: breachReport.failedCount })}
+              </div>
+            )}
+            {breachReport.breachedCount === 0 ? (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                {t('health.breach.noneFound', { count: breachReport.totalChecked })}
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {breachReport.breachedItems.map((entry) => (
+                  <div
+                    key={entry.itemId}
+                    className="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-800/50"
+                    onClick={() => goToItem(entry.itemId)}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm text-surface-900 dark:text-white">
+                        {entry.title}
+                      </div>
+                      <div className="text-xs text-red-500">
+                        {t('health.breach.foundInBreaches', {
+                          count: entry.breachCount.toLocaleString(),
+                        })}
+                      </div>
+                    </div>
+                    <Gobtn onClick={() => goToItem(entry.itemId)} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className={`notion-card flex items-center gap-6 p-6 ${effectiveColor.bg}`}>
         <div
-          className={`h-20 w-20 rounded-full ring-4 ${color.ring} flex shrink-0 items-center justify-center`}
+          className={`h-20 w-20 rounded-full ring-4 ${effectiveColor.ring} flex shrink-0 items-center justify-center`}
         >
-          <span className={`text-3xl font-bold ${color.text}`}>{report.score}</span>
+          <span className={`text-3xl font-bold ${effectiveColor.text}`}>{effectiveScore}</span>
         </div>
         <div>
-          <div className={`text-lg font-semibold ${color.text}`}>{t(SCORE_LABELS[report.score])}</div>
+          <div className={`text-lg font-semibold ${effectiveColor.text}`}>
+            {t(SCORE_LABELS[effectiveScore])}
+          </div>
           <p className="mt-1 text-sm text-surface-500 dark:text-surface-400">
             {t('health.analyzed', { count: report.total })}
           </p>
+          {gradeAdjusted && (
+            <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
+              {t('health.breach.gradeAdjusted')}
+            </p>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      <div
+        className={`grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 ${breachReport ? 'xl:grid-cols-6' : 'xl:grid-cols-5'}`}
+      >
         <StatCard
           label={t('health.totalPasswords')}
           value={report.total}
@@ -274,12 +445,23 @@ export default function PasswordHealthView({
           color="bg-orange-100 dark:bg-orange-900/40"
           total={report.total}
         />
+        {breachReport && (
+          <StatCard
+            label={t('health.breach.compromised')}
+            value={breachReport.breachedCount}
+            icon="🚨"
+            color="bg-red-100 dark:bg-red-900/40"
+            total={breachReport.totalChecked}
+          />
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
         {/* Progress bars */}
         <div className="notion-card space-y-3 p-4 md:col-span-3">
-          <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300">{t('health.overview')}</h3>
+          <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300">
+            {t('health.overview')}
+          </h3>
           <ProgressBar label={t('health.strong')} pct={strongPct} color="bg-emerald-500" />
           <ProgressBar label={t('health.weak')} pct={weakPct} color="bg-red-500" />
           <ProgressBar label={t('health.reused')} pct={reusedPct} color="bg-amber-500" />
@@ -420,6 +602,19 @@ export default function PasswordHealthView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={showBreachConfirm}
+        title={t('health.breach.confirmTitle')}
+        message={t('health.breach.confirmMessage')}
+        confirmLabel={t('health.breach.confirmButton')}
+        cancelLabel={t('item.cancel')}
+        variant="primary"
+        onConfirm={() => {
+          void runBreachCheck();
+        }}
+        onCancel={() => setShowBreachConfirm(false)}
+      />
     </div>
   );
 }

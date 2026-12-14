@@ -42,15 +42,9 @@ import {
   type HandshakeCompleteMessage,
   type EncryptedMessageEnvelope,
   type TokenRefreshMessage,
-  type TokenRefreshedMessage,
-  type AnyProtocolMessage,
 } from './handshake';
 
-import {
-  ALLOWED_EXTENSION_IDS,
-  EXTENSION_ORIGIN_PREFIXES,
-  EXTENSION_ERRORS,
-} from '../constants';
+import { ALLOWED_EXTENSION_IDS, EXTENSION_ORIGIN_PREFIXES, EXTENSION_ERRORS } from '../constants';
 
 // ---------------------------------------------------------------------------
 // Validation result types
@@ -62,9 +56,7 @@ export interface ValidationError {
   field?: string;
 }
 
-export type ValidationResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: ValidationError };
+export type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: ValidationError };
 
 // ---------------------------------------------------------------------------
 // Primitive validators
@@ -72,10 +64,6 @@ export type ValidationResult<T> =
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
-}
-
-function isPositiveInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -231,10 +219,7 @@ function validateGetMatchingItemsRequest(
       ...base,
       type: HostRequestType.GET_MATCHING_ITEMS,
       url: raw.url,
-      domain:
-        typeof raw.domain === 'string' && raw.domain.length > 0
-          ? raw.domain
-          : undefined,
+      domain: typeof raw.domain === 'string' && raw.domain.length > 0 ? raw.domain : undefined,
       limit,
     },
   };
@@ -284,9 +269,7 @@ function validateCopyToClipboardRequest(
   };
 }
 
-function validateLockVaultRequest(
-  base: ProtocolMessage,
-): ValidationResult<LockVaultRequest> {
+function validateLockVaultRequest(base: ProtocolMessage): ValidationResult<LockVaultRequest> {
   return {
     ok: true,
     value: {
@@ -368,9 +351,7 @@ function validateCreateItemRequest(
  * Validate a raw JSON-parsed message from the browser extension.
  * Returns a strongly-typed request message or a validation error.
  */
-export function validateIncomingRequest(
-  data: unknown,
-): ValidationResult<HostRequest> {
+export function validateIncomingRequest(data: unknown): ValidationResult<HostRequest> {
   const baseResult = validateBaseMessage(data);
   if (!baseResult.ok) return baseResult;
 
@@ -450,7 +431,8 @@ function validateCredentialsResponse(
       ok: false,
       error: {
         code: ErrorCode.INVALID_MESSAGE,
-        message: 'Credential item is missing required fields (id, title, username, passwordEncrypted, url).',
+        message:
+          'Credential item is missing required fields (id, title, username, passwordEncrypted, url).',
         field: 'item',
       },
     };
@@ -471,9 +453,7 @@ function validateCredentialsResponse(
         emoji: typeof item.emoji === 'string' ? item.emoji : null,
         otpCode: typeof item.otpCode === 'string' ? item.otpCode : null,
         otpRemainingSeconds:
-          typeof item.otpRemainingSeconds === 'number'
-            ? item.otpRemainingSeconds
-            : null,
+          typeof item.otpRemainingSeconds === 'number' ? item.otpRemainingSeconds : null,
       },
     },
   };
@@ -583,8 +563,7 @@ function validateClipboardConfirmationResponse(
       ...base,
       type: ExtensionResponseType.CLIPBOARD_CONFIRMATION,
       field: field as 'username' | 'password' | 'otp',
-      clearAfterSeconds:
-        typeof raw.clearAfterSeconds === 'number' ? raw.clearAfterSeconds : 45,
+      clearAfterSeconds: typeof raw.clearAfterSeconds === 'number' ? raw.clearAfterSeconds : 45,
     },
   };
 }
@@ -664,9 +643,7 @@ function validateErrorResponse(
  * Validate a raw JSON-parsed message from the Electron host.
  * Returns a strongly-typed response message or a validation error.
  */
-export function validateIncomingResponse(
-  data: unknown,
-): ValidationResult<ExtensionResponse> {
+export function validateIncomingResponse(data: unknown): ValidationResult<ExtensionResponse> {
   const baseResult = validateBaseMessage(data);
   if (!baseResult.ok) return baseResult;
 
@@ -852,9 +829,7 @@ export function isExtensionIdAuthorized(extensionId: string): boolean {
  * @param data - Raw JSON-parsed message from the extension.
  * @returns Validation result with typed message or error.
  */
-export function validateHandshakeInit(
-  data: unknown,
-): ValidationResult<HandshakeInitMessage> {
+export function validateHandshakeInit(data: unknown): ValidationResult<HandshakeInitMessage> {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return {
       ok: false,
@@ -1188,9 +1163,7 @@ export function validateEncryptedEnvelope(
 /**
  * Validate an incoming TOKEN_REFRESH message.
  */
-export function validateTokenRefresh(
-  data: unknown,
-): ValidationResult<TokenRefreshMessage> {
+export function validateTokenRefresh(data: unknown): ValidationResult<TokenRefreshMessage> {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return {
       ok: false,

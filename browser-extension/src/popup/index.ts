@@ -19,23 +19,13 @@ import {
   type ClipboardConfirmationResponse,
   type ErrorResponse,
   type ExtensionResponse,
-  type ExtensionSettingsResponse,
-  ErrorCode,
 } from '../shared/protocol';
 import {
-  EXTENSION_PREFERENCES_KEY,
   getExtensionPreferences,
-  updateExtensionPreferences,
-  normalizeExtensionPreferences,
   type ExtensionPreferences,
-  type DefaultItemClickAction,
 } from '../shared/preferences';
 import {
-  sanitizeUrl,
-  sanitizeDisplayTitle,
-  sanitizeUsername,
   escapeHtml,
-  isValidTabUrl,
 } from '../shared/sanitize';
 
 const statusDot = document.getElementById('statusDot')!;
@@ -48,7 +38,6 @@ const searchWrapper = document.getElementById('searchWrapper')!;
 const searchSeparator = document.getElementById('searchSeparator')!;
 const searchInput = document.getElementById('searchInput') as HTMLInputElement;
 const content = document.getElementById('content')!;
-const settingsView = document.getElementById('settingsView')!;
 const loadingState = document.getElementById('loadingState')!;
 const refreshBtn = document.getElementById('refreshBtn')!;
 const openAppBtn = document.getElementById('openAppBtn')!;

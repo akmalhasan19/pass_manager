@@ -1,6 +1,62 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
+import { CLIPBOARD_DEFAULTS } from '../../shared/constants';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
+
+/**
+ * Parse a stored `clipboardAutoClearSeconds` settings value.
+ *
+ * Returns `null` when auto-clear is disabled (`0`), the parsed duration in
+ * seconds otherwise, and the default (45s) when the stored value is
+ * missing or invalid. The result maps directly onto
+ * `ClipboardWriteOptions.clearAfterSeconds`.
+ */
+export function parseClipboardAutoClearSecondsSetting(
+  raw: string | null | undefined,
+): number | null {
+  if (raw === null || raw === undefined || raw === '') {
+    return CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS;
+  }
+  return parsed === 0 ? null : parsed;
+}
+
+/**
+ * Read the configured clipboard auto-clear duration from the settings table.
+ *
+ * Falls back to the default (45s) when the vault database is not open or
+ * the setting is absent/invalid, so existing main-process callers keep the
+ * previous behavior until the user customizes the setting.
+ */
+export function getConfiguredClipboardAutoClearSeconds(): number | null {
+  if (!isDatabaseOpen()) {
+    return CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS;
+  }
+
+  try {
+    const db = getDatabase();
+    if (!db) {
+      return CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS;
+    }
+
+    const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+    try {
+      stmt.bind(['clipboardAutoClearSeconds']);
+      if (!stmt.step()) {
+        return CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS;
+      }
+      const row = stmt.getAsObject() as { value: string };
+      return parseClipboardAutoClearSecondsSetting(row.value);
+    } finally {
+      stmt.free();
+    }
+  } catch {
+    return CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS;
+  }
+}
 
 export function registerSettingsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (_event, { key }: { key: string }) => {

@@ -20,8 +20,8 @@ export function secureClearString(str: string | null | undefined): '' {
 
     view.fill(0x00);
 
-    view[0] ^ 0;
   } catch {
+    // Best-effort wipe: ignore errors from read-only or detached buffers.
   }
 
   return '';
@@ -46,8 +46,8 @@ export function secureClearArrayBuffer(ab: ArrayBuffer | ArrayBufferLike | null 
 
     view.fill(0x00);
 
-    view[0] ^ 0;
   } catch {
+    // Best-effort wipe: ignore errors from read-only or detached buffers.
   }
 }
 

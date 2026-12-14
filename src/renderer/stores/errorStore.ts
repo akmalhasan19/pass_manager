@@ -54,11 +54,7 @@ export const useErrorStore = create<ErrorState>((set) => ({
   setOpen: (open) => set({ isOpen: open }),
 }));
 
-export function captureError(
-  error: unknown,
-  source: string,
-  details?: string,
-): string {
+export function captureError(error: unknown, source: string, details?: string): string {
   const message = error instanceof Error ? error.message : String(error ?? 'Unknown error');
   const stack = error instanceof Error ? error.stack : undefined;
   return useErrorStore.getState().addError({ message, source, stack, details });

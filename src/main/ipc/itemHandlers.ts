@@ -1,15 +1,39 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { MAX_FIELD_LENGTHS, OTP_DEFAULTS } from '../../shared/constants';
 import {
+  CUSTOM_FIELD_LIMITS,
+  MAX_FIELD_LENGTHS,
+  OTP_DEFAULTS,
+  PASSWORD_HISTORY_MAX_ENTRIES,
+} from '../../shared/constants';
+import {
+  sanitizeCustomFieldLabel,
+  sanitizeCustomFieldValue,
   sanitizeField,
   sanitizeTotpConfig,
   validateCharacters,
+  validateCustomFieldCount,
+  validateCustomFieldLabel,
+  validateCustomFieldType,
+  validateCustomFieldValue,
 } from '../../shared/validation';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
-import type { Item, ItemDecrypted, TotpConfig } from '../../shared/types';
+import type {
+  CustomFieldDecrypted,
+  CustomFieldInput,
+  CustomFieldType,
+  Item,
+  ItemDecrypted,
+  PasswordHistoryEntryDecrypted,
+  TotpConfig,
+} from '../../shared/types';
+import {
+  CustomFieldRepository,
+  type CustomFieldReplaceInput,
+} from '../database/repositories/CustomFieldRepository';
 import { FolderRepository } from '../database/repositories/FolderRepository';
 import { ItemRepository } from '../database/repositories/ItemRepository';
+import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
 import { TagRepository } from '../database/repositories/TagRepository';
 import { TrashRepository } from '../database/repositories/TrashRepository';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
@@ -18,8 +42,19 @@ import { encryptString, decryptString } from '../crypto/encryption';
 
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
+const historyRepo = new PasswordHistoryRepository();
+const customFieldRepo = new CustomFieldRepository();
 const tagRepo = new TagRepository();
 const trashRepo = new TrashRepository();
+
+/**
+ * Debounce guard for password-history capture: if the newest archived entry
+ * is younger than this, a further password change within the window is
+ * treated as part of the same editing burst (e.g. manual typing with the
+ * 800 ms auto-save) and is not archived again. This prevents duplicate
+ * history entries for intermediate keystroke states.
+ */
+const PASSWORD_HISTORY_DEBOUNCE_MS = 5000;
 
 /**
  * Populate `item.otp` with OTP config metadata for an Item.
@@ -43,6 +78,127 @@ function decryptOtpForItem(item: Item, _key: Buffer): void {
     digits: item.otpDigits,
     algorithm: item.otpAlgorithm,
   };
+}
+
+/** Validated + sanitized custom field ready for encryption. */
+interface NormalizedCustomField {
+  id?: string;
+  label: string;
+  fieldType: CustomFieldType;
+  value: string;
+  sortOrder: number;
+}
+
+/**
+ * Validates and sanitizes a client-supplied custom-fields payload.
+ * Enforces the per-item count cap, label/value length limits, and the
+ * `fieldType` enum shared with the renderer importers.
+ */
+function validateAndSanitizeCustomFields(
+  input: unknown,
+): { fields: NormalizedCustomField[] } | { error: string } {
+  if (!Array.isArray(input)) {
+    return { error: 'Custom fields must be an array.' };
+  }
+
+  if (validateCustomFieldCount(input.length)) {
+    return {
+      error: `An item can have at most ${CUSTOM_FIELD_LIMITS.MAX_FIELDS_PER_ITEM} custom fields.`,
+    };
+  }
+
+  const fields: NormalizedCustomField[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const raw = input[i] as Partial<CustomFieldInput> | null;
+    if (!raw || typeof raw !== 'object') {
+      return { error: `Custom field at position ${i + 1} is invalid.` };
+    }
+
+    const label = sanitizeCustomFieldLabel(typeof raw.label === 'string' ? raw.label : '');
+    if (validateCustomFieldLabel(label)) {
+      return {
+        error: `Custom field label (position ${i + 1}) is required and must be ${CUSTOM_FIELD_LIMITS.MAX_LABEL_LENGTH} characters or less.`,
+      };
+    }
+
+    if (validateCustomFieldType(raw.fieldType)) {
+      return { error: `Custom field "${label}" has an invalid type.` };
+    }
+
+    const value = sanitizeCustomFieldValue(typeof raw.value === 'string' ? raw.value : '');
+    if (validateCustomFieldValue(value)) {
+      return {
+        error: `Custom field "${label}" value must be ${CUSTOM_FIELD_LIMITS.MAX_VALUE_LENGTH} characters or less.`,
+      };
+    }
+
+    fields.push({
+      ...(typeof raw.id === 'string' && raw.id ? { id: raw.id } : {}),
+      label,
+      fieldType: raw.fieldType as CustomFieldType,
+      value,
+      sortOrder:
+        typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder)
+          ? Math.trunc(raw.sortOrder)
+          : i,
+    });
+  }
+
+  return { fields };
+}
+
+/** Encrypts every custom field value with AES-256-GCM for storage. */
+function encryptCustomFieldsForStorage(
+  fields: NormalizedCustomField[],
+  key: Buffer,
+): CustomFieldReplaceInput[] {
+  return fields.map((field) => ({
+    ...(field.id ? { id: field.id } : {}),
+    label: field.label,
+    fieldType: field.fieldType,
+    valueEncrypted: encryptString(field.value, key) as unknown as ArrayBuffer,
+    sortOrder: field.sortOrder,
+  }));
+}
+
+/** SECURITY: Wipe encrypted custom-field buffers after DB persistence. */
+function wipeEncryptedCustomFieldBuffers(fields: CustomFieldReplaceInput[]): void {
+  for (const field of fields) {
+    secureClear(field.valueEncrypted as unknown as Buffer);
+  }
+}
+
+/**
+ * Decrypts all custom fields for an item (single-item payloads only).
+ * Entries that cannot be decrypted are skipped so one corrupted row does
+ * not break the whole item fetch.
+ */
+function decryptCustomFieldsForItem(itemId: string, key: Buffer): CustomFieldDecrypted[] {
+  const rows = customFieldRepo.getByItemId(itemId);
+  const decrypted: CustomFieldDecrypted[] = [];
+
+  for (const row of rows) {
+    const valueBuf = Buffer.from(row.valueEncrypted);
+    try {
+      decrypted.push({
+        id: row.id,
+        itemId: row.itemId,
+        label: row.label,
+        fieldType: row.fieldType,
+        value: decryptString(valueBuf, key),
+        sortOrder: row.sortOrder,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      });
+    } catch {
+      // Skip undecryptable entries; remaining fields stay usable.
+    } finally {
+      // SECURITY: Wipe the ciphertext copy after transient decryption
+      secureClear(valueBuf);
+    }
+  }
+
+  return decrypted;
 }
 
 function decryptItem(item: Item, key: Buffer): ItemDecrypted {
@@ -93,10 +249,16 @@ function decryptItem(item: Item, key: Buffer): ItemDecrypted {
     coverImage: item.coverImage,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
+    passwordUpdatedAt: item.passwordUpdatedAt ?? null,
     isFavorite: item.isFavorite,
     sortOrder: item.sortOrder,
     otp,
     tags: tags.length > 0 ? tags : undefined,
+    // Custom fields are decrypted only for single-item payloads
+    // (ITEM_GET_BY_ID / ITEM_CREATE / ITEM_UPDATE). List views spread the
+    // raw Item and never call decryptItem, so values stay out of bulk
+    // responses and memory.
+    customFields: decryptCustomFieldsForItem(item.id, key),
   };
 }
 
@@ -122,6 +284,33 @@ function serializeItemForTrash(item: Item): string {
     otpSecretBase64 = otpBuf.toString('base64');
   }
 
+  // Encrypted password history (ciphertext only, newest first). Entries from
+  // trash payloads created before password-history support simply have no
+  // `passwordHistory` property, which restore handles gracefully.
+  const passwordHistory = historyRepo
+    .getByItemId(item.id, PASSWORD_HISTORY_MAX_ENTRIES)
+    .map((entry) => {
+      const entryBuf = Buffer.from(entry.passwordEncrypted);
+      const encoded = entryBuf.toString('base64');
+      secureClear(entryBuf);
+      return { passwordEncrypted: encoded, changedAt: entry.changedAt };
+    });
+
+  // Encrypted custom fields (ciphertext only, in stored order). Trash
+  // payloads created before custom-field support simply have no
+  // `customFields` property, which restore handles gracefully.
+  const customFields = customFieldRepo.getByItemId(item.id).map((field) => {
+    const fieldBuf = Buffer.from(field.valueEncrypted);
+    const encoded = fieldBuf.toString('base64');
+    secureClear(fieldBuf);
+    return {
+      label: field.label,
+      fieldType: field.fieldType,
+      valueEncrypted: encoded,
+      sortOrder: field.sortOrder,
+    };
+  });
+
   // SECURITY: Wipe temporary buffers containing encrypted data
   secureClear(passwordBuf);
   secureClear(notesBuf);
@@ -133,6 +322,7 @@ function serializeItemForTrash(item: Item): string {
     title: item.title,
     username: item.username,
     passwordEncrypted: passwordBase64,
+    passwordUpdatedAt: item.passwordUpdatedAt ?? null,
     url: item.url,
     notesEncrypted: notesBase64,
     emoji: item.emoji,
@@ -145,6 +335,8 @@ function serializeItemForTrash(item: Item): string {
     otpPeriod: item.otpPeriod,
     otpDigits: item.otpDigits,
     otpAlgorithm: item.otpAlgorithm,
+    passwordHistory,
+    customFields,
   });
 }
 
@@ -166,6 +358,52 @@ function deserializeItemFromTrash(json: string) {
     otpSecretEncrypted = Buffer.from(parsed.otpSecretEncrypted, 'base64');
   }
 
+  // Password history entries are still base64 ciphertext at this point;
+  // decode them to Buffers so restore can persist them verbatim. Payloads
+  // from older trash entries have no `passwordHistory` property.
+  let passwordHistory: Array<{ passwordEncrypted: Buffer; changedAt: number }> | undefined;
+  if (Array.isArray(parsed.passwordHistory)) {
+    passwordHistory = [];
+    for (const entry of parsed.passwordHistory) {
+      if (entry && typeof entry.passwordEncrypted === 'string' && entry.passwordEncrypted) {
+        passwordHistory.push({
+          passwordEncrypted: Buffer.from(entry.passwordEncrypted, 'base64'),
+          changedAt: typeof entry.changedAt === 'number' ? entry.changedAt : 0,
+        });
+      }
+    }
+  }
+
+  // Custom fields are still base64 ciphertext at this point; decode them
+  // to Buffers so restore can persist them verbatim. Payloads from older
+  // trash entries have no `customFields` property.
+  let customFields:
+    | Array<{
+        label: string;
+        fieldType: CustomFieldType;
+        valueEncrypted: Buffer;
+        sortOrder: number;
+      }>
+    | undefined;
+  if (Array.isArray(parsed.customFields)) {
+    customFields = [];
+    for (const entry of parsed.customFields) {
+      if (
+        entry &&
+        typeof entry.label === 'string' &&
+        typeof entry.valueEncrypted === 'string' &&
+        entry.valueEncrypted
+      ) {
+        customFields.push({
+          label: entry.label,
+          fieldType: entry.fieldType as CustomFieldType,
+          valueEncrypted: Buffer.from(entry.valueEncrypted, 'base64'),
+          sortOrder: typeof entry.sortOrder === 'number' ? entry.sortOrder : 0,
+        });
+      }
+    }
+  }
+
   // Note: The base64 strings in parsed are now sensitive and should ideally
   // be cleared too, but JavaScript strings are immutable. The Buffers above
   // are the primary concern and are wiped by the caller after use.
@@ -175,6 +413,8 @@ function deserializeItemFromTrash(json: string) {
     passwordEncrypted,
     notesEncrypted,
     otpSecretEncrypted,
+    passwordHistory,
+    customFields,
   };
 }
 
@@ -249,6 +489,7 @@ export function registerItemHandlers(): void {
         emoji?: string | null;
         coverImage?: string | null;
         otpConfig?: TotpConfig | null;
+        customFields?: CustomFieldInput[];
       },
     ) => {
       try {
@@ -338,6 +579,15 @@ export function registerItemHandlers(): void {
           normalizedOtpConfig = sanitized;
         }
 
+        let normalizedCustomFields: NormalizedCustomField[] | null = null;
+        if (fields.customFields !== undefined) {
+          const customResult = validateAndSanitizeCustomFields(fields.customFields);
+          if ('error' in customResult) {
+            return { success: false, error: customResult.error };
+          }
+          normalizedCustomFields = customResult.fields;
+        }
+
         const titleDuplicateExists = itemRepo.existsByFolderIdAndTitle(folderId, trimmedTitle);
         if (titleDuplicateExists) {
           return {
@@ -366,7 +616,10 @@ export function registerItemHandlers(): void {
         let otpDigits = OTP_DEFAULTS.DIGITS;
         let otpAlgorithm = OTP_DEFAULTS.ALGORITHM;
         if (normalizedOtpConfig) {
-          otpSecretEncrypted = encryptString(normalizedOtpConfig.secret, key) as unknown as ArrayBuffer;
+          otpSecretEncrypted = encryptString(
+            normalizedOtpConfig.secret,
+            key,
+          ) as unknown as ArrayBuffer;
           otpPeriod = normalizedOtpConfig.period;
           otpDigits = normalizedOtpConfig.digits;
           otpAlgorithm = normalizedOtpConfig.algorithm;
@@ -390,6 +643,16 @@ export function registerItemHandlers(): void {
         secureClear(passwordEncrypted as unknown as Buffer);
         secureClear(notesEncrypted as unknown as Buffer);
         secureClear(otpSecretEncrypted as unknown as Buffer);
+
+        if (normalizedCustomFields !== null) {
+          const encryptedCustomFields = encryptCustomFieldsForStorage(normalizedCustomFields, key);
+          try {
+            customFieldRepo.replaceForItem(item.id, encryptedCustomFields);
+          } finally {
+            // SECURITY: Wipe encrypted buffers after DB persistence
+            wipeEncryptedCustomFieldBuffers(encryptedCustomFields);
+          }
+        }
 
         const data = decryptItem(item, key);
         return { success: true, data };
@@ -421,6 +684,7 @@ export function registerItemHandlers(): void {
         isFavorite?: boolean;
         sortOrder?: number;
         otpConfig?: TotpConfig | null;
+        customFields?: CustomFieldInput[];
       },
     ) => {
       try {
@@ -442,6 +706,7 @@ export function registerItemHandlers(): void {
           title: string;
           username: string;
           passwordEncrypted: ArrayBuffer | null;
+          passwordUpdatedAt: number | null;
           url: string;
           notesEncrypted: ArrayBuffer | null;
           emoji: string | null;
@@ -540,12 +805,26 @@ export function registerItemHandlers(): void {
           }
         }
 
+        // Validate custom fields before any persistence so a rejected
+        // payload never partially applies the update.
+        let normalizedCustomFields: NormalizedCustomField[] | null = null;
+        if (fields.customFields !== undefined) {
+          const customResult = validateAndSanitizeCustomFields(fields.customFields);
+          if ('error' in customResult) {
+            return { success: false, error: customResult.error };
+          }
+          normalizedCustomFields = customResult.fields;
+        }
+
         if (fields.otpConfig !== undefined && fields.otpConfig !== null) {
           const { sanitized, error } = sanitizeTotpConfig(fields.otpConfig);
           if (error) {
             return { success: false, error: 'Invalid OTP configuration: ' + error };
           }
-          updateFields.otpSecretEncrypted = encryptString(sanitized.secret, key) as unknown as ArrayBuffer;
+          updateFields.otpSecretEncrypted = encryptString(
+            sanitized.secret,
+            key,
+          ) as unknown as ArrayBuffer;
           updateFields.otpPeriod = sanitized.period;
           updateFields.otpDigits = sanitized.digits;
           updateFields.otpAlgorithm = sanitized.algorithm;
@@ -572,6 +851,60 @@ export function registerItemHandlers(): void {
         if (fields.isFavorite !== undefined) updateFields.isFavorite = fields.isFavorite;
         if (fields.sortOrder !== undefined) updateFields.sortOrder = fields.sortOrder;
 
+        // Encrypted password history capture. Only runs after every
+        // validation above has passed, so a rejected update never archives.
+        if (fields.password !== undefined) {
+          const newPlaintext = fields.password ?? '';
+
+          // Decrypt the current password transiently to tell a genuine
+          // change apart from an auto-save of the unchanged value. If the
+          // stored blob cannot be decrypted, treat the password as changed
+          // and still archive the raw ciphertext below.
+          let oldPlaintext: string | null = null;
+          let oldBuf: Buffer | null = null;
+          if (existing.passwordEncrypted) {
+            oldBuf = Buffer.from(existing.passwordEncrypted);
+            try {
+              oldPlaintext = decryptString(oldBuf, key);
+            } catch {
+              oldPlaintext = null;
+            }
+          }
+
+          const passwordChanged = existing.passwordEncrypted
+            ? oldPlaintext === null || oldPlaintext !== newPlaintext
+            : newPlaintext !== '';
+
+          if (passwordChanged) {
+            if (existing.passwordEncrypted) {
+              const latest = historyRepo.getLatestByItemId(id);
+              const withinDebounce =
+                latest !== null && Date.now() - latest.changedAt < PASSWORD_HISTORY_DEBOUNCE_MS;
+              if (!withinDebounce) {
+                const archivedBuf = Buffer.from(existing.passwordEncrypted);
+                try {
+                  historyRepo.add(
+                    id,
+                    archivedBuf as unknown as ArrayBuffer,
+                    existing.passwordUpdatedAt ?? existing.updatedAt,
+                  );
+                  historyRepo.prune(id, PASSWORD_HISTORY_MAX_ENTRIES);
+                } finally {
+                  // SECURITY: Wipe the archived ciphertext copy
+                  secureClear(archivedBuf);
+                }
+              }
+            }
+            updateFields.passwordUpdatedAt = newPlaintext ? Date.now() : null;
+          }
+
+          // SECURITY: Wipe transient plaintext/ciphertext buffers
+          if (oldPlaintext !== null) {
+            oldPlaintext = secureClearString(oldPlaintext);
+          }
+          secureClear(oldBuf);
+        }
+
         const item = itemRepo.update(id, updateFields);
         if (!item) {
           return { success: false, error: 'Failed to update item.' };
@@ -588,8 +921,202 @@ export function registerItemHandlers(): void {
           secureClear(updateFields.otpSecretEncrypted as unknown as Buffer);
         }
 
+        if (normalizedCustomFields !== null) {
+          const encryptedCustomFields = encryptCustomFieldsForStorage(normalizedCustomFields, key);
+          try {
+            customFieldRepo.replaceForItem(id, encryptedCustomFields);
+          } finally {
+            // SECURITY: Wipe encrypted buffers after DB persistence
+            wipeEncryptedCustomFieldBuffers(encryptedCustomFields);
+          }
+        }
+
         const data = decryptItem(item, key);
         return { success: true, data };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_GET_PASSWORD_HISTORY,
+    (_event, { itemId }: { itemId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const item = itemRepo.getById(itemId);
+        if (!item) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        // Decrypt on demand only: the renderer calls this when the user
+        // opens the history drawer, never during normal item loads.
+        const entries = historyRepo.getByItemId(itemId, PASSWORD_HISTORY_MAX_ENTRIES);
+        const data: PasswordHistoryEntryDecrypted[] = [];
+        for (const entry of entries) {
+          const entryBuf = Buffer.from(entry.passwordEncrypted);
+          try {
+            data.push({
+              id: entry.id,
+              itemId: entry.itemId,
+              password: decryptString(entryBuf, key),
+              changedAt: entry.changedAt,
+            });
+          } catch {
+            // Skip entries that cannot be decrypted (e.g. corrupted blob);
+            // the remaining history is still usable.
+          } finally {
+            // SECURITY: Wipe the ciphertext copy after transient decryption
+            secureClear(entryBuf);
+          }
+        }
+
+        return { success: true, data };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_RESTORE_PASSWORD_HISTORY,
+    (_event, { itemId, historyId }: { itemId: string; historyId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const existing = itemRepo.getById(itemId);
+        if (!existing) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        const entry = historyRepo.getById(historyId);
+        if (!entry || entry.itemId !== itemId) {
+          return { success: false, error: 'Password history entry not found.' };
+        }
+
+        // Decrypt the password being restored (transiently).
+        const restoredBuf = Buffer.from(entry.passwordEncrypted);
+        let restoredPlaintext: string;
+        try {
+          restoredPlaintext = decryptString(restoredBuf, key);
+        } catch {
+          secureClear(restoredBuf);
+          return { success: false, error: 'Failed to decrypt password history entry.' };
+        }
+        secureClear(restoredBuf);
+
+        // Decrypt the current password transiently so we can archive it
+        // below and avoid a pointless restore when values already match.
+        let currentPlaintext: string | null = null;
+        let currentBuf: Buffer | null = null;
+        if (existing.passwordEncrypted) {
+          currentBuf = Buffer.from(existing.passwordEncrypted);
+          try {
+            currentPlaintext = decryptString(currentBuf, key);
+          } catch {
+            currentPlaintext = null;
+          }
+        }
+
+        if (currentPlaintext !== null && currentPlaintext === restoredPlaintext) {
+          // Already the current password — nothing to archive or change.
+          restoredPlaintext = secureClearString(restoredPlaintext);
+          currentPlaintext = secureClearString(currentPlaintext);
+          secureClear(currentBuf);
+          return { success: true, data: decryptItem(existing, key) };
+        }
+
+        // Archive the password being replaced before restoring the old one.
+        if (existing.passwordEncrypted) {
+          const archivedBuf = Buffer.from(existing.passwordEncrypted);
+          try {
+            historyRepo.add(
+              itemId,
+              archivedBuf as unknown as ArrayBuffer,
+              existing.passwordUpdatedAt ?? existing.updatedAt,
+            );
+            historyRepo.prune(itemId, PASSWORD_HISTORY_MAX_ENTRIES);
+          } finally {
+            // SECURITY: Wipe the archived ciphertext copy
+            secureClear(archivedBuf);
+          }
+        }
+
+        const restoredEncrypted = encryptString(restoredPlaintext, key) as unknown as ArrayBuffer;
+        const updated = itemRepo.update(itemId, {
+          passwordEncrypted: restoredEncrypted,
+          passwordUpdatedAt: Date.now(),
+        });
+
+        // SECURITY: Wipe encrypted buffer and transient plaintexts
+        secureClear(restoredEncrypted as unknown as Buffer);
+        restoredPlaintext = secureClearString(restoredPlaintext);
+        if (currentPlaintext !== null) {
+          currentPlaintext = secureClearString(currentPlaintext);
+        }
+        secureClear(currentBuf);
+
+        if (!updated) {
+          return { success: false, error: 'Failed to restore password.' };
+        }
+
+        // The restored entry is now the current password; remove it from
+        // history so it cannot be restored again as a duplicate.
+        historyRepo.deleteById(entry.id);
+
+        const data = decryptItem(updated, key);
+        return { success: true, data };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_CLEAR_PASSWORD_HISTORY,
+    (_event, { itemId }: { itemId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const item = itemRepo.getById(itemId);
+        if (!item) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        historyRepo.clearByItemId(itemId);
+
+        return { success: true };
       } catch (error) {
         return {
           success: false,
@@ -678,14 +1205,15 @@ export function registerItemHandlers(): void {
 
       const now = Date.now();
       db.run(
-        `INSERT INTO items (id, folder_id, title, username, password_encrypted, url, notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           itemData.id,
           itemData.folderId,
           itemData.title,
           itemData.username ?? '',
           itemData.passwordEncrypted,
+          itemData.passwordUpdatedAt ?? null,
           itemData.url ?? '',
           itemData.notesEncrypted,
           itemData.emoji,
@@ -700,6 +1228,59 @@ export function registerItemHandlers(): void {
           itemData.otpAlgorithm ?? OTP_DEFAULTS.ALGORITHM,
         ],
       );
+
+      // Restore encrypted password history captured at delete time.
+      // Older trash payloads have no history and simply restore the item.
+      if (Array.isArray(itemData.passwordHistory) && itemData.passwordHistory.length > 0) {
+        for (const historyEntry of itemData.passwordHistory) {
+          if (historyEntry?.passwordEncrypted) {
+            historyRepo.add(
+              itemData.id,
+              historyEntry.passwordEncrypted as unknown as ArrayBuffer,
+              historyEntry.changedAt,
+            );
+            // SECURITY: Wipe the deserialized ciphertext buffer after insert
+            secureClear(historyEntry.passwordEncrypted);
+          }
+        }
+        historyRepo.prune(itemData.id, PASSWORD_HISTORY_MAX_ENTRIES);
+      }
+
+      // Restore encrypted custom fields captured at delete time. Older
+      // trash payloads have no fields and simply restore the item.
+      if (Array.isArray(itemData.customFields) && itemData.customFields.length > 0) {
+        const restoredFields = itemData.customFields
+          .filter(
+            (field: { label?: unknown; valueEncrypted?: unknown }) =>
+              field && typeof field.label === 'string' && field.valueEncrypted,
+          )
+          .slice(0, CUSTOM_FIELD_LIMITS.MAX_FIELDS_PER_ITEM)
+          .map(
+            (
+              field: {
+                label: string;
+                fieldType: CustomFieldType;
+                valueEncrypted: Buffer;
+                sortOrder?: number;
+              },
+              index: number,
+            ) => ({
+              label: field.label,
+              fieldType: field.fieldType,
+              valueEncrypted: field.valueEncrypted as unknown as ArrayBuffer,
+              sortOrder: typeof field.sortOrder === 'number' ? field.sortOrder : index,
+            }),
+          );
+        if (restoredFields.length > 0) {
+          customFieldRepo.replaceForItem(itemData.id, restoredFields);
+        }
+        // SECURITY: Wipe deserialized ciphertext buffers after insert
+        for (const field of itemData.customFields) {
+          if (field?.valueEncrypted) {
+            secureClear(field.valueEncrypted);
+          }
+        }
+      }
 
       // SECURITY: Wipe deserialized encrypted buffers after DB insert
       secureClear(itemData.passwordEncrypted);

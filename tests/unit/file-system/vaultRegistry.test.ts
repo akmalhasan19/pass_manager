@@ -1,6 +1,17 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, unlinkSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { existsSync, unlinkSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Isolated userData dir per test file: production falls back to cwd()/data
+// when Electron is unavailable, which races with other test files sharing
+// that directory when Vitest runs files in parallel.
+const testUserDataDir = join(process.cwd(), 'test-data', 'vault-registry-test');
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: (name: string) => (name === 'userData' ? testUserDataDir : process.cwd()),
+  },
+}));
 import {
   createVault,
   updateVault,
@@ -14,12 +25,12 @@ import { MAX_FIELD_LENGTHS } from '../../../src/shared/constants';
 import { VaultRegistryError } from '../../../src/shared/types';
 
 // The registry file is stored at {userData}/vault-registry.json.
-// In tests, `app.getPath('userData')` is unavailable, so it falls back to cwd()/data.
-const actualRegistryPath = join(process.cwd(), 'data', 'vault-registry.json');
+const actualRegistryPath = join(testUserDataDir, 'vault-registry.json');
 
 describe('Vault Registry - ID and Path Strategy Integration', () => {
   beforeEach(() => {
     invalidateRegistryCache();
+    mkdirSync(testUserDataDir, { recursive: true });
     if (existsSync(actualRegistryPath)) {
       unlinkSync(actualRegistryPath);
     }
@@ -220,13 +231,7 @@ describe('Vault Registry - ID and Path Strategy Integration', () => {
     });
 
     it('accepts Unicode names including emoji, CJK, and RTL scripts', () => {
-      const unicodeNames = [
-        'Vault 🗝️',
-        'パスワード',
-        'مخزن',
-        'Hello 👋 世界',
-        'Café',
-      ];
+      const unicodeNames = ['Vault 🗝️', 'パスワード', 'مخزن', 'Hello 👋 世界', 'Café'];
 
       for (const name of unicodeNames) {
         const entry = createVault({ name });

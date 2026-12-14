@@ -312,7 +312,9 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
 
       expect(emptyResults).toHaveLength(50);
       expect(emptyDuration).toBeLessThan(100);
-      console.log(`    → Empty query on 5,000 items: ${emptyDuration}ms (${emptyResults.length} results)`);
+      console.log(
+        `    → Empty query on 5,000 items: ${emptyDuration}ms (${emptyResults.length} results)`,
+      );
 
       // Test 2: Specific search — should return results fast
       const startSearch = Date.now();
@@ -321,7 +323,9 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
 
       expect(searchResults.length).toBeGreaterThan(0);
       expect(searchDuration).toBeLessThan(200);
-      console.log(`    → "email" search on 5,000 items: ${searchDuration}ms (${searchResults.length} results)`);
+      console.log(
+        `    → "email" search on 5,000 items: ${searchDuration}ms (${searchResults.length} results)`,
+      );
 
       // Test 3: Username search
       const startUsername = Date.now();
@@ -351,7 +355,9 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
       // At most 50 favorites (5000/100) can appear due to the favorites boost
       expect(noMatchResults.length).toBeLessThanOrEqual(50);
       expect(noMatchDuration).toBeLessThan(200);
-      console.log(`    → No-match search on 5,000 items: ${noMatchDuration}ms (${noMatchResults.length} results, likely favorites only)`);
+      console.log(
+        `    → No-match search on 5,000 items: ${noMatchDuration}ms (${noMatchResults.length} results, likely favorites only)`,
+      );
     });
 
     it('fuzzy search with 10,000 items stays under 500ms for all query types', () => {
@@ -423,9 +429,7 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
       const scored = items
         .map((item) => ({
           id: item.id,
-          score: item.title.toLowerCase().includes('github')
-            ? 60 + (item.isFavorite ? 5 : 0)
-            : 0,
+          score: item.title.toLowerCase().includes('github') ? 60 + (item.isFavorite ? 5 : 0) : 0,
         }))
         .filter((s) => s.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -463,7 +467,7 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
     });
 
     it('tray context menu items: Open, Copy Last Used, Lock Vault, Quit', () => {
-      const { Menu } = require('electron');
+      require('electron');
 
       const vaultLocked = false;
       const menuTemplate = [
@@ -558,9 +562,7 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
         const isMac = platform === 'darwin';
         const modifier = isMac ? 'Cmd+Shift' : 'Ctrl+Shift';
         expect(modifier).toMatch(/^(Cmd|Ctrl)\+Shift$/);
-        expect(isMac ? 'Cmd+Shift+P' : 'Ctrl+Shift+P').toMatch(
-          /^(Cmd|Ctrl)\+Shift\+P$/,
-        );
+        expect(isMac ? 'Cmd+Shift+P' : 'Ctrl+Shift+P').toMatch(/^(Cmd|Ctrl)\+Shift\+P$/);
       }
     });
   });
@@ -630,7 +632,9 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
       // Start in English
       useTranslationStore.getState().setLocale('en');
       expect(useTranslationStore.getState().locale).toBe('en');
-      expect(useTranslationStore.getState().translations['import.dialog.title']).toBe('Import Data');
+      expect(useTranslationStore.getState().translations['import.dialog.title']).toBe(
+        'Import Data',
+      );
 
       // Switch to Indonesian
       await useTranslationStore.getState().setLocale('id');
@@ -640,11 +644,15 @@ describe('7.5 UX Regression — Browser Extension & Global Autofill', () => {
 
     it('locale switch from Indonesian back to English restores translations', async () => {
       await useTranslationStore.getState().setLocale('id');
-      expect(useTranslationStore.getState().translations['export.dialog.title']).toBe('Ekspor Data');
+      expect(useTranslationStore.getState().translations['export.dialog.title']).toBe(
+        'Ekspor Data',
+      );
 
       await useTranslationStore.getState().setLocale('en');
       expect(useTranslationStore.getState().locale).toBe('en');
-      expect(useTranslationStore.getState().translations['export.dialog.title']).toBe('Export Data');
+      expect(useTranslationStore.getState().translations['export.dialog.title']).toBe(
+        'Export Data',
+      );
     });
 
     it('both locales have matching keys for critical UI sections', async () => {

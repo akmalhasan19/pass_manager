@@ -144,7 +144,10 @@ describe('authStore', () => {
 
     it('should clear activeVaultId on failed unlock', async () => {
       useAuthStore.setState({ activeVaultId: 'vault-old' });
-      mockElectron.auth.unlock.mockResolvedValue({ success: false, error: 'Incorrect master password' });
+      mockElectron.auth.unlock.mockResolvedValue({
+        success: false,
+        error: 'Incorrect master password',
+      });
       await useAuthStore.getState().unlock('wrong');
 
       expect(useAuthStore.getState().activeVaultId).toBeNull();
@@ -152,7 +155,12 @@ describe('authStore', () => {
     });
 
     it('should clear activeVaultId on lock', async () => {
-      useAuthStore.setState({ status: 'unlocked', isAuthenticated: true, isLoading: false, activeVaultId: 'vault-1' });
+      useAuthStore.setState({
+        status: 'unlocked',
+        isAuthenticated: true,
+        isLoading: false,
+        activeVaultId: 'vault-1',
+      });
       mockElectron.auth.lock.mockResolvedValue(undefined);
 
       await useAuthStore.getState().lock();
@@ -162,7 +170,10 @@ describe('authStore', () => {
     });
 
     it('should set error on unlock failure (false)', async () => {
-      mockElectron.auth.unlock.mockResolvedValue({ success: false, error: 'Incorrect master password' });
+      mockElectron.auth.unlock.mockResolvedValue({
+        success: false,
+        error: 'Incorrect master password',
+      });
       await useAuthStore.getState().unlock('wrong');
 
       expect(useAuthStore.getState().status).toBe('locked');
@@ -251,8 +262,14 @@ describe('authStore', () => {
         activeVaultName: 'Vault A',
         selectedVaultId: 'vault-a',
         vaults: [
-          { id: 'vault-a', name: 'Vault A' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
-          { id: 'vault-b', name: 'Vault B' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-a',
+            name: 'Vault A',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-b',
+            name: 'Vault B',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
         ],
       });
 
@@ -260,8 +277,14 @@ describe('authStore', () => {
       mockElectron.vaults.list.mockResolvedValue({
         success: true,
         data: [
-          { id: 'vault-a', name: 'Vault A' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
-          { id: 'vault-b', name: 'Vault B' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-a',
+            name: 'Vault A',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-b',
+            name: 'Vault B',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
         ],
       });
 
@@ -288,8 +311,14 @@ describe('authStore', () => {
         activeVaultName: 'Vault A',
         selectedVaultId: 'vault-a',
         vaults: [
-          { id: 'vault-a', name: 'Vault A' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
-          { id: 'vault-b', name: 'Vault B' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-a',
+            name: 'Vault A',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-b',
+            name: 'Vault B',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
         ],
       });
 
@@ -316,8 +345,14 @@ describe('authStore', () => {
         activeVaultName: 'Vault A',
         selectedVaultId: 'vault-a',
         vaults: [
-          { id: 'vault-a', name: 'Vault A' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
-          { id: 'vault-b', name: 'Vault B' } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-a',
+            name: 'Vault A',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
+          {
+            id: 'vault-b',
+            name: 'Vault B',
+          } as unknown as import('../../../src/shared/types').VaultRegistryEntry,
         ],
       });
 

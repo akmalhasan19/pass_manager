@@ -143,9 +143,7 @@ export function readVaultAuthMetadata(vaultId: string): AuthMetadata {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error(
-      `Auth metadata for vault ${vaultId} is corrupt: invalid JSON format.`,
-    );
+    throw new Error(`Auth metadata for vault ${vaultId} is corrupt: invalid JSON format.`);
   }
 
   // Validate the parsed metadata

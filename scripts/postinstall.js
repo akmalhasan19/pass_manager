@@ -7,7 +7,7 @@
  * 3. Rebuild native modules (`argon2`) for Electron if not in a CI/dev-only install.
  */
 
-const { copyFileSync, existsSync, mkdirSync, statSync } = require('fs');
+const { copyFileSync, existsSync, mkdirSync } = require('fs');
 const { resolve } = require('path');
 const { execSync } = require('child_process');
 

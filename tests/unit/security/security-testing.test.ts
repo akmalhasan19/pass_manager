@@ -29,8 +29,6 @@ describe('XSS Protection — Malicious input neutralization', () => {
   let sanitizeDisplayTitle: (input: string) => string;
   let sanitizeUsername: (input: string) => string;
   let sanitizeFormField: (input: string) => string | null;
-  let stripHtmlTags: (input: string) => string;
-  let truncateString: (input: string, maxLength?: number) => string;
   let isValidTabUrl: (url: string | undefined) => boolean;
 
   beforeEach(async () => {
@@ -40,8 +38,6 @@ describe('XSS Protection — Malicious input neutralization', () => {
     sanitizeDisplayTitle = mod.sanitizeDisplayTitle;
     sanitizeUsername = mod.sanitizeUsername;
     sanitizeFormField = mod.sanitizeFormField;
-    stripHtmlTags = mod.stripHtmlTags;
-    truncateString = mod.truncateString;
     isValidTabUrl = mod.isValidTabUrl;
   });
 
@@ -239,7 +235,11 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
 
     // Extension encrypts a message
     const plaintext = { type: 'GET_MATCHING_ITEMS', url: 'https://github.com/login' };
-    const envelope = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+    const envelope = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
 
     // MITM attacker creates their own session with a different key
     const attackerSession = hostCrypto.createSession(
@@ -269,7 +269,11 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     const session = hostCrypto.getSession(complete.sessionId)!;
 
     const plaintext = { type: 'GET_CREDENTIALS', itemId: 'item_123' };
-    const envelope = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+    const envelope = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
 
     // Attacker creates a session with same ID but different signing key
     const attackerSession = hostCrypto.createSession(
@@ -281,7 +285,9 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     );
 
     // Should fail HMAC signature verification
-    expect(() => hostCrypto.decryptMessage(envelope, attackerSession)).toThrow('signature verification failed');
+    expect(() => hostCrypto.decryptMessage(envelope, attackerSession)).toThrow(
+      'signature verification failed',
+    );
   });
 
   it('should not decrypt when ciphertext is tampered', () => {
@@ -298,7 +304,11 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     const session = hostCrypto.getSession(complete.sessionId)!;
 
     const plaintext = { secret: 'my_password' };
-    const envelope = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+    const envelope = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
 
     // MITM modifies the ciphertext
     const tamperedCiphertext = Buffer.from(envelope.ciphertext, 'base64');
@@ -326,7 +336,11 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     const session = hostCrypto.getSession(complete.sessionId)!;
 
     const plaintext = { credential: 'sensitive_data' };
-    const envelope = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+    const envelope = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
 
     // MITM modifies the auth tag
     const tamperedTag = Buffer.from(envelope.authTag, 'base64');
@@ -353,8 +367,16 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     const session = hostCrypto.getSession(complete.sessionId)!;
 
     const plaintext = { url: 'https://github.com/login' };
-    const env1 = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
-    const env2 = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+    const env1 = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
+    const env2 = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
 
     // Random nonces should produce different ciphertext
     expect(env1.nonce).not.toBe(env2.nonce);
@@ -375,7 +397,11 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     const session = hostCrypto.getSession(complete.sessionId)!;
 
     const plaintext = { type: 'GET_CREDENTIALS', itemId: 'item_abc' };
-    const envelope = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+    const envelope = hostCrypto.encryptMessage(
+      plaintext,
+      session,
+      HandshakeMessageType.ENCRYPTED_REQUEST,
+    );
 
     // Create a different session
     const session2KeyPair = hostCrypto.generateEcdhKeyPair();
@@ -404,7 +430,10 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
     const attackerEcdh = hostCrypto.generateEcdhKeyPair();
 
     const sharedKeyLegit = hostCrypto.deriveSharedKey(extKeyPair.ecdh, hostKeyPair.publicKeyBase64);
-    const sharedKeyAttacker = hostCrypto.deriveSharedKey(attackerEcdh.ecdh, hostKeyPair.publicKeyBase64);
+    const sharedKeyAttacker = hostCrypto.deriveSharedKey(
+      attackerEcdh.ecdh,
+      hostKeyPair.publicKeyBase64,
+    );
 
     // Attacker's derived key should differ from the legitimate shared key
     expect(sharedKeyAttacker).not.toEqual(sharedKeyLegit);
@@ -418,10 +447,7 @@ describe('MITM Protection — Cannot decrypt without shared key', () => {
 describe('Replay Attack Prevention — Duplicate message rejection', () => {
   let RequestIdTracker: typeof import('../../../src/shared/protocols/validation').RequestIdTracker;
   let isTimestampFresh: typeof import('../../../src/shared/protocols/validation').isTimestampFresh;
-  let routeIncomingMessage: typeof import('../../../src/shared/protocols/validation').routeIncomingMessage;
   let validateHandshakeInit: typeof import('../../../src/shared/protocols/validation').validateHandshakeInit;
-  let validateIncomingRequest: typeof import('../../../src/shared/protocols/validation').validateIncomingRequest;
-  let isExtensionIdAuthorized: typeof import('../../../src/shared/protocols/validation').isExtensionIdAuthorized;
   let hostCrypto: typeof import('../../../src/main/crypto/handshake');
   let HandshakeMessageType: typeof import('../../../src/shared/protocols/handshake').HandshakeMessageType;
   let HostRequestType: typeof import('../../../src/shared/protocols/nativeMessaging').HostRequestType;
@@ -430,10 +456,7 @@ describe('Replay Attack Prevention — Duplicate message rejection', () => {
     const validationMod = await import('../../../src/shared/protocols/validation');
     RequestIdTracker = validationMod.RequestIdTracker;
     isTimestampFresh = validationMod.isTimestampFresh;
-    routeIncomingMessage = validationMod.routeIncomingMessage;
     validateHandshakeInit = validationMod.validateHandshakeInit;
-    validateIncomingRequest = validationMod.validateIncomingRequest;
-    isExtensionIdAuthorized = validationMod.isExtensionIdAuthorized;
 
     hostCrypto = await import('../../../src/main/crypto/handshake');
     hostCrypto.revokeAllSessions();
@@ -502,9 +525,7 @@ describe('Replay Attack Prevention — Duplicate message rejection', () => {
       const requestId = 'rapid-replay';
       const timestamp = Date.now();
 
-      const results = Array.from({ length: 100 }, () =>
-        tracker.check(requestId, timestamp),
-      );
+      const results = Array.from({ length: 100 }, () => tracker.check(requestId, timestamp));
 
       // Only the first should succeed
       expect(results[0]).toBe(true);
@@ -553,7 +574,7 @@ describe('Replay Attack Prevention — Duplicate message rejection', () => {
       const session = hostCrypto.getSession(complete.sessionId)!;
 
       const plaintext = { type: HostRequestType.GET_CREDENTIALS, itemId: 'item_replay' };
-      const envelope = hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
+      hostCrypto.encryptMessage(plaintext, session, HandshakeMessageType.ENCRYPTED_REQUEST);
 
       const tracker = new RequestIdTracker();
 
@@ -608,7 +629,6 @@ describe('Replay Attack Prevention — Duplicate message rejection', () => {
 
 describe('Phishing Resistance — Domain spoofing detection', () => {
   let isExactDomainMatch: typeof import('../../../browser-extension/src/shared/anti-phishing').isExactDomainMatch;
-  let isSubdomainMatch: typeof import('../../../browser-extension/src/shared/anti-phishing').isSubdomainMatch;
   let detectTypoSquatting: typeof import('../../../browser-extension/src/shared/anti-phishing').detectTypoSquatting;
   let checkDomainMatch: typeof import('../../../browser-extension/src/shared/anti-phishing').checkDomainMatch;
   let isCommonlyPhishedDomain: typeof import('../../../browser-extension/src/shared/anti-phishing').isCommonlyPhishedDomain;
@@ -616,7 +636,6 @@ describe('Phishing Resistance — Domain spoofing detection', () => {
   beforeEach(async () => {
     const mod = await import('../../../browser-extension/src/shared/anti-phishing');
     isExactDomainMatch = mod.isExactDomainMatch;
-    isSubdomainMatch = mod.isSubdomainMatch;
     detectTypoSquatting = mod.detectTypoSquatting;
     checkDomainMatch = mod.checkDomainMatch;
     isCommonlyPhishedDomain = mod.isCommonlyPhishedDomain;
@@ -829,7 +848,6 @@ describe('Phishing Resistance — Domain spoofing detection', () => {
 describe('Cross-cutting Security Properties', () => {
   it('session tokens should use timing-safe comparison', async () => {
     const handshake = await import('../../../src/main/crypto/handshake');
-    const keyPair = handshake.generateEcdhKeyPair();
     const session = handshake.createSession(
       'sp_test_timing',
       'fakepubkey',

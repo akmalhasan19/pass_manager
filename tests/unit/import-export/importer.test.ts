@@ -139,9 +139,7 @@ describe('createImportAttachment', () => {
 describe('makeImportPayload', () => {
   it('should validate and return a valid payload', () => {
     const payload = createImportPayload();
-    payload.items.push(
-      createImportItem({ title: 'A', username: 'u', password: 'p' }),
-    );
+    payload.items.push(createImportItem({ title: 'A', username: 'u', password: 'p' }));
     payload.tags.push(createImportTag({ name: 't1' }));
     payload.folders.push(createImportFolder({ name: 'f1' }));
 
@@ -154,20 +152,14 @@ describe('makeImportPayload', () => {
   it('should throw ImportFormatError for empty payload', () => {
     const payload = createImportPayload();
     expect(() => makeImportPayload(payload)).toThrow(ImportFormatError);
-    expect(() => makeImportPayload(payload)).toThrow(
-      'No importable data found in the file',
-    );
+    expect(() => makeImportPayload(payload)).toThrow('No importable data found in the file');
   });
 
   it('should throw ImportParseError for item missing title', () => {
     const payload = createImportPayload();
-    payload.items.push(
-      createImportItem({ title: '', username: 'u', password: 'p' }),
-    );
+    payload.items.push(createImportItem({ title: '', username: 'u', password: 'p' }));
     expect(() => makeImportPayload(payload)).toThrow(ImportParseError);
-    expect(() => makeImportPayload(payload)).toThrow(
-      'missing required field: title',
-    );
+    expect(() => makeImportPayload(payload)).toThrow('missing required field: title');
   });
 });
 
@@ -194,9 +186,7 @@ describe('ImporterFactory', () => {
 
   it('should throw ImportFormatError for unknown format', () => {
     const factory = new ImporterFactory();
-    expect(() => factory.get('unknown-format' as ImportFormat)).toThrow(
-      ImportFormatError,
-    );
+    expect(() => factory.get('unknown-format' as ImportFormat)).toThrow(ImportFormatError);
     expect(() => factory.get('unknown-format' as ImportFormat)).toThrow(
       'Unsupported import format',
     );
@@ -208,9 +198,7 @@ describe('ImporterFactory', () => {
       format: 'generic-csv',
       parse: (_content: string) => {
         const payload = createImportPayload();
-        payload.items.push(
-          createImportItem({ title: 'Custom', username: 'u', password: 'p' }),
-        );
+        payload.items.push(createImportItem({ title: 'Custom', username: 'u', password: 'p' }));
         return payload;
       },
     };

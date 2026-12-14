@@ -35,7 +35,12 @@ type DialogStep =
   | 'success'
   | 'error';
 
-export default function ImportDialog({ isOpen, onClose, activeVaultName, initialFile }: ImportDialogProps): React.ReactElement {
+export default function ImportDialog({
+  isOpen,
+  onClose,
+  activeVaultName,
+  initialFile,
+}: ImportDialogProps): React.ReactElement {
   const { t } = useTranslation();
   const [step, setStep] = useState<DialogStep>('select-format');
   const [selectedFormat, setSelectedFormat] = useState<ImportFormat | null>(null);
@@ -231,101 +236,107 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
     }
   }, [selectedFormat]); // eslint-disable-line react-hooks/exhaustive-deps -- parseAndCheckDuplicates is defined below with stable deps
 
-  const parseAndCheckDuplicates = useCallback(async (content: string) => {
-    if (!selectedFormat) return;
+  const parseAndCheckDuplicates = useCallback(
+    async (content: string) => {
+      if (!selectedFormat) return;
 
-    try {
-      const parseResult = await window.electron.import.parseFile({
-        format: selectedFormat,
-        filePath: selectedFile ?? '',
-        content,
-      });
-
-      if (!parseResult.success) {
-        setErrorMessage(parseResult.error ?? 'Failed to parse file.');
-        setStep('error');
-        showError(parseResult.error ?? 'Failed to parse file.');
-        return;
-      }
-
-      const payload = parseResult.data;
-      setParsedPayload(payload);
-
-      const dupResult = await window.electron.import.checkDuplicates(payload);
-
-      if (!dupResult.success) {
-        setErrorMessage(dupResult.error ?? 'Failed to check duplicates.');
-        setStep('error');
-        showError(dupResult.error ?? 'Failed to check duplicates.');
-        return;
-      }
-
-      const report = dupResult.data;
-
-      if (report.duplicates.length > 0) {
-        setDuplicateReport(report);
-        setStep('duplicate-preview');
-      } else {
-        await commitImport(payload, {
-          items: [],
-          globalResolution: 'skip',
-          perItemResolutions: {},
+      try {
+        const parseResult = await window.electron.import.parseFile({
+          format: selectedFormat,
+          filePath: selectedFile ?? '',
+          content,
         });
-      }
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unknown error.');
-      setStep('error');
-      showError(err instanceof Error ? err.message : 'Import failed.');
-    }
-  }, [selectedFormat, selectedFile]); // eslint-disable-line react-hooks/exhaustive-deps -- commitImport is defined below with stable deps
 
-  const handleColumnMapping = useCallback(async (mapping: CsvColumnMapping) => {
-    if (!fileContent) return;
+        if (!parseResult.success) {
+          setErrorMessage(parseResult.error ?? 'Failed to parse file.');
+          setStep('error');
+          showError(parseResult.error ?? 'Failed to parse file.');
+          return;
+        }
 
-    setStep('importing');
-    try {
-      const result = await window.electron.import.parseGenericCsv({
-        content: fileContent,
-        columnMapping: mapping,
-      });
+        const payload = parseResult.data;
+        setParsedPayload(payload);
 
-      if (!result.success) {
-        setErrorMessage(result.error ?? 'Failed to parse CSV file.');
+        const dupResult = await window.electron.import.checkDuplicates(payload);
+
+        if (!dupResult.success) {
+          setErrorMessage(dupResult.error ?? 'Failed to check duplicates.');
+          setStep('error');
+          showError(dupResult.error ?? 'Failed to check duplicates.');
+          return;
+        }
+
+        const report = dupResult.data;
+
+        if (report.duplicates.length > 0) {
+          setDuplicateReport(report);
+          setStep('duplicate-preview');
+        } else {
+          await commitImport(payload, {
+            items: [],
+            globalResolution: 'skip',
+            perItemResolutions: {},
+          });
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unknown error.');
         setStep('error');
-        showError(result.error ?? 'Failed to parse CSV file.');
-        return;
+        showError(err instanceof Error ? err.message : 'Import failed.');
       }
+    },
+    [selectedFormat, selectedFile],
+  ); // eslint-disable-line react-hooks/exhaustive-deps -- commitImport is defined below with stable deps
 
-      const payload = result.data;
-      setParsedPayload(payload);
+  const handleColumnMapping = useCallback(
+    async (mapping: CsvColumnMapping) => {
+      if (!fileContent) return;
 
-      const dupResult = await window.electron.import.checkDuplicates(payload);
-
-      if (!dupResult.success) {
-        setErrorMessage(dupResult.error ?? 'Failed to check duplicates.');
-        setStep('error');
-        showError(dupResult.error ?? 'Failed to check duplicates.');
-        return;
-      }
-
-      const report = dupResult.data;
-
-      if (report.duplicates.length > 0) {
-        setDuplicateReport(report);
-        setStep('duplicate-preview');
-      } else {
-        await commitImport(payload, {
-          items: [],
-          globalResolution: 'skip',
-          perItemResolutions: {},
+      setStep('importing');
+      try {
+        const result = await window.electron.import.parseGenericCsv({
+          content: fileContent,
+          columnMapping: mapping,
         });
+
+        if (!result.success) {
+          setErrorMessage(result.error ?? 'Failed to parse CSV file.');
+          setStep('error');
+          showError(result.error ?? 'Failed to parse CSV file.');
+          return;
+        }
+
+        const payload = result.data;
+        setParsedPayload(payload);
+
+        const dupResult = await window.electron.import.checkDuplicates(payload);
+
+        if (!dupResult.success) {
+          setErrorMessage(dupResult.error ?? 'Failed to check duplicates.');
+          setStep('error');
+          showError(dupResult.error ?? 'Failed to check duplicates.');
+          return;
+        }
+
+        const report = dupResult.data;
+
+        if (report.duplicates.length > 0) {
+          setDuplicateReport(report);
+          setStep('duplicate-preview');
+        } else {
+          await commitImport(payload, {
+            items: [],
+            globalResolution: 'skip',
+            perItemResolutions: {},
+          });
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unknown error.');
+        setStep('error');
+        showError(err instanceof Error ? err.message : 'Import failed.');
       }
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unknown error.');
-      setStep('error');
-      showError(err instanceof Error ? err.message : 'Import failed.');
-    }
-  }, [fileContent]); // eslint-disable-line react-hooks/exhaustive-deps -- commitImport is defined below with stable deps
+    },
+    [fileContent],
+  ); // eslint-disable-line react-hooks/exhaustive-deps -- commitImport is defined below with stable deps
 
   const handleDuplicateConfirm = useCallback(
     async (resolutionMap: DuplicateResolutionMap) => {
@@ -421,7 +432,14 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
             className="rounded p-1 text-surface-400 transition-colors hover:text-surface-600 dark:hover:text-surface-300"
             aria-label={t('import.dialog.ariaLabelClose')}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-5 w-5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
@@ -482,9 +500,7 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
               <p className="mb-1 text-sm font-medium text-surface-700 dark:text-surface-300">
                 {IMPORT_FORMAT_LABELS[selectedFormat]}
               </p>
-              <p className="mb-4 text-xs text-surface-400">
-                {t('import.selectFile.selectFile')}
-              </p>
+              <p className="mb-4 text-xs text-surface-400">{t('import.selectFile.selectFile')}</p>
               <button
                 type="button"
                 onClick={handlePickFile}
@@ -527,8 +543,19 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
               fill="none"
               viewBox="0 0 24 24"
             >
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              <circle
+                className="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                strokeWidth="4"
+              />
+              <path
+                className="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
+              />
             </svg>
             <p className="text-sm text-surface-500 dark:text-surface-400">
               {t('import.importing.readingFile')}
@@ -553,8 +580,19 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
               fill="none"
               viewBox="0 0 24 24"
             >
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              <circle
+                className="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                strokeWidth="4"
+              />
+              <path
+                className="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
+              />
             </svg>
             <p className="text-sm text-surface-500 dark:text-surface-400">
               {t('import.committing.importingData')}
@@ -564,7 +602,7 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
 
         {step === 'success' && (
           <div className="space-y-4">
-            <div className="flex flex-col items-center justify-center rounded-lg border border-success-200 bg-success-50 p-6 dark:border-success-800 dark:bg-success-900/20">
+            <div className="border-success-200 dark:border-success-800 dark:bg-success-900/20 flex flex-col items-center justify-center rounded-lg border bg-success-50 p-6">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 className="mb-2 h-10 w-10 text-success-500"
@@ -573,17 +611,19 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
                 stroke="currentColor"
                 strokeWidth={2}
               >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                />
               </svg>
-              <p className="text-sm font-medium text-success-700 dark:text-success-300">
+              <p className="text-success-700 dark:text-success-300 text-sm font-medium">
                 {importResult.itemCount !== undefined
                   ? t('import.success.title', { count: importResult.itemCount })
                   : t('import.success.titleNoCount')}
               </p>
               {selectedFile && (
-                <p className="mt-1 text-xs text-success-500">
-                  {selectedFile.split(/[/\\]/).pop()}
-                </p>
+                <p className="mt-1 text-xs text-success-500">{selectedFile.split(/[/\\]/).pop()}</p>
               )}
             </div>
             <div className="flex justify-end gap-2">
@@ -607,7 +647,7 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
 
         {step === 'error' && (
           <div className="space-y-4">
-            <div className="flex flex-col items-center justify-center rounded-lg border border-danger-200 bg-danger-50 p-6 dark:border-danger-800 dark:bg-danger-900/20">
+            <div className="border-danger-200 dark:border-danger-800 dark:bg-danger-900/20 flex flex-col items-center justify-center rounded-lg border bg-danger-50 p-6">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 className="mb-2 h-10 w-10 text-danger-500"
@@ -616,9 +656,13 @@ export default function ImportDialog({ isOpen, onClose, activeVaultName, initial
                 stroke="currentColor"
                 strokeWidth={2}
               >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                />
               </svg>
-              <p className="text-sm font-medium text-danger-700 dark:text-danger-300">
+              <p className="text-danger-700 dark:text-danger-300 text-sm font-medium">
                 {t('import.error.title')}
               </p>
               <p className="mt-1 text-xs text-danger-500">{errorMessage}</p>

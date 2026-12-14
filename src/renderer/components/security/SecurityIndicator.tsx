@@ -22,7 +22,10 @@ export interface SecurityIndicatorProps {
  * application has performed the memory wipe operation as documented in the
  * security audit. It builds user confidence in the zero-knowledge architecture.
  */
-export default function SecurityIndicator({ isVisible, className = '' }: SecurityIndicatorProps): React.ReactElement | null {
+export default function SecurityIndicator({
+  isVisible,
+  className = '',
+}: SecurityIndicatorProps): React.ReactElement | null {
   const { t } = useTranslation();
 
   if (!isVisible) {
@@ -30,7 +33,9 @@ export default function SecurityIndicator({ isVisible, className = '' }: Securit
   }
 
   return (
-    <div className={`animate-slide-up rounded-lg border border-success-400/30 bg-success-50 px-4 py-3 dark:border-success-500/40 dark:bg-success-500/10 ${className}`}>
+    <div
+      className={`animate-slide-up rounded-lg border border-success-400/30 bg-success-50 px-4 py-3 dark:border-success-500/40 dark:bg-success-500/10 ${className}`}
+    >
       <div className="flex items-start gap-3">
         {/* Lock Icon */}
         <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-success-600 dark:text-success-400">
@@ -52,7 +57,7 @@ export default function SecurityIndicator({ isVisible, className = '' }: Securit
 
         {/* Content */}
         <div className="flex-1 space-y-1">
-          <p className="text-sm font-medium text-success-700 dark:text-success-300">
+          <p className="text-success-700 dark:text-success-300 text-sm font-medium">
             {t('security.lockScreen.indicator')}
           </p>
           <p className="text-xs text-success-600 dark:text-success-400">

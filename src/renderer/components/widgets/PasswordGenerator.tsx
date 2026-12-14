@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import Modal from '../ui/Modal';
 import { useTranslation } from '../../i18n/useTranslation';
+import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 
 interface PasswordOptions {
   length: number;
@@ -67,7 +68,13 @@ function evaluateStrength(password: string): { score: number; label: string; ent
   else if (length < 12 || entropy < 60) score = 2;
   else if (length < 16 || entropy < 80) score = 3;
   else score = 4;
-  const labels = ['strength.veryWeak', 'strength.weak', 'strength.fair', 'strength.strong', 'strength.veryStrong'];
+  const labels = [
+    'strength.veryWeak',
+    'strength.weak',
+    'strength.fair',
+    'strength.strong',
+    'strength.veryStrong',
+  ];
   return { score, label: labels[score], entropy: Math.round(entropy) };
 }
 
@@ -84,6 +91,7 @@ export default function PasswordGenerator({
   onClose,
 }: PasswordGeneratorProps): React.ReactElement {
   const { t } = useTranslation();
+  const { copySecure } = useSecureClipboard();
   const [length, setLength] = useState(20);
   const [uppercase, setUppercase] = useState(true);
   const [lowercase, setLowercase] = useState(true);
@@ -123,14 +131,12 @@ export default function PasswordGenerator({
 
   const handleCopy = useCallback(async () => {
     if (!currentPassword) return;
-    try {
-      await navigator.clipboard.writeText(currentPassword);
-      setCopyFeedback(t('generator.copied'));
-      setTimeout(() => setCopyFeedback(''), 2000);
-    } catch {
-      // Clipboard not available
-    }
-  }, [currentPassword, t]);
+    // SECURITY: copy via the secure clipboard service (auto-clear enforced).
+    const copied = await copySecure(currentPassword, 'password');
+    if (!copied) return;
+    setCopyFeedback(t('generator.copied'));
+    setTimeout(() => setCopyFeedback(''), 2000);
+  }, [currentPassword, copySecure, t]);
 
   const handleUse = useCallback(() => {
     onUsePassword(currentPassword);
@@ -242,7 +248,9 @@ export default function PasswordGenerator({
                 >
                   {t(strength.label)}
                 </span>
-                <span className="text-surface-400">{t('generator.entropyBits', { entropy: strength.entropy })}</span>
+                <span className="text-surface-400">
+                  {t('generator.entropyBits', { entropy: strength.entropy })}
+                </span>
               </div>
             </div>
           )}
@@ -285,8 +293,18 @@ export default function PasswordGenerator({
                   value: lowercase,
                   setter: setLowercase,
                 },
-                { key: 'numbers', label: t('settings.passwordDefaults.numbers'), value: numbers, setter: setNumbers },
-                { key: 'symbols', label: t('settings.passwordDefaults.symbols'), value: symbols, setter: setSymbols },
+                {
+                  key: 'numbers',
+                  label: t('settings.passwordDefaults.numbers'),
+                  value: numbers,
+                  setter: setNumbers,
+                },
+                {
+                  key: 'symbols',
+                  label: t('settings.passwordDefaults.symbols'),
+                  value: symbols,
+                  setter: setSymbols,
+                },
                 {
                   key: 'excludeAmbiguous',
                   label: t('settings.passwordDefaults.excludeAmbiguous'),
@@ -358,7 +376,9 @@ export default function PasswordGenerator({
                         {pw}
                       </span>
                       {i === 0 && (
-                        <span className="text-[10px] font-medium text-accent-500">{t('generator.current')}</span>
+                        <span className="text-[10px] font-medium text-accent-500">
+                          {t('generator.current')}
+                        </span>
                       )}
                     </div>
                   ))}

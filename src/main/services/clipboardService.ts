@@ -87,8 +87,12 @@ const state: ClipboardState = {
 function emitStatus(): void {
   const status: ClipboardStatus = {
     hasAutoClear: state.clearTimer !== null,
-    clearInSeconds: state.timerStartedAt ?
-      Math.max(0, Math.ceil((state.timerStartedAt + state.lastClearDuration * 1000 - Date.now()) / 1000)) : null,
+    clearInSeconds: state.timerStartedAt
+      ? Math.max(
+          0,
+          Math.ceil((state.timerStartedAt + state.lastClearDuration * 1000 - Date.now()) / 1000),
+        )
+      : null,
     message: state.lastMessage,
     type: state.lastType,
   };
@@ -217,7 +221,10 @@ function doClearClipboard(force = false): void {
  * @param options - Opsi untuk auto-clear dan toast.
  * @returns Detail copy dan waktu dalam detik sampai clipboard di-clear.
  */
-export function writeToClipboard(text: string, options: ClipboardWriteOptions): ClipboardCopyResult {
+export function writeToClipboard(
+  text: string,
+  options: ClipboardWriteOptions,
+): ClipboardCopyResult {
   if (typeof text !== 'string' || text.length === 0) {
     throw new TypeError('writeToClipboard: text must be a non-empty string');
   }
@@ -305,8 +312,12 @@ export function clearClipboardOnLock(): void {
 export function getClipboardStatus(): ClipboardStatus {
   return {
     hasAutoClear: state.clearTimer !== null,
-    clearInSeconds: state.timerStartedAt ?
-      Math.max(0, Math.ceil((state.timerStartedAt + state.lastClearDuration * 1000 - Date.now()) / 1000)) : null,
+    clearInSeconds: state.timerStartedAt
+      ? Math.max(
+          0,
+          Math.ceil((state.timerStartedAt + state.lastClearDuration * 1000 - Date.now()) / 1000),
+        )
+      : null,
     message: state.lastMessage,
     type: state.lastType,
   };

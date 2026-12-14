@@ -72,7 +72,8 @@ export default function ExtensionSetupBanner(): React.ReactElement | null {
               Browser Extension Not Connected
             </h3>
             <p className="mt-0.5 text-xs text-accent-700 dark:text-accent-300">
-              Install the SecurePass browser extension to enable autofill and quick access from Chrome, Firefox, or Edge.
+              Install the SecurePass browser extension to enable autofill and quick access from
+              Chrome, Firefox, or Edge.
             </p>
           </div>
         </div>

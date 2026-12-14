@@ -29,6 +29,8 @@ export interface Item {
   coverImage: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Timestamp when the password last changed. Null if no password or never set. */
+  passwordUpdatedAt: number | null;
   isFavorite: boolean;
   sortOrder: number;
   otp: TotpConfig | null;
@@ -51,10 +53,85 @@ export interface ItemDecrypted {
   coverImage: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Timestamp when the password last changed. Null if no password or never set. */
+  passwordUpdatedAt: number | null;
   isFavorite: boolean;
   sortOrder: number;
   otp: TotpConfig | null;
   tags?: Tag[];
+  /**
+   * Decrypted custom fields. Populated only by single-item payloads
+   * (ITEM_GET_BY_ID / ITEM_CREATE / ITEM_UPDATE); list views omit it so
+   * plaintext values stay out of bulk responses and memory.
+   */
+  customFields?: CustomFieldDecrypted[];
+}
+
+// --- Encrypted Password History (v0.2.0) ---
+
+export interface PasswordHistoryEntry {
+  id: string;
+  itemId: string;
+  passwordEncrypted: ArrayBuffer;
+  changedAt: number;
+}
+
+export interface PasswordHistoryEntryDecrypted {
+  id: string;
+  itemId: string;
+  password: string;
+  changedAt: number;
+}
+
+// --- Encrypted Custom Fields (v0.2.0) ---
+
+export type CustomFieldType = 'text' | 'hidden' | 'url' | 'date';
+
+export interface CustomField {
+  id: string;
+  itemId: string;
+  label: string;
+  fieldType: CustomFieldType;
+  valueEncrypted: ArrayBuffer;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CustomFieldDecrypted {
+  id: string;
+  itemId: string;
+  label: string;
+  fieldType: CustomFieldType;
+  value: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CustomFieldInput {
+  id?: string; // present on update, absent for new fields
+  label: string;
+  fieldType: CustomFieldType;
+  value: string;
+  sortOrder?: number;
+}
+
+// --- Opt-In Breached Password Audit (v0.2.0) ---
+
+export interface BreachedPasswordEntry {
+  itemId: string;
+  title: string;
+  breachCount: number;
+}
+
+export interface BreachCheckReport {
+  checkedAt: number;
+  totalChecked: number;
+  breachedCount: number;
+  breachedItems: BreachedPasswordEntry[];
+  /** Number of prefixes whose fetch failed (network/timeout). */
+  failedCount: number;
 }
 
 export interface Tag {
@@ -120,6 +197,10 @@ export interface AppSettings {
   extensionIntegrationEnabled: boolean;
   /** Whether the user has dismissed the extension setup reminder banner. */
   extensionSetupDismissed: boolean;
+  /** Seconds before sensitive clipboard contents are auto-cleared. `0` = never. */
+  clipboardAutoClearSeconds: number;
+  /** JSON-serialized shortcut bindings. Empty string means defaults. */
+  globalShortcuts: string;
 }
 
 export interface SearchResultItem {
@@ -234,6 +315,20 @@ export interface ExportFolder {
   sortOrder: number;
 }
 
+/** Password history entry as stored in an encrypted `.spm` export (base64 ciphertext). */
+export interface ExportPasswordHistoryEntry {
+  passwordEncrypted: string;
+  changedAt: number;
+}
+
+/** Custom field as stored in an encrypted `.spm` export (base64 ciphertext). */
+export interface ExportCustomField {
+  label: string;
+  fieldType: CustomFieldType;
+  valueEncrypted: string;
+  sortOrder: number;
+}
+
 export interface ExportItem {
   id: string;
   folderId: string;
@@ -246,6 +341,8 @@ export interface ExportItem {
   coverImage: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Optional for backward compatibility with `.spm` v1 exports. */
+  passwordUpdatedAt?: number | null;
   isFavorite: boolean;
   sortOrder: number;
   tagIds: string[];
@@ -253,6 +350,10 @@ export interface ExportItem {
   otpPeriod: number;
   otpDigits: number;
   otpAlgorithm: string;
+  /** Optional for backward compatibility with `.spm` v1 exports. */
+  passwordHistory?: ExportPasswordHistoryEntry[];
+  /** Optional for backward compatibility with `.spm` v1 exports. */
+  customFields?: ExportCustomField[];
 }
 
 export interface ExportTag {
@@ -423,6 +524,12 @@ export interface ImportFolder {
   sortOrder: number;
 }
 
+/** Password history entry in an import payload (plaintext, encrypted on commit). */
+export interface ImportPasswordHistoryEntry {
+  password: string;
+  changedAt: number;
+}
+
 export interface ImportItem {
   id: string;
   folderId: string;
@@ -435,9 +542,15 @@ export interface ImportItem {
   coverImage: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Timestamp of the last password change, preserved across export/import. */
+  passwordUpdatedAt?: number | null;
   isFavorite: boolean;
   sortOrder: number;
   tagIds: string[];
+  /** Optional; absent in payloads that predate password history support. */
+  passwordHistory?: ImportPasswordHistoryEntry[];
+  /** Optional; plaintext values, encrypted on commit. Absent in older payloads. */
+  customFields?: CustomFieldInput[];
 }
 
 export interface ImportTag {

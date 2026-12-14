@@ -46,7 +46,6 @@ const clipboardDelayInput = document.getElementById('clipboardDelayInput') as HT
 const defaultActionSelect = document.getElementById('defaultActionSelect') as HTMLSelectElement;
 const syncToggle = document.getElementById('syncToggle')!;
 
-const syncStatus = document.getElementById('syncStatus')!;
 const syncDot = document.getElementById('syncDot')!;
 const syncText = document.getElementById('syncText')!;
 

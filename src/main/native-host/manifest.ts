@@ -18,7 +18,6 @@
 
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { logger } from '../../shared/logger';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -121,10 +120,7 @@ export function generateManifest(options: ManifestOptions): NativeHostManifest {
 export function normalizeExtensionOrigin(id: string): string {
   const trimmed = id.trim();
 
-  if (
-    trimmed.startsWith(CHROME_EXTENSION_PREFIX) ||
-    trimmed.startsWith(FIREFOX_EXTENSION_PREFIX)
-  ) {
+  if (trimmed.startsWith(CHROME_EXTENSION_PREFIX) || trimmed.startsWith(FIREFOX_EXTENSION_PREFIX)) {
     return trimmed;
   }
 
@@ -166,12 +162,7 @@ export function getManifestDirectory(platform?: PlatformId, browser?: BrowserId)
       );
 
     case 'linux':
-      return join(
-        process.env.HOME || '/home',
-        '.config',
-        browserDir,
-        'NativeMessagingHosts',
-      );
+      return join(process.env.HOME || '/home', '.config', browserDir, 'NativeMessagingHosts');
 
     default:
       throw new Error(`Unsupported platform: ${plat}`);
@@ -268,7 +259,9 @@ export function serializeManifest(manifest: NativeHostManifest): string {
  * @param data - Unknown data to validate.
  * @returns An object with `ok: true` and the validated manifest, or `ok: false` with an error message.
  */
-export function validateManifest(data: unknown): { ok: true; manifest: NativeHostManifest } | { ok: false; error: string } {
+export function validateManifest(
+  data: unknown,
+): { ok: true; manifest: NativeHostManifest } | { ok: false; error: string } {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return { ok: false, error: 'Manifest must be a non-null JSON object.' };
   }
@@ -288,7 +281,10 @@ export function validateManifest(data: unknown): { ok: true; manifest: NativeHos
   }
 
   if (obj.type !== NATIVE_HOST_TYPE) {
-    return { ok: false, error: `Manifest "type" must be "${NATIVE_HOST_TYPE}", got "${obj.type}".` };
+    return {
+      ok: false,
+      error: `Manifest "type" must be "${NATIVE_HOST_TYPE}", got "${obj.type}".`,
+    };
   }
 
   if (!Array.isArray(obj.allowed_origins)) {

@@ -37,12 +37,10 @@ export function FormField({
   const isNearLimit = showCharCount && charCount ? charCount.current >= charCount.max * 0.8 : false;
   const isAtLimit = showCharCount && charCount ? charCount.current >= charCount.max : false;
 
-  const describedBy = [
-    hasError ? errorId : null,
-    showCharCount && charCount ? charCountId : null,
-  ]
-    .filter(Boolean)
-    .join(' ') || undefined;
+  const describedBy =
+    [hasError ? errorId : null, showCharCount && charCount ? charCountId : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   return (
     <div className={`space-y-1 ${containerClassName}`}>
@@ -66,14 +64,10 @@ export function FormField({
         />
       </div>
 
-      <div className="flex items-center justify-between min-h-[1.25rem]">
+      <div className="flex min-h-[1.25rem] items-center justify-between">
         <div className="flex-1">
           {hasError && (
-            <p
-              id={errorId}
-              role="alert"
-              className={`text-xs text-danger-500 ${errorClassName}`}
-            >
+            <p id={errorId} role="alert" className={`text-xs text-danger-500 ${errorClassName}`}>
               {error}
             </p>
           )}
@@ -83,7 +77,7 @@ export function FormField({
             id={charCountId}
             className={`text-xs tabular-nums ${
               isAtLimit
-                ? 'text-danger-500 font-medium'
+                ? 'font-medium text-danger-500'
                 : isNearLimit
                   ? 'text-warning-500'
                   : 'text-surface-400'
@@ -101,8 +95,7 @@ export function FormField({
   );
 }
 
-export interface FormFieldTextAreaProps
-  extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+export interface FormFieldTextAreaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
   label?: string;
   error?: string | null;
   showCharCount?: boolean;
@@ -138,12 +131,10 @@ export function FormFieldTextArea({
   const isNearLimit = showCharCount && charCount ? charCount.current >= charCount.max * 0.8 : false;
   const isAtLimit = showCharCount && charCount ? charCount.current >= charCount.max : false;
 
-  const describedBy = [
-    hasError ? errorId : null,
-    showCharCount && charCount ? charCountId : null,
-  ]
-    .filter(Boolean)
-    .join(' ') || undefined;
+  const describedBy =
+    [hasError ? errorId : null, showCharCount && charCount ? charCountId : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   return (
     <div className={`space-y-1 ${containerClassName}`}>
@@ -158,7 +149,7 @@ export function FormFieldTextArea({
       <div className={`relative ${inputWrapperClassName}`}>
         <textarea
           id={id}
-          className={`w-full border-0 bg-transparent p-0 text-base text-surface-800 placeholder:text-surface-400 focus:outline-none focus:ring-0 dark:text-surface-200 resize-none ${
+          className={`w-full resize-none border-0 bg-transparent p-0 text-base text-surface-800 placeholder:text-surface-400 focus:outline-none focus:ring-0 dark:text-surface-200 ${
             hasError ? 'border-b-2 border-danger-400' : ''
           } ${textareaClassName}`}
           aria-invalid={hasError || undefined}
@@ -167,14 +158,10 @@ export function FormFieldTextArea({
         />
       </div>
 
-      <div className="flex items-center justify-between min-h-[1.25rem]">
+      <div className="flex min-h-[1.25rem] items-center justify-between">
         <div className="flex-1">
           {hasError && (
-            <p
-              id={errorId}
-              role="alert"
-              className={`text-xs text-danger-500 ${errorClassName}`}
-            >
+            <p id={errorId} role="alert" className={`text-xs text-danger-500 ${errorClassName}`}>
               {error}
             </p>
           )}
@@ -184,7 +171,7 @@ export function FormFieldTextArea({
             id={charCountId}
             className={`text-xs tabular-nums ${
               isAtLimit
-                ? 'text-danger-500 font-medium'
+                ? 'font-medium text-danger-500'
                 : isNearLimit
                   ? 'text-warning-500'
                   : 'text-surface-400'
@@ -228,19 +215,25 @@ export function InlineFormField({
   const isNearLimit = showCharCount && charCount ? charCount.current >= charCount.max * 0.8 : false;
   const isAtLimit = showCharCount && charCount ? charCount.current >= charCount.max : false;
 
-  const describedBy = [
-    hasError ? errorId : null,
-    showCharCount && charCount ? charCountId : null,
-  ]
-    .filter(Boolean)
-    .join(' ') || undefined;
+  const describedBy =
+    [hasError ? errorId : null, showCharCount && charCount ? charCountId : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   const enhancedChildren = React.Children.map(children, (child) => {
-    if (React.isValidElement(child) && (child.type === 'input' || child.type === 'textarea' || child.type === 'select')) {
-      return React.cloneElement(child as React.ReactElement<React.HTMLAttributes<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>>, {
-        'aria-invalid': hasError || undefined,
-        'aria-describedby': describedBy,
-      });
+    if (
+      React.isValidElement(child) &&
+      (child.type === 'input' || child.type === 'textarea' || child.type === 'select')
+    ) {
+      return React.cloneElement(
+        child as React.ReactElement<
+          React.HTMLAttributes<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
+        >,
+        {
+          'aria-invalid': hasError || undefined,
+          'aria-describedby': describedBy,
+        },
+      );
     }
     return child;
   });
@@ -248,14 +241,10 @@ export function InlineFormField({
   return (
     <div>
       {enhancedChildren}
-      <div className="flex items-center justify-between min-h-[1.25rem]">
+      <div className="flex min-h-[1.25rem] items-center justify-between">
         <div className="flex-1">
           {hasError && (
-            <p
-              id={errorId}
-              role="alert"
-              className={`text-xs text-danger-500 ${errorClassName}`}
-            >
+            <p id={errorId} role="alert" className={`text-xs text-danger-500 ${errorClassName}`}>
               {error}
             </p>
           )}
@@ -265,7 +254,7 @@ export function InlineFormField({
             id={charCountId}
             className={`text-xs tabular-nums ${
               isAtLimit
-                ? 'text-danger-500 font-medium'
+                ? 'font-medium text-danger-500'
                 : isNearLimit
                   ? 'text-warning-500'
                   : 'text-surface-400'

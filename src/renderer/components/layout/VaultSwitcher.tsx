@@ -11,12 +11,7 @@ import type { VaultRegistryEntry } from '../../../shared/types';
  */
 function VaultSwitchStatus({ message }: { message: string | null }): React.ReactElement {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      className="sr-only"
-    >
+    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
       {message}
     </div>
   );
@@ -37,7 +32,6 @@ export default function VaultSwitcher(): React.ReactElement {
     vaults,
     activeVaultId,
     activeVaultName,
-    selectedVaultId,
     isSwitchingVault,
     lock,
     setSelectedVaultId,
@@ -128,14 +122,11 @@ export default function VaultSwitcher(): React.ReactElement {
     setTargetVault(null);
   }, []);
 
-  const handleManageVault = useCallback(
-    (e: React.MouseEvent, vault: VaultRegistryEntry) => {
-      e.stopPropagation();
-      setIsDropdownOpen(false);
-      setManageVault(vault);
-    },
-    [],
-  );
+  const handleManageVault = useCallback((e: React.MouseEvent, vault: VaultRegistryEntry) => {
+    e.stopPropagation();
+    setIsDropdownOpen(false);
+    setManageVault(vault);
+  }, []);
 
   const handleCloseManageVault = useCallback(() => {
     setManageVault(null);
@@ -234,54 +225,69 @@ export default function VaultSwitcher(): React.ReactElement {
               {sortedVaults.map((vault) => {
                 const isActive = vault.id === activeVaultId;
                 return (
-                <div key={vault.id} className="group flex items-center">
-                  <button
-                    type="button"
-                    className={`flex flex-1 items-center gap-2.5 px-3 py-2 text-sm transition-colors ${
-                      isActive
-                        ? 'bg-accent-50 text-accent-700 dark:bg-accent-900/20 dark:text-accent-300'
-                        : 'text-surface-700 hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700'
-                    }`}
-                    role="option"
-                    aria-selected={isActive}
-                    onClick={() => handleSelectVault(vault)}
-                    onKeyDown={(e) => handleDropdownKeyDown(e, vault)}
-                  >
-                    {/* Vault color indicator */}
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: vault.color ?? '#3b82f6',
-                      }}
-                    />
-                    <span className="min-w-0 flex-1 truncate text-left">{vault.name}</span>
-                    {isActive && (
+                  <div key={vault.id} className="group flex items-center">
+                    <button
+                      type="button"
+                      className={`flex flex-1 items-center gap-2.5 px-3 py-2 text-sm transition-colors ${
+                        isActive
+                          ? 'bg-accent-50 text-accent-700 dark:bg-accent-900/20 dark:text-accent-300'
+                          : 'text-surface-700 hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700'
+                      }`}
+                      role="option"
+                      aria-selected={isActive}
+                      onClick={() => handleSelectVault(vault)}
+                      onKeyDown={(e) => handleDropdownKeyDown(e, vault)}
+                    >
+                      {/* Vault color indicator */}
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: vault.color ?? '#3b82f6',
+                        }}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-left">{vault.name}</span>
+                      {isActive && (
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          className="h-4 w-4 shrink-0 text-accent-500"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      )}
+                    </button>
+                    {/* Manage vault button (gear icon) */}
+                    <button
+                      type="button"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-surface-400 opacity-0 transition-opacity hover:bg-surface-200 hover:text-surface-600 group-hover:opacity-100 dark:hover:bg-surface-600 dark:hover:text-surface-300"
+                      onClick={(e) => handleManageVault(e, vault)}
+                      aria-label={t('vault.switcher.manageVault')}
+                      title={t('vault.switcher.manageVault')}
+                    >
                       <svg
                         xmlns="http://www.w3.org/2000/svg"
-                        className="h-4 w-4 shrink-0 text-accent-500"
+                        className="h-3.5 w-3.5"
                         fill="none"
                         viewBox="0 0 24 24"
                         stroke="currentColor"
                         strokeWidth={2}
                       >
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                        />
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+                        />
                       </svg>
-                    )}
-                  </button>
-                  {/* Manage vault button (gear icon) */}
-                  <button
-                    type="button"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-surface-400 opacity-0 transition-opacity hover:bg-surface-200 hover:text-surface-600 group-hover:opacity-100 dark:hover:bg-surface-600 dark:hover:text-surface-300"
-                    onClick={(e) => handleManageVault(e, vault)}
-                    aria-label={t('vault.switcher.manageVault')}
-                    title={t('vault.switcher.manageVault')}
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                  </button>
-                </div>
+                    </button>
+                  </div>
                 );
               })}
             </div>

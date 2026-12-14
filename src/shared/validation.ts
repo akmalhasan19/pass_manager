@@ -1,5 +1,11 @@
-import { MAX_FIELD_LENGTHS, OTP_DEFAULTS, OTP_VALID_DIGITS, OTP_VALID_ALGORITHMS } from './constants';
-import type { TotpConfig } from './types';
+import {
+  MAX_FIELD_LENGTHS,
+  OTP_DEFAULTS,
+  OTP_VALID_DIGITS,
+  OTP_VALID_ALGORITHMS,
+  CUSTOM_FIELD_LIMITS,
+} from './constants';
+import type { TotpConfig, CustomFieldType } from './types';
 import type { TotpAlgorithm } from './constants';
 import { sanitizeForField, type SanitizableField } from './sanitize';
 
@@ -45,7 +51,9 @@ export type ValidationField =
   | 'notes'
   | 'tagName'
   | 'vaultName'
-  | 'otpSecret';
+  | 'otpSecret'
+  | 'customFieldLabel'
+  | 'customFieldValue';
 
 export type { SanitizableField };
 
@@ -67,7 +75,8 @@ export function validateCharacters(field: ValidationField, value: string): strin
     case 'folderName':
     case 'itemTitle':
     case 'tagName':
-    case 'vaultName': {
+    case 'vaultName':
+    case 'customFieldLabel': {
       if (hasControlCharacters(value)) {
         return 'validation.invalidCharacters';
       }
@@ -75,7 +84,8 @@ export function validateCharacters(field: ValidationField, value: string): strin
     }
 
     case 'username':
-    case 'password': {
+    case 'password':
+    case 'customFieldValue': {
       if (hasControlCharacters(value)) {
         return 'validation.invalidCharacters';
       }
@@ -136,6 +146,8 @@ export function validateField(field: ValidationField, value: string): string | n
     notes: MAX_FIELD_LENGTHS.NOTES,
     tagName: MAX_FIELD_LENGTHS.TAG_NAME,
     vaultName: MAX_FIELD_LENGTHS.VAULT_NAME,
+    customFieldLabel: CUSTOM_FIELD_LIMITS.MAX_LABEL_LENGTH,
+    customFieldValue: CUSTOM_FIELD_LIMITS.MAX_VALUE_LENGTH,
   };
 
   const max = limits[field];
@@ -149,7 +161,7 @@ export function validateField(field: ValidationField, value: string): string | n
   }
 
   if (
-    (field === 'folderName' || field === 'itemTitle') &&
+    (field === 'folderName' || field === 'itemTitle' || field === 'customFieldLabel') &&
     value.trim().length === 0 &&
     value.length > 0
   ) {
@@ -435,9 +447,10 @@ export function validateTotpConfig(config: TotpConfig): string | null {
  * @param config - Partial or full TOTP config (only `secret` is required).
  * @returns An object with a sanitized TotpConfig and an optional error key.
  */
-export function sanitizeTotpConfig(
-  config: PartialTotpConfig,
-): { sanitized: TotpConfig; error: string | null } {
+export function sanitizeTotpConfig(config: PartialTotpConfig): {
+  sanitized: TotpConfig;
+  error: string | null;
+} {
   const { sanitized: sanitizedSecret, error: secretError } = sanitizeBase32Secret(config.secret);
 
   const period = config.period ?? OTP_DEFAULTS.PERIOD;
@@ -461,4 +474,78 @@ export function sanitizeTotpConfig(
   }
 
   return { sanitized, error: null };
+}
+
+// ---------------------------------------------------------------------------
+// Encrypted Custom Fields (v0.2.0)
+// ---------------------------------------------------------------------------
+
+/** All valid custom field types. */
+export const CUSTOM_FIELD_TYPES: readonly CustomFieldType[] = [
+  'text',
+  'hidden',
+  'url',
+  'date',
+] as const;
+
+/** Type guard: true if the value is one of the valid custom field types. */
+export function isCustomFieldType(value: unknown): value is CustomFieldType {
+  return typeof value === 'string' && (CUSTOM_FIELD_TYPES as readonly string[]).includes(value);
+}
+
+/**
+ * Validates a custom field type (`customFieldType`).
+ * Returns a validation error key if invalid, null if valid.
+ */
+export function validateCustomFieldType(value: unknown): string | null {
+  if (!isCustomFieldType(value)) {
+    return 'validation.invalidCustomFieldType';
+  }
+  return null;
+}
+
+/**
+ * Validates a custom field label (`customFieldLabel`).
+ * Rules: required (non-empty after trimming), max 100 chars, no control
+ * characters. Returns a validation error key if invalid, null if valid.
+ */
+export function validateCustomFieldLabel(value: string): string | null {
+  if (!value || value.trim().length === 0) {
+    return 'validation.required';
+  }
+  return validateField('customFieldLabel', value);
+}
+
+/**
+ * Validates a custom field value (`customFieldValue`).
+ * Rules: max 10,000 chars, no control characters (newline/tab allowed).
+ * Returns a validation error key if invalid, null if valid.
+ */
+export function validateCustomFieldValue(value: string): string | null {
+  return validateField('customFieldValue', value ?? '');
+}
+
+/**
+ * Validates the number of custom fields on a single item.
+ * Returns a validation error key if the limit is exceeded, null if valid.
+ */
+export function validateCustomFieldCount(count: number): string | null {
+  if (count > CUSTOM_FIELD_LIMITS.MAX_FIELDS_PER_ITEM) {
+    return 'validation.maxCustomFields';
+  }
+  return null;
+}
+
+/** Sanitizes a custom field label (strips HTML markup and control chars). */
+export function sanitizeCustomFieldLabel(value: string): string {
+  return sanitizeField('customFieldLabel', value ?? '');
+}
+
+/**
+ * Sanitizes a custom field value. Values may be secrets containing any
+ * printable characters, so sanitization is a pass-through (null-safe),
+ * matching the `password` field policy.
+ */
+export function sanitizeCustomFieldValue(value: string): string {
+  return sanitizeField('customFieldValue', value ?? '');
 }

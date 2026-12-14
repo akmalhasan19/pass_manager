@@ -16,7 +16,6 @@ import {
   type HandshakeInitMessage,
   type HandshakeCompleteMessage,
   type EncryptedMessageEnvelope,
-  type AnyProtocolMessage,
   PROTOCOL_VERSION,
 } from './protocol';
 

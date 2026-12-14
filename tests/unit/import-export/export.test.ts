@@ -6,7 +6,10 @@ import { FolderRepository } from '@main/database/repositories/FolderRepository';
 import { ItemRepository } from '@main/database/repositories/ItemRepository';
 import { TagRepository } from '@main/database/repositories/TagRepository';
 import { encryptString, decryptString, decryptAES256GCM } from '@main/crypto/encryption';
-import { validateEncryptedFileStructure, validateExportPayloadSchema } from '@main/import-export/schemaValidator';
+import {
+  validateEncryptedFileStructure,
+  validateExportPayloadSchema,
+} from '@main/import-export/schemaValidator';
 import { EncryptedJsonImporter } from '@main/import-export/parsers/encryptedJsonParser';
 import type { ExportPayload } from '@shared/types';
 
@@ -427,7 +430,10 @@ describe('Encrypted JSON Export', () => {
     it('should preserve special characters and unicode through round trip', () => {
       const folder = folderRepo.create(null, '🔐 Special Folder', '🌟');
       const encryptedPw = encryptString('P@$$w0rd!#%^&*()_+-=[]{}|;:\'",.<>?/`~', TEST_KEY);
-      const encryptedNotes = encryptString('Notes with emoji: 🎉🚀💯 and unicode: 用户@例子.com', TEST_KEY);
+      const encryptedNotes = encryptString(
+        'Notes with emoji: 🎉🚀💯 and unicode: 用户@例子.com',
+        TEST_KEY,
+      );
 
       const item = itemRepo.create(folder.id, {
         title: 'Special Characters Test 🎭',
@@ -453,7 +459,9 @@ describe('Encrypted JSON Export', () => {
       expect(importedPayload.items[0].username).toBe('user\nwith\nnewlines');
       expect(importedPayload.items[0].password).toBe('P@$$w0rd!#%^&*()_+-=[]{}|;:\'",.<>?/`~');
       expect(importedPayload.items[0].url).toBe('https://пример.com/path?q=1&b=2#hash');
-      expect(importedPayload.items[0].notes).toBe('Notes with emoji: 🎉🚀💯 and unicode: 用户@例子.com');
+      expect(importedPayload.items[0].notes).toBe(
+        'Notes with emoji: 🎉🚀💯 and unicode: 用户@例子.com',
+      );
       expect(importedPayload.items[0].emoji).toBe('🔑');
 
       expect(importedPayload.folders).toHaveLength(1);
@@ -1381,7 +1389,8 @@ Item2,user2,pass2,,,""`;
   });
 
   it('should handle CRLF line endings', () => {
-    const csv = 'title,username,password,url,notes,tags\r\nItem1,user1,pass1,,,""\r\nItem2,user2,pass2,,,""';
+    const csv =
+      'title,username,password,url,notes,tags\r\nItem1,user1,pass1,,,""\r\nItem2,user2,pass2,,,""';
     const items = csvToItems(csv);
     expect(items).toHaveLength(2);
   });

@@ -416,26 +416,18 @@ export type ProtocolAnyMessage = HostRequest | ExtensionResponse;
 // ---------------------------------------------------------------------------
 
 export function isHostRequest(msg: ProtocolAnyMessage): msg is HostRequest {
-  return Object.values(HostRequestType).includes(
-    (msg as HostRequest).type as HostRequestType,
-  );
+  return Object.values(HostRequestType).includes((msg as HostRequest).type as HostRequestType);
 }
 
-export function isGetCredentialsRequest(
-  msg: HostRequest,
-): msg is GetCredentialsRequest {
+export function isGetCredentialsRequest(msg: HostRequest): msg is GetCredentialsRequest {
   return msg.type === HostRequestType.GET_CREDENTIALS;
 }
 
-export function isGetMatchingItemsRequest(
-  msg: HostRequest,
-): msg is GetMatchingItemsRequest {
+export function isGetMatchingItemsRequest(msg: HostRequest): msg is GetMatchingItemsRequest {
   return msg.type === HostRequestType.GET_MATCHING_ITEMS;
 }
 
-export function isCopyToClipboardRequest(
-  msg: HostRequest,
-): msg is CopyToClipboardRequest {
+export function isCopyToClipboardRequest(msg: HostRequest): msg is CopyToClipboardRequest {
   return msg.type === HostRequestType.COPY_TO_CLIPBOARD;
 }
 
@@ -453,35 +445,25 @@ export function isUpdateExtensionSettingsRequest(
   return msg.type === HostRequestType.UPDATE_EXTENSION_SETTINGS;
 }
 
-export function isExtensionResponse(
-  msg: ProtocolAnyMessage,
-): msg is ExtensionResponse {
+export function isExtensionResponse(msg: ProtocolAnyMessage): msg is ExtensionResponse {
   return Object.values(ExtensionResponseType).includes(
     (msg as ExtensionResponse).type as ExtensionResponseType,
   );
 }
 
-export function isCredentialsResponse(
-  msg: ExtensionResponse,
-): msg is CredentialsResponse {
+export function isCredentialsResponse(msg: ExtensionResponse): msg is CredentialsResponse {
   return msg.type === ExtensionResponseType.CREDENTIALS_RESPONSE;
 }
 
-export function isMatchingItemsResponse(
-  msg: ExtensionResponse,
-): msg is MatchingItemsResponse {
+export function isMatchingItemsResponse(msg: ExtensionResponse): msg is MatchingItemsResponse {
   return msg.type === ExtensionResponseType.MATCHING_ITEMS_RESPONSE;
 }
 
-export function isNoMatchFoundResponse(
-  msg: ExtensionResponse,
-): msg is NoMatchFoundResponse {
+export function isNoMatchFoundResponse(msg: ExtensionResponse): msg is NoMatchFoundResponse {
   return msg.type === ExtensionResponseType.NO_MATCH_FOUND;
 }
 
-export function isVaultLockedResponse(
-  msg: ExtensionResponse,
-): msg is VaultLockedResponse {
+export function isVaultLockedResponse(msg: ExtensionResponse): msg is VaultLockedResponse {
   return msg.type === ExtensionResponseType.VAULT_LOCKED;
 }
 
@@ -501,14 +483,10 @@ export function isExtensionSettingsResponse(
   return msg.type === ExtensionResponseType.EXTENSION_SETTINGS_RESPONSE;
 }
 
-export function isErrorResponse(
-  msg: ExtensionResponse,
-): msg is ErrorResponse {
+export function isErrorResponse(msg: ExtensionResponse): msg is ErrorResponse {
   return msg.type === ExtensionResponseType.ERROR;
 }
 
-export function isHostShutdownResponse(
-  msg: ExtensionResponse,
-): msg is HostShutdownResponse {
+export function isHostShutdownResponse(msg: ExtensionResponse): msg is HostShutdownResponse {
   return msg.type === ExtensionResponseType.HOST_SHUTDOWN;
 }

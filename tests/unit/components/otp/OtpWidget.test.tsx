@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import OtpWidget from '../../../../src/renderer/components/otp/OtpWidget';
 
 // ─── Mocks ──────────────────────────────────────────────────────────────────
@@ -17,14 +17,23 @@ vi.mock('framer-motion', () => ({
 }));
 
 const mockShowSuccess = vi.fn();
+const mockShowError = vi.fn();
 
 vi.mock('../../../../src/renderer/hooks/useToast', () => ({
-  useToast: () => ({ showSuccess: mockShowSuccess }),
+  useToast: () => ({
+    showSuccess: mockShowSuccess,
+    showError: mockShowError,
+    showInfo: vi.fn(),
+    showToast: vi.fn(),
+  }),
 }));
 
-vi.mock('../../../../src/renderer/stores/settingsStore', () => ({
-  useSettingsStore: () => ({ settings: { otpPrivacyMode: false } }),
-}));
+vi.mock('../../../../src/renderer/stores/settingsStore', () => {
+  const state = { settings: { otpPrivacyMode: false, clipboardAutoClearSeconds: 45 } };
+  const useSettingsStore = (selector?: (s: typeof state) => unknown) =>
+    selector ? selector(state) : state;
+  return { useSettingsStore };
+});
 
 vi.mock('../../../../src/renderer/i18n/useTranslation', () => ({
   useTranslation: () => ({
@@ -35,6 +44,10 @@ vi.mock('../../../../src/renderer/i18n/useTranslation', () => ({
         'otp.blurHint': 'OTP code hidden for privacy',
         'otp.reveal': 'Reveal OTP',
         'otp.copyWarning': 'This code is sensitive — do not share it.',
+        'clipboard.type.otp': 'OTP',
+        'clipboard.copied': 'OTP copied',
+        'clipboard.copiedWithClear': 'OTP copied — clears in 45s',
+        'clipboard.copyFailed': 'Failed to copy to clipboard',
       };
       return map[key] ?? key;
     },
@@ -43,6 +56,7 @@ vi.mock('../../../../src/renderer/i18n/useTranslation', () => ({
 
 const mockGenerate = vi.fn();
 const mockCheckTimeSync = vi.fn();
+const mockClipboardCopy = vi.fn();
 
 // Properly typed window mock for Electron IPC
 const mockWindow = Object.create(
@@ -52,6 +66,9 @@ mockWindow.electron = {
   otp: {
     generate: mockGenerate,
     checkTimeSync: mockCheckTimeSync,
+  },
+  clipboard: {
+    copy: mockClipboardCopy,
   },
 };
 (globalThis as unknown as { window: typeof mockWindow }).window = mockWindow;
@@ -87,15 +104,13 @@ const DEFAULT_CONFIG = {
   algorithm: 'SHA1',
 } as const;
 
-async function flushPromises(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 describe('OtpWidget', () => {
   beforeEach(() => {
     mockGenerate.mockReset();
     mockCheckTimeSync.mockReset();
     mockShowSuccess.mockReset();
+    mockShowError.mockReset();
+    mockClipboardCopy.mockReset();
     (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockReset();
     otpTimerService.reset();
   });
@@ -193,7 +208,7 @@ describe('OtpWidget', () => {
       data: { code: '555555', remaining: 20 },
     });
     mockCheckTimeSync.mockResolvedValue({ success: true, data: { driftDetected: false } });
-    (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    mockClipboardCopy.mockResolvedValue({ success: true, clearAfterSeconds: 45 });
 
     render(<OtpWidget itemId="item-6" config={{ ...DEFAULT_CONFIG }} />);
 
@@ -201,8 +216,13 @@ describe('OtpWidget', () => {
     fireEvent.click(copyButton);
     await flush();
 
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('555555');
-    expect(mockShowSuccess).toHaveBeenCalledWith('OTP code copied');
+    expect(mockClipboardCopy).toHaveBeenCalledWith('555555', {
+      type: 'otp',
+      clearAfterSeconds: 45,
+      showToast: false,
+    });
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(mockShowSuccess).toHaveBeenCalledWith('OTP copied — clears in 45s');
   });
 
   it('shows Copied! feedback after copying', async () => {
@@ -211,7 +231,7 @@ describe('OtpWidget', () => {
       data: { code: '666666', remaining: 20 },
     });
     mockCheckTimeSync.mockResolvedValue({ success: true, data: { driftDetected: false } });
-    (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    mockClipboardCopy.mockResolvedValue({ success: true, clearAfterSeconds: 45 });
 
     render(<OtpWidget itemId="item-7" config={{ ...DEFAULT_CONFIG }} />);
 
@@ -235,6 +255,7 @@ describe('OtpWidget', () => {
     // Even if the button is found, clicking should short-circuit because code is empty
     const button = await screen.findByRole('button');
     fireEvent.click(button);
+    expect(mockClipboardCopy).not.toHaveBeenCalled();
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });
 
@@ -244,14 +265,12 @@ describe('OtpWidget', () => {
       data: { code: '777777', remaining: 20 },
     });
     mockCheckTimeSync.mockResolvedValue({ success: true, data: { driftDetected: false } });
-    (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new Error('Clipboard denied'),
-    );
+    mockClipboardCopy.mockRejectedValue(new Error('Clipboard denied'));
 
     render(<OtpWidget itemId="item-9" config={{ ...DEFAULT_CONFIG }} />);
 
     const copyButton = await screen.findByLabelText('Copy OTP code 777777');
-    // Should not throw even though clipboard.writeText rejects
+    // Should not throw even though the clipboard copy rejects
     expect(() => fireEvent.click(copyButton)).not.toThrow();
   });
 
@@ -329,7 +348,7 @@ describe('OtpWidget', () => {
       data: { code: '999999', remaining: 20 },
     });
     mockCheckTimeSync.mockResolvedValue({ success: true, data: { driftDetected: false } });
-    (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    mockClipboardCopy.mockResolvedValue({ success: true, clearAfterSeconds: 45 });
 
     render(<OtpWidget itemId="item-15" config={{ ...DEFAULT_CONFIG }} />);
 
@@ -337,7 +356,11 @@ describe('OtpWidget', () => {
     fireEvent.keyDown(copyButton, { key: 'Enter', code: 'Enter' });
     fireEvent.click(copyButton); // button onClick fires on Enter in jsdom via click
 
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('999999');
+    expect(mockClipboardCopy).toHaveBeenCalledWith('999999', {
+      type: 'otp',
+      clearAfterSeconds: 45,
+      showToast: false,
+    });
   });
 
   it('triggers copy on Space key press', async () => {
@@ -346,7 +369,7 @@ describe('OtpWidget', () => {
       data: { code: '000000', remaining: 20 },
     });
     mockCheckTimeSync.mockResolvedValue({ success: true, data: { driftDetected: false } });
-    (navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    mockClipboardCopy.mockResolvedValue({ success: true, clearAfterSeconds: 45 });
 
     render(<OtpWidget itemId="item-16" config={{ ...DEFAULT_CONFIG }} />);
 
@@ -354,7 +377,11 @@ describe('OtpWidget', () => {
     fireEvent.keyDown(copyButton, { key: ' ', code: 'Space' });
     fireEvent.click(copyButton);
 
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('000000');
+    expect(mockClipboardCopy).toHaveBeenCalledWith('000000', {
+      type: 'otp',
+      clearAfterSeconds: 45,
+      showToast: false,
+    });
   });
 
   it('has aria-live="polite" on the code element for screen readers', async () => {

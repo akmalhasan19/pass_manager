@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import { sanitizeRichText, sanitizeRichTextForPaste, MAX_RICH_TEXT_LENGTH } from '../../../src/shared/sanitizeRichText';
+import {
+  sanitizeRichText,
+  sanitizeRichTextForPaste,
+  MAX_RICH_TEXT_LENGTH,
+} from '../../../src/shared/sanitizeRichText';
 
 describe('sanitizeRichText', () => {
   it('returns empty string for empty input', () => {
@@ -85,7 +89,8 @@ describe('sanitizeRichText', () => {
     });
 
     it('strips <form>, <input>, <textarea>, <select>, <button> tags', () => {
-      const input = '<form action="evil"><input type="text"><textarea>x</textarea><select><option>a</option></select><button>submit</button></form>';
+      const input =
+        '<form action="evil"><input type="text"><textarea>x</textarea><select><option>a</option></select><button>submit</button></form>';
       const result = sanitizeRichText(input);
       expect(result).not.toContain('<form');
       expect(result).not.toContain('<input');
@@ -115,7 +120,8 @@ describe('sanitizeRichText', () => {
     });
 
     it('strips <link> and <meta> tags', () => {
-      const input = '<link rel="stylesheet" href="evil.css"><meta http-equiv="refresh" content="0;url=evil.com">';
+      const input =
+        '<link rel="stylesheet" href="evil.css"><meta http-equiv="refresh" content="0;url=evil.com">';
       const result = sanitizeRichText(input);
       expect(result).not.toContain('<link');
       expect(result).not.toContain('<meta');
@@ -208,7 +214,8 @@ describe('sanitizeRichText', () => {
     });
 
     it('preserves allowed attributes: href, title, target, rel', () => {
-      const input = '<a href="https://example.com" title="Ex" target="_blank" rel="noopener">link</a>';
+      const input =
+        '<a href="https://example.com" title="Ex" target="_blank" rel="noopener">link</a>';
       const result = sanitizeRichText(input);
       expect(result).toContain('href="https://example.com"');
       expect(result).toContain('title="Ex"');
@@ -226,13 +233,15 @@ describe('sanitizeRichText', () => {
     });
 
     it('handles encoded XSS attempts', () => {
-      const input = '<a href="&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)">click</a>';
+      const input =
+        '<a href="&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)">click</a>';
       const result = sanitizeRichText(input);
       expect(result).not.toMatch(/javascript/i);
     });
 
     it('handles mixed content with multiple XSS vectors', () => {
-      const input = '<p onclick="evil()">text</p><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:void(0)">link</a>';
+      const input =
+        '<p onclick="evil()">text</p><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:void(0)">link</a>';
       const result = sanitizeRichText(input);
       expect(result).not.toContain('<script');
       expect(result).not.toContain('<img');
@@ -295,8 +304,7 @@ describe('sanitizeRichTextForPaste', () => {
     });
 
     it('handles Word bold/italic spans converted from mso styles', () => {
-      const input =
-        '<p class="MsoNormal"><b>bold</b> normal <i>italic</i></p>';
+      const input = '<p class="MsoNormal"><b>bold</b> normal <i>italic</i></p>';
       const result = sanitizeRichTextForPaste(input);
       expect(result).toContain('<b>');
       expect(result).toContain('<i>');
@@ -402,16 +410,14 @@ describe('sanitizeRichTextForPaste', () => {
     });
 
     it('handles Google Docs bold from weight-style conversion', () => {
-      const input =
-        '<p><span style="font-weight:700">bold text</span></p>';
+      const input = '<p><span style="font-weight:700">bold text</span></p>';
       const result = sanitizeRichTextForPaste(input);
       expect(result).toContain('bold text');
       expect(result).not.toContain('style=');
     });
 
     it('handles Google Docs italic from style conversion', () => {
-      const input =
-        '<p><span style="font-style:italic">italic text</span></p>';
+      const input = '<p><span style="font-style:italic">italic text</span></p>';
       const result = sanitizeRichTextForPaste(input);
       expect(result).toContain('italic text');
       expect(result).not.toContain('style=');
@@ -608,7 +614,8 @@ describe('Extension artifact stripping (Grammarly, LanguageTool)', () => {
     });
 
     it('strips multiple Grammarly attributes from same element', () => {
-      const input = '<p data-gr-id="x" data-gr-cs-loaded="1" data-new-gr-cs-loaded="1" gramm="true">content</p>';
+      const input =
+        '<p data-gr-id="x" data-gr-cs-loaded="1" data-new-gr-cs-loaded="1" gramm="true">content</p>';
       const result = sanitizeRichText(input);
       expect(result).toContain('content');
       expect(result).not.toMatch(/data-gr-/);

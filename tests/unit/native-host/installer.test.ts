@@ -1,5 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'node:path';
 import {
   installNativeHost,
@@ -7,7 +6,7 @@ import {
   getNativeHostStatus,
   SUPPORTED_BROWSERS,
 } from '../../../src/main/native-host/installer';
-import { getManifestPath, NATIVE_HOST_NAME } from '../../../src/main/native-host/manifest';
+import { NATIVE_HOST_NAME } from '../../../src/main/native-host/manifest';
 
 // ---------------------------------------------------------------------------
 // Test helpers

@@ -64,18 +64,14 @@ export class GenericCsvImporter implements Importer {
     const mapping = this.columnMapping;
 
     if (!content || content.trim().length === 0) {
-      throw new ImportFormatError(
-        'File is empty. Please select a valid CSV file.',
-      );
+      throw new ImportFormatError('File is empty. Please select a valid CSV file.');
     }
 
     const lines = content.split(/\r?\n/);
     const nonEmptyLines = lines.filter((line) => line.trim().length > 0);
 
     if (nonEmptyLines.length < 2) {
-      throw new ImportFormatError(
-        'CSV file must have a header row and at least one data row.',
-      );
+      throw new ImportFormatError('CSV file must have a header row and at least one data row.');
     }
 
     const headerFields = parseCsvLine(nonEmptyLines[0]);
@@ -140,18 +136,14 @@ export class GenericCsvImporter implements Importer {
     }
 
     if (payload.items.length === 0) {
-      throw new ImportFormatError(
-        'No valid items found in the CSV file after parsing.',
-      );
+      throw new ImportFormatError('No valid items found in the CSV file after parsing.');
     }
 
     return makeImportPayload(payload);
   }
 }
 
-export function createGenericCsvImporter(
-  mapping?: CsvColumnMapping,
-): Importer {
+export function createGenericCsvImporter(mapping?: CsvColumnMapping): Importer {
   const importer = new GenericCsvImporter();
   if (mapping) {
     importer.setColumnMapping(mapping);

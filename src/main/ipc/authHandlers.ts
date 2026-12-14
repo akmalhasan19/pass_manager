@@ -33,7 +33,6 @@ import {
   writeVaultAuthMetadata,
   vaultAuthFileExists,
   migrateLegacyAuthToVault,
-  detectKdfMigrationCandidate,
 } from '../file-system/vaultAuthStorage';
 import { listVaults, getVaultById } from '../file-system/vaultRegistry';
 import { evaluateStrength } from '../crypto/passwordGenerator';
@@ -127,7 +126,7 @@ export function clearKeys(): void {
  * Re-encrypts all vault data with a new key.
  *
  * This function:
- * 1. Iterates through all encrypted columns in items and trash tables
+ * 1. Iterates through all encrypted columns in items, password history, custom fields, and trash tables
  * 2. Decrypts each value with the old key
  * 3. Re-encrypts with the new key
  * 4. Writes the updated database to a temp file
@@ -197,6 +196,64 @@ function reEncryptVaultData(oldKey: Buffer, newKey: Buffer, vaultId: string): vo
   }
   itemStmt.free();
   updateItemStmt.free();
+
+  // Re-encrypt password history: password_encrypted
+  const historyStmt = db.prepare('SELECT id, password_encrypted FROM item_password_history');
+  const updateHistoryStmt = db.prepare(
+    'UPDATE item_password_history SET password_encrypted = ? WHERE id = ?',
+  );
+
+  while (historyStmt.step()) {
+    const row = historyStmt.getAsObject() as {
+      id: string;
+      password_encrypted: Uint8Array | null;
+    };
+
+    let newHistoryEnc: Uint8Array | null = null;
+
+    if (row.password_encrypted) {
+      const encryptedBuf = Buffer.from(row.password_encrypted);
+      const decrypted = decryptString(encryptedBuf, oldKey);
+      newHistoryEnc = encryptString(decrypted, newKey);
+      secureClearString(decrypted);
+      secureClear(encryptedBuf);
+    }
+
+    updateHistoryStmt.bind([newHistoryEnc, row.id]);
+    updateHistoryStmt.step();
+    updateHistoryStmt.reset();
+  }
+  historyStmt.free();
+  updateHistoryStmt.free();
+
+  // Re-encrypt custom fields: value_encrypted
+  const customFieldStmt = db.prepare('SELECT id, value_encrypted FROM item_custom_fields');
+  const updateCustomFieldStmt = db.prepare(
+    'UPDATE item_custom_fields SET value_encrypted = ? WHERE id = ?',
+  );
+
+  while (customFieldStmt.step()) {
+    const row = customFieldStmt.getAsObject() as {
+      id: string;
+      value_encrypted: Uint8Array | null;
+    };
+
+    let newValueEnc: Uint8Array | null = null;
+
+    if (row.value_encrypted) {
+      const encryptedBuf = Buffer.from(row.value_encrypted);
+      const decrypted = decryptString(encryptedBuf, oldKey);
+      newValueEnc = encryptString(decrypted, newKey);
+      secureClearString(decrypted);
+      secureClear(encryptedBuf);
+    }
+
+    updateCustomFieldStmt.bind([newValueEnc, row.id]);
+    updateCustomFieldStmt.step();
+    updateCustomFieldStmt.reset();
+  }
+  customFieldStmt.free();
+  updateCustomFieldStmt.free();
 
   // Re-encrypt trash: data_encrypted
   const trashStmt = db.prepare('SELECT id, data_encrypted FROM trash');
@@ -354,7 +411,8 @@ export async function unlockVault(
       if (typeof iterations !== 'number' || iterations < 1) {
         return {
           success: false,
-          error: 'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
+          error:
+            'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
         };
       }
       kdfParams = {
@@ -367,7 +425,8 @@ export async function unlockVault(
     if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
       return {
         success: false,
-        error: 'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
+        error:
+          'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
       };
     }
 
@@ -399,9 +458,7 @@ export async function unlockVault(
     // Resolve effective iterations dari kdfParams yang sudah dipakai,
     // bukan dari raw metadata, untuk konsistensi antar format.
     currentKdfIterations =
-      kdfParams.algorithm === 'pbkdf2'
-        ? kdfParams.iterations
-        : kdfParams.timeCost;
+      kdfParams.algorithm === 'pbkdf2' ? kdfParams.iterations : kdfParams.timeCost;
 
     // Check if Argon2id is available for potential migration
     const argon2idAvailable = isArgon2idAvailable();
@@ -514,7 +571,8 @@ export function registerAuthHandlers(): void {
         if (legacyVault) {
           return {
             success: false,
-            error: 'A legacy vault database was detected. Please unlock it with your existing master password instead of creating a new vault.',
+            error:
+              'A legacy vault database was detected. Please unlock it with your existing master password instead of creating a new vault.',
           };
         }
 
@@ -585,9 +643,10 @@ export function registerAuthHandlers(): void {
           throw innerError;
         }
       } catch (error) {
-        const msg = error instanceof Error
-          ? `${error.message}${error.context?.cause ? ` — ${error.context.cause}` : ''}`
-          : 'Unknown error during initialization';
+        const msg =
+          error instanceof Error
+            ? `${error.message}${error.context?.cause ? ` — ${error.context.cause}` : ''}`
+            : 'Unknown error during initialization';
         return { success: false, error: msg };
       }
     },
@@ -670,7 +729,10 @@ export function registerAuthHandlers(): void {
         // Determine which vault to change password for
         const vaultId = requestedVaultId ?? activeVaultId;
         if (!vaultId) {
-          return { success: false, error: 'No vault specified and no vault is currently unlocked.' };
+          return {
+            success: false,
+            error: 'No vault specified and no vault is currently unlocked.',
+          };
         }
 
         if (!vaultAuthFileExists(vaultId)) {
@@ -682,7 +744,7 @@ export function registerAuthHandlers(): void {
         }
 
         // Verify the vault context matches
-        const currentVaultId = getActiveVaultId();
+        const currentVaultId = activeVaultId;
         if (currentVaultId !== vaultId) {
           return {
             success: false,
@@ -719,7 +781,8 @@ export function registerAuthHandlers(): void {
           if (typeof iterations !== 'number' || iterations < 1) {
             return {
               success: false,
-              error: 'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
+              error:
+                'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
             };
           }
           oldKdfParams = {
@@ -732,7 +795,8 @@ export function registerAuthHandlers(): void {
         if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
           return {
             success: false,
-            error: 'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
+            error:
+              'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
           };
         }
 
@@ -814,6 +878,72 @@ export function registerAuthHandlers(): void {
 
           itemStmt.free();
           updateStmt.free();
+
+          // Re-encrypt password history with the new key as well; otherwise
+          // archived passwords would become undecryptable after a master
+          // password change. This mirrors reEncryptVaultData().
+          const historyStmt = db.prepare(
+            'SELECT id, password_encrypted FROM item_password_history',
+          );
+          const updateHistoryStmt = db.prepare(
+            'UPDATE item_password_history SET password_encrypted = ? WHERE id = ?',
+          );
+
+          while (historyStmt.step()) {
+            const row = historyStmt.getAsObject() as {
+              id: string;
+              password_encrypted: Uint8Array | null;
+            };
+
+            let newHistoryEnc: Uint8Array | null = null;
+
+            if (row.password_encrypted) {
+              const encryptedBuf = Buffer.from(row.password_encrypted);
+              let decrypted = decryptString(encryptedBuf, oldKey);
+              newHistoryEnc = encryptString(decrypted, newKey);
+              decrypted = secureClearString(decrypted);
+              secureClear(encryptedBuf);
+            }
+
+            updateHistoryStmt.bind([newHistoryEnc, row.id]);
+            updateHistoryStmt.step();
+            updateHistoryStmt.reset();
+          }
+
+          historyStmt.free();
+          updateHistoryStmt.free();
+
+          // Re-encrypt custom fields with the new key as well; otherwise
+          // stored property values would become undecryptable after a
+          // master password change. This mirrors reEncryptVaultData().
+          const customFieldStmt = db.prepare('SELECT id, value_encrypted FROM item_custom_fields');
+          const updateCustomFieldStmt = db.prepare(
+            'UPDATE item_custom_fields SET value_encrypted = ? WHERE id = ?',
+          );
+
+          while (customFieldStmt.step()) {
+            const row = customFieldStmt.getAsObject() as {
+              id: string;
+              value_encrypted: Uint8Array | null;
+            };
+
+            let newValueEnc: Uint8Array | null = null;
+
+            if (row.value_encrypted) {
+              const encryptedBuf = Buffer.from(row.value_encrypted);
+              let decrypted = decryptString(encryptedBuf, oldKey);
+              newValueEnc = encryptString(decrypted, newKey);
+              decrypted = secureClearString(decrypted);
+              secureClear(encryptedBuf);
+            }
+
+            updateCustomFieldStmt.bind([newValueEnc, row.id]);
+            updateCustomFieldStmt.step();
+            updateCustomFieldStmt.reset();
+          }
+
+          customFieldStmt.free();
+          updateCustomFieldStmt.free();
 
           const newAuthMetadata: AuthMetadata = {
             salt: newSalt,
@@ -936,11 +1066,7 @@ export function registerAuthHandlers(): void {
      * the backup is still on disk. The renderer surfaces this in a
      * dedicated dialog so the user knows how to roll back manually.
      */
-    const buildFailureResult = (
-      error: string,
-      cause?: unknown,
-      source?: string,
-    ) => {
+    const buildFailureResult = (error: string, cause?: unknown, source?: string) => {
       const backupStillAvailable = backupPath !== null && existsSync(backupPath);
       const result: {
         success: boolean;
@@ -1032,7 +1158,9 @@ export function registerAuthHandlers(): void {
 
       // Check if Argon2id is available before attempting migration
       if (!isArgon2idAvailable()) {
-        logger.info('Argon2id not available, migration skipped - vault remains on PBKDF2', { vaultId });
+        logger.info('Argon2id not available, migration skipped - vault remains on PBKDF2', {
+          vaultId,
+        });
         return {
           success: false,
           error: 'ARGON2ID_UNAVAILABLE',
@@ -1042,7 +1170,11 @@ export function registerAuthHandlers(): void {
 
       // Read current auth metadata to verify it exists
       if (!vaultAuthFileExists(vaultId)) {
-        return buildFailureResult('Auth metadata not found for this vault.', undefined, 'preflight');
+        return buildFailureResult(
+          'Auth metadata not found for this vault.',
+          undefined,
+          'preflight',
+        );
       }
 
       // Sub-Task 3.3: Create backup of the vault file before re-encryption.

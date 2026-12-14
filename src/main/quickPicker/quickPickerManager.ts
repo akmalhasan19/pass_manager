@@ -30,6 +30,7 @@ import { decryptString } from '../crypto/encryption';
 import { isDatabaseOpen } from '../database/connection';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { writeToClipboard } from '../services/clipboardService';
+import { getConfiguredClipboardAutoClearSeconds } from '../ipc/settingsHandlers';
 import { setVaultLockState } from '../shortcuts/shortcutManager';
 import type { ClipboardCopyResult } from '../services/clipboardService';
 import type { Item } from '../../shared/types';
@@ -49,11 +50,7 @@ export interface QuickPickerItem {
 }
 
 /** Action that can be performed on a quick picker item. */
-export type QuickPickerAction =
-  | 'copy_username'
-  | 'copy_password'
-  | 'copy_otp'
-  | 'open_url';
+export type QuickPickerAction = 'copy_username' | 'copy_password' | 'copy_otp' | 'open_url';
 
 export interface QuickPickerActionResult {
   action: QuickPickerAction;
@@ -82,9 +79,6 @@ const state: QuickPickerState = {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-/** Default clipboard auto-clear timeout in seconds. */
-const CLIPBOARD_CLEAR_SECONDS = 45;
 
 /** Overlay window dimensions. */
 const OVERLAY_WIDTH = 480;
@@ -422,7 +416,7 @@ function copyLastUsedPasswordFromTray(): void {
       plaintext = decryptString(passwordBuf, masterKey);
       writeToClipboard(plaintext, {
         type: 'password',
-        clearAfterSeconds: CLIPBOARD_CLEAR_SECONDS,
+        clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
         showToast: true,
       });
       state.lastUsedItemId = item.id;
@@ -477,7 +471,7 @@ export async function handleQuickPickerAction(
           action,
           clipboard: writeToClipboard(username, {
             type: 'username',
-            clearAfterSeconds: CLIPBOARD_CLEAR_SECONDS,
+            clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
             showToast: true,
           }),
         };
@@ -498,7 +492,7 @@ export async function handleQuickPickerAction(
             action,
             clipboard: writeToClipboard(plaintext, {
               type: 'password',
-              clearAfterSeconds: CLIPBOARD_CLEAR_SECONDS,
+              clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
               showToast: true,
             }),
           };
@@ -534,7 +528,7 @@ export async function handleQuickPickerAction(
             action,
             clipboard: writeToClipboard(code, {
               type: 'otp',
-              clearAfterSeconds: CLIPBOARD_CLEAR_SECONDS,
+              clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
               showToast: true,
             }),
           };
@@ -627,11 +621,12 @@ export function getQuickPickerAllItems(): QuickPickerItem[] {
 function createTrayIconImage(locked: boolean | null): Electron.NativeImage {
   const iconSize = 16;
   const fill = locked === null ? '#6b7280' : locked ? '#ef4444' : '#10b981';
-  const statusDot = locked === false
-    ? '<circle cx="12.5" cy="3.5" r="2" fill="#dcfce7"/>'
-    : locked === true
-      ? '<circle cx="12.5" cy="3.5" r="2" fill="#fee2e2"/>'
-      : '';
+  const statusDot =
+    locked === false
+      ? '<circle cx="12.5" cy="3.5" r="2" fill="#dcfce7"/>'
+      : locked === true
+        ? '<circle cx="12.5" cy="3.5" r="2" fill="#fee2e2"/>'
+        : '';
   const svgDataUrl = `data:image/svg+xml;base64,${Buffer.from(
     `<svg width="${iconSize}" height="${iconSize}" xmlns="http://www.w3.org/2000/svg">
       <rect width="${iconSize}" height="${iconSize}" rx="3" fill="${fill}"/>

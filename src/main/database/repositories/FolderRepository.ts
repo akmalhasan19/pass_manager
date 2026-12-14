@@ -238,11 +238,7 @@ export class FolderRepository {
    * @param excludeId - Optional folder ID to exclude (for rename operations)
    * @returns true if a duplicate exists, false otherwise
    */
-  existsByParentIdAndName(
-    parentId: string | null,
-    name: string,
-    excludeId?: string,
-  ): boolean {
+  existsByParentIdAndName(parentId: string | null, name: string, excludeId?: string): boolean {
     if (parentId) assertValidId(parentId, 'parent folder');
     if (excludeId) assertValidId(excludeId, 'folder');
     const db = getDatabase();

@@ -1,11 +1,12 @@
 import React, { useState, useCallback, useEffect, useId } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useAuthStore } from '../../stores/authStore';
-import { APP_NAME, APP_VERSION } from '../../../shared/constants';
+import { APP_NAME, APP_VERSION, CLIPBOARD_DEFAULTS } from '../../../shared/constants';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useExtensionStatus } from '../../hooks/useExtensionStatus';
 import ImportDialog from '../import-export/ImportDialog';
 import ExportDialog from '../import-export/ExportDialog';
+import ShortcutRecorder from '../settings/ShortcutRecorder';
 
 const AUTO_LOCK_OPTIONS = [
   { value: 60000, labelKey: 'settings.autoLock.1min' },
@@ -14,13 +15,17 @@ const AUTO_LOCK_OPTIONS = [
   { value: 0, labelKey: 'settings.autoLock.never' },
 ] as const;
 
+const SHORTCUT_ACTIONS = ['QUICK_PICKER', 'LOCK_VAULT', 'COPY_PASSWORD', 'COPY_USERNAME'] as const;
+
+type ShortcutActionKey = (typeof SHORTCUT_ACTIONS)[number];
+
 type ThemeOption = 'light' | 'dark' | 'system';
 
 export default function SettingsView(): React.ReactElement {
   const { settings, loadSettings, updateSetting } = useSettingsStore();
   const { changePassword, activeVaultName } = useAuthStore();
   const { t } = useTranslation();
-  const { status: extStatus, isLoading: extLoading, install, uninstall, openStore } = useExtensionStatus();
+  const { status: extStatus, isLoading: extLoading, install, openStore } = useExtensionStatus();
 
   const [activeSection, setActiveSection] = useState<string>('general');
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
@@ -33,6 +38,7 @@ export default function SettingsView(): React.ReactElement {
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [installingHost, setInstallingHost] = useState(false);
+  const [shortcutBindings, setShortcutBindings] = useState<Record<string, string> | null>(null);
   const passwordErrorId = useId();
 
   useEffect(() => {
@@ -107,6 +113,57 @@ export default function SettingsView(): React.ReactElement {
     }
   }, [t]);
 
+  const loadShortcutBindings = useCallback(async () => {
+    try {
+      const result = (await window.electron.shortcuts.getBindings()) as unknown as {
+        data?: Record<string, string>;
+      } & Record<string, string>;
+      const bindings = result?.data ?? result;
+      if (bindings && typeof bindings === 'object') {
+        setShortcutBindings(bindings);
+      }
+    } catch {
+      // Keep previously loaded bindings (or empty state) on failure.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'shortcuts') {
+      void loadShortcutBindings();
+    }
+  }, [activeSection, loadShortcutBindings]);
+
+  const handleSaveShortcut = useCallback(
+    async (
+      action: ShortcutActionKey,
+      accelerator: string,
+    ): Promise<{ valid: boolean; error?: string }> => {
+      try {
+        const result = await window.electron.shortcuts.updateBinding(action, accelerator);
+        if (result.valid) {
+          await loadShortcutBindings();
+          return { valid: true };
+        }
+        return {
+          valid: false,
+          error: result.error ?? t('settings.shortcuts.error.updateFailed'),
+        };
+      } catch {
+        return { valid: false, error: t('settings.shortcuts.error.updateFailed') };
+      }
+    },
+    [loadShortcutBindings, t],
+  );
+
+  const handleResetShortcuts = useCallback(async () => {
+    try {
+      await window.electron.shortcuts.resetDefaults();
+      await loadShortcutBindings();
+    } catch {
+      // Error handled silently; bindings UI keeps the last known state.
+    }
+  }, [loadShortcutBindings]);
+
   const sections = [
     {
       id: 'general',
@@ -117,6 +174,11 @@ export default function SettingsView(): React.ReactElement {
       id: 'security',
       label: t('settings.section.security'),
       icon: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z',
+    },
+    {
+      id: 'shortcuts',
+      label: t('settings.section.shortcuts'),
+      icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
     },
     {
       id: 'passwordDefaults',
@@ -297,7 +359,9 @@ export default function SettingsView(): React.ReactElement {
                       setConfirmPassword('');
                     }}
                   >
-                    {changePasswordOpen ? t('settings.security.cancel') : t('settings.security.changePassword')}
+                    {changePasswordOpen
+                      ? t('settings.security.cancel')
+                      : t('settings.security.changePassword')}
                   </button>
                 </div>
 
@@ -351,7 +415,9 @@ export default function SettingsView(): React.ReactElement {
                       onClick={handleChangePassword}
                       disabled={isChangingPassword}
                     >
-                      {isChangingPassword ? t('settings.security.changing') : t('settings.security.updatePassword')}
+                      {isChangingPassword
+                        ? t('settings.security.changing')
+                        : t('settings.security.updatePassword')}
                     </button>
                   </div>
                 )}
@@ -400,6 +466,37 @@ export default function SettingsView(): React.ReactElement {
                 </select>
               </div>
 
+              {/* Clipboard auto-clear */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('settings.security.clipboardAutoClear')}
+                </label>
+                <p className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('settings.security.clipboardAutoClearDesc')}
+                </p>
+                <select
+                  className="notion-input h-9 w-48"
+                  value={settings.clipboardAutoClearSeconds}
+                  onChange={(e) =>
+                    updateSetting('clipboardAutoClearSeconds', Number(e.target.value))
+                  }
+                >
+                  {[...CLIPBOARD_DEFAULTS.VALID_OPTIONS]
+                    .filter((value) => value > 0)
+                    .sort((a, b) => a - b)
+                    .concat(0)
+                    .map((value) => (
+                      <option key={value} value={value}>
+                        {value === 0
+                          ? t('settings.security.clipboardAutoClear.never')
+                          : value === 120
+                            ? '2 min'
+                            : `${value}s`}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
               {/* OTP Screen Privacy */}
               <div className="mt-6 space-y-3">
                 <label className="flex cursor-pointer items-center gap-3">
@@ -444,6 +541,36 @@ export default function SettingsView(): React.ReactElement {
             </section>
           )}
 
+          {/* Shortcuts */}
+          {activeSection === 'shortcuts' && (
+            <section>
+              <div className="mb-6 flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-surface-900 dark:text-surface-50">
+                  {t('settings.shortcuts.heading')}
+                </h2>
+                <button className="notion-button-ghost h-8 text-xs" onClick={handleResetShortcuts}>
+                  {t('settings.shortcuts.resetDefaults')}
+                </button>
+              </div>
+              <p className="mb-6 text-sm text-surface-400 dark:text-surface-500">
+                {t('settings.shortcuts.description')}
+              </p>
+              <div className="space-y-4">
+                {SHORTCUT_ACTIONS.map((action) => (
+                  <div key={action} className="flex items-center justify-between gap-4">
+                    <span className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                      {t(`settings.shortcuts.actions.${action}`)}
+                    </span>
+                    <ShortcutRecorder
+                      value={shortcutBindings?.[action] ?? '—'}
+                      onSave={(accelerator) => handleSaveShortcut(action, accelerator)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Password Defaults */}
           {activeSection === 'passwordDefaults' && (
             <section>
@@ -479,10 +606,22 @@ export default function SettingsView(): React.ReactElement {
                 {/* Character sets */}
                 <div className="space-y-3">
                   {[
-                    { key: 'defaultPasswordUppercase' as const, labelKey: 'settings.passwordDefaults.uppercase' },
-                    { key: 'defaultPasswordLowercase' as const, labelKey: 'settings.passwordDefaults.lowercase' },
-                    { key: 'defaultPasswordNumbers' as const, labelKey: 'settings.passwordDefaults.numbers' },
-                    { key: 'defaultPasswordSymbols' as const, labelKey: 'settings.passwordDefaults.symbols' },
+                    {
+                      key: 'defaultPasswordUppercase' as const,
+                      labelKey: 'settings.passwordDefaults.uppercase',
+                    },
+                    {
+                      key: 'defaultPasswordLowercase' as const,
+                      labelKey: 'settings.passwordDefaults.lowercase',
+                    },
+                    {
+                      key: 'defaultPasswordNumbers' as const,
+                      labelKey: 'settings.passwordDefaults.numbers',
+                    },
+                    {
+                      key: 'defaultPasswordSymbols' as const,
+                      labelKey: 'settings.passwordDefaults.symbols',
+                    },
                     {
                       key: 'defaultPasswordExcludeAmbiguous' as const,
                       labelKey: 'settings.passwordDefaults.excludeAmbiguous',
@@ -536,14 +675,17 @@ export default function SettingsView(): React.ReactElement {
                         Enable Extension Integration
                       </h3>
                       <p className="mt-0.5 text-xs text-surface-400">
-                        Allow the desktop app to communicate with the SecurePass browser extension for autofill and quick access.
+                        Allow the desktop app to communicate with the SecurePass browser extension
+                        for autofill and quick access.
                       </p>
                     </div>
                     <label className="relative inline-flex cursor-pointer items-center">
                       <input
                         type="checkbox"
                         checked={settings.extensionIntegrationEnabled}
-                        onChange={(e) => updateSetting('extensionIntegrationEnabled', e.target.checked)}
+                        onChange={(e) =>
+                          updateSetting('extensionIntegrationEnabled', e.target.checked)
+                        }
                         className="peer sr-only"
                       />
                       <div className="peer h-6 w-11 rounded-full bg-surface-300 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-accent-500 peer-checked:after:translate-x-full peer-focus:ring-2 peer-focus:ring-accent-300 dark:bg-surface-600" />
@@ -573,8 +715,17 @@ export default function SettingsView(): React.ReactElement {
                             >
                               {info.registered ? (
                                 <>
-                                  <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" viewBox="0 0 20 20" fill="currentColor">
-                                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 adresinden 1.414 1.414L9 12.414l4.293-4.293z" clipRule="evenodd" />
+                                  <svg
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    className="h-3 w-3"
+                                    viewBox="0 0 20 20"
+                                    fill="currentColor"
+                                  >
+                                    <path
+                                      fillRule="evenodd"
+                                      d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 adresinden 1.414 1.414L9 12.414l4.293-4.293z"
+                                      clipRule="evenodd"
+                                    />
                                   </svg>
                                   Installed
                                 </>
@@ -638,9 +789,7 @@ export default function SettingsView(): React.ReactElement {
                   <h3 className="mb-1 text-sm font-medium text-surface-800 dark:text-surface-200">
                     {t('settings.data.exportBackup')}
                   </h3>
-                  <p className="mb-3 text-xs text-surface-400">
-                    {t('settings.data.exportDesc')}
-                  </p>
+                  <p className="mb-3 text-xs text-surface-400">{t('settings.data.exportDesc')}</p>
                   <button className="notion-button-ghost h-8 text-xs" onClick={handleExportBackup}>
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
@@ -664,9 +813,7 @@ export default function SettingsView(): React.ReactElement {
                   <h3 className="mb-1 text-sm font-medium text-surface-800 dark:text-surface-200">
                     {t('settings.data.importBackup')}
                   </h3>
-                  <p className="mb-3 text-xs text-surface-400">
-                    {t('settings.data.importDesc')}
-                  </p>
+                  <p className="mb-3 text-xs text-surface-400">{t('settings.data.importDesc')}</p>
                   <button className="notion-button-ghost h-8 text-xs" onClick={handleImportBackup}>
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
@@ -690,9 +837,7 @@ export default function SettingsView(): React.ReactElement {
                   <h3 className="mb-1 text-sm font-medium text-surface-800 dark:text-surface-200">
                     {t('settings.data.purgeTrash')}
                   </h3>
-                  <p className="mb-3 text-xs text-surface-400">
-                    {t('settings.data.purgeDesc')}
-                  </p>
+                  <p className="mb-3 text-xs text-surface-400">{t('settings.data.purgeDesc')}</p>
                   <button className="notion-button-danger h-8 text-xs" onClick={handlePurgeTrash}>
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
@@ -731,7 +876,9 @@ export default function SettingsView(): React.ReactElement {
                     <h3 className="text-xl font-bold text-surface-900 dark:text-surface-50">
                       {APP_NAME}
                     </h3>
-                    <p className="text-sm text-surface-500">{t('settings.about.versionValue', { version: APP_VERSION })}</p>
+                    <p className="text-sm text-surface-500">
+                      {t('settings.about.versionValue', { version: APP_VERSION })}
+                    </p>
                   </div>
                 </div>
 
@@ -745,7 +892,9 @@ export default function SettingsView(): React.ReactElement {
                     </span>
                   </div>
                   <div className="flex justify-between px-4 py-3">
-                    <span className="text-sm text-surface-600 dark:text-surface-400">{t('settings.about.version')}</span>
+                    <span className="text-sm text-surface-600 dark:text-surface-400">
+                      {t('settings.about.version')}
+                    </span>
                     <span className="text-sm font-medium text-surface-800 dark:text-surface-200">
                       {APP_VERSION}
                     </span>
@@ -767,7 +916,9 @@ export default function SettingsView(): React.ReactElement {
                     </span>
                   </div>
                   <div className="flex justify-between px-4 py-3">
-                    <span className="text-sm text-surface-600 dark:text-surface-400">{t('settings.about.license')}</span>
+                    <span className="text-sm text-surface-600 dark:text-surface-400">
+                      {t('settings.about.license')}
+                    </span>
                     <span className="text-sm font-medium text-surface-800 dark:text-surface-200">
                       {t('settings.about.licenseValue')}
                     </span>

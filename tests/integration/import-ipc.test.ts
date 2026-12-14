@@ -11,10 +11,7 @@ import {
   buildExistingItemRefs,
   applyResolutionMap,
 } from '@main/import-export/duplicateDetection';
-import type {
-  ImportPayload,
-  DuplicateResolutionMap,
-} from '@shared/types';
+import type { ImportPayload, DuplicateResolutionMap } from '@shared/types';
 
 const FTS5_RELATED = /items_fts|fts5/i;
 
@@ -95,7 +92,16 @@ function commitImportPayload(payload: ImportPayload): { importedCount: number } 
       db.run(
         `INSERT OR IGNORE INTO folders (id, parent_id, name, emoji, cover_image, created_at, updated_at, sort_order)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [folder.id, parentId, folder.name, folder.emoji, folder.coverImage, folder.createdAt || now, folder.updatedAt || now, folder.sortOrder || 0],
+        [
+          folder.id,
+          parentId,
+          folder.name,
+          folder.emoji,
+          folder.coverImage,
+          folder.createdAt || now,
+          folder.updatedAt || now,
+          folder.sortOrder || 0,
+        ],
       );
     }
 
@@ -123,7 +129,11 @@ function commitImportPayload(payload: ImportPayload): { importedCount: number } 
         folderId = defaultFolderId;
       }
 
-      if (folderId && !payload.folders.find((f) => f.id === folderId) && folderId !== defaultFolderId) {
+      if (
+        folderId &&
+        !payload.folders.find((f) => f.id === folderId) &&
+        folderId !== defaultFolderId
+      ) {
         continue;
       }
 

@@ -190,9 +190,7 @@ function sendShutdownNotification(state: ConnectionState): void {
   if (!state.handshakeCompleted) return;
 
   try {
-    const notification = createHostShutdownResponse(
-      'The SecurePass Manager app is closing.',
-    );
+    const notification = createHostShutdownResponse('The SecurePass Manager app is closing.');
     writeToStdout(notification);
     logger.info('Native messaging: sent shutdown notification', {
       connectionId: state.connectionId,
@@ -211,11 +209,7 @@ function sendShutdownNotification(state: ConnectionState): void {
 // ---------------------------------------------------------------------------
 
 function handleValidationError(error: ValidationError, state: ConnectionState): void {
-  const errorResponse = createErrorResponse(
-    'unknown',
-    error.code,
-    error.message,
-  );
+  const errorResponse = createErrorResponse('unknown', error.code, error.message);
   writeToStdout(errorResponse);
   logger.warn('Native messaging: validation error', {
     connectionId: state.connectionId,
@@ -223,10 +217,7 @@ function handleValidationError(error: ValidationError, state: ConnectionState): 
   });
 }
 
-function handleHandshakeInit(
-  initMessage: HandshakeInitMessage,
-  state: ConnectionState,
-): void {
+function handleHandshakeInit(initMessage: HandshakeInitMessage, state: ConnectionState): void {
   logger.info('Native messaging: processing handshake init', {
     connectionId: state.connectionId,
     requestId: initMessage.requestId,
@@ -291,20 +282,24 @@ function handleEncryptedMessage(
   config: NativeMessagingListenerConfig,
 ): void {
   if (!state.session) {
-    writeToStdout(createErrorResponse(
-      'unknown',
-      ErrorCode.HANDSHAKE_REQUIRED,
-      'No active session. Complete handshake first.',
-    ));
+    writeToStdout(
+      createErrorResponse(
+        'unknown',
+        ErrorCode.HANDSHAKE_REQUIRED,
+        'No active session. Complete handshake first.',
+      ),
+    );
     return;
   }
 
   if (Date.now() > state.session.expiresAt) {
-    writeToStdout(createErrorResponse(
-      'unknown',
-      ErrorCode.INVALID_SESSION,
-      'Session has expired. Re-handshake required.',
-    ));
+    writeToStdout(
+      createErrorResponse(
+        'unknown',
+        ErrorCode.INVALID_SESSION,
+        'Session has expired. Re-handshake required.',
+      ),
+    );
     return;
   }
 
@@ -315,21 +310,25 @@ function handleEncryptedMessage(
     switch (route.kind) {
       case 'request': {
         if (state.seenRequestIds.has(route.message.requestId)) {
-          writeToStdout(createErrorResponse(
-            route.message.requestId,
-            ErrorCode.DUPLICATE_REQUEST_ID,
-            'Duplicate request ID detected.',
-          ));
+          writeToStdout(
+            createErrorResponse(
+              route.message.requestId,
+              ErrorCode.DUPLICATE_REQUEST_ID,
+              'Duplicate request ID detected.',
+            ),
+          );
           return;
         }
         state.seenRequestIds.add(route.message.requestId);
 
         if (!isTimestampFresh(route.message.timestamp)) {
-          writeToStdout(createErrorResponse(
-            route.message.requestId,
-            ErrorCode.TIMESTAMP_EXPIRED,
-            'Message timestamp is too old.',
-          ));
+          writeToStdout(
+            createErrorResponse(
+              route.message.requestId,
+              ErrorCode.TIMESTAMP_EXPIRED,
+              'Message timestamp is too old.',
+            ),
+          );
           return;
         }
 
@@ -342,18 +341,22 @@ function handleEncryptedMessage(
         break;
 
       default:
-        writeToStdout(createErrorResponse(
-          'unknown',
-          ErrorCode.INVALID_MESSAGE,
-          'Unexpected message type in encrypted envelope.',
-        ));
+        writeToStdout(
+          createErrorResponse(
+            'unknown',
+            ErrorCode.INVALID_MESSAGE,
+            'Unexpected message type in encrypted envelope.',
+          ),
+        );
     }
   } catch (cause) {
-    writeToStdout(createErrorResponse(
-      'unknown',
-      ErrorCode.DECRYPTION_FAILED,
-      `Failed to decrypt message: ${cause instanceof Error ? cause.message : String(cause)}`,
-    ));
+    writeToStdout(
+      createErrorResponse(
+        'unknown',
+        ErrorCode.DECRYPTION_FAILED,
+        `Failed to decrypt message: ${cause instanceof Error ? cause.message : String(cause)}`,
+      ),
+    );
     logger.error('Native messaging: decryption failed', {
       connectionId: state.connectionId,
       cause: cause instanceof Error ? cause.message : String(cause),
@@ -378,29 +381,35 @@ function processRequest(
         response.then(
           (res) => writeToStdout(res),
           (err) => {
-            writeToStdout(createErrorResponse(
-              request.requestId,
-              ErrorCode.INTERNAL_ERROR,
-              `Async request error: ${err instanceof Error ? err.message : String(err)}`,
-            ));
+            writeToStdout(
+              createErrorResponse(
+                request.requestId,
+                ErrorCode.INTERNAL_ERROR,
+                `Async request error: ${err instanceof Error ? err.message : String(err)}`,
+              ),
+            );
           },
         );
       } else {
         writeToStdout(response);
       }
     } else {
-      writeToStdout(createErrorResponse(
-        request.requestId,
-        ErrorCode.VAULT_LOCKED,
-        'No request handler configured.',
-      ));
+      writeToStdout(
+        createErrorResponse(
+          request.requestId,
+          ErrorCode.VAULT_LOCKED,
+          'No request handler configured.',
+        ),
+      );
     }
   } catch (cause) {
-    writeToStdout(createErrorResponse(
-      request.requestId,
-      ErrorCode.INTERNAL_ERROR,
-      `Request processing failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-    ));
+    writeToStdout(
+      createErrorResponse(
+        request.requestId,
+        ErrorCode.INTERNAL_ERROR,
+        `Request processing failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      ),
+    );
     logger.error('Native messaging: request processing failed', {
       connectionId: state.connectionId,
       type: request.type,
@@ -414,11 +423,13 @@ async function handleMessage(
   config: NativeMessagingListenerConfig,
 ): Promise<void> {
   if (!checkRateLimit(state)) {
-    writeToStdout(createErrorResponse(
-      (rawData as Record<string, unknown>)?.requestId as string || 'unknown',
-      ErrorCode.RATE_LIMITED,
-      'Rate limit exceeded.',
-    ));
+    writeToStdout(
+      createErrorResponse(
+        ((rawData as Record<string, unknown>)?.requestId as string) || 'unknown',
+        ErrorCode.RATE_LIMITED,
+        'Rate limit exceeded.',
+      ),
+    );
     logger.warn('Native messaging: rate limit exceeded', {
       connectionId: state.connectionId,
     });
@@ -437,11 +448,13 @@ async function handleMessage(
       break;
 
     case 'request':
-      writeToStdout(createErrorResponse(
-        route.message.requestId,
-        ErrorCode.HANDSHAKE_REQUIRED,
-        'Handshake required before sending requests.',
-      ));
+      writeToStdout(
+        createErrorResponse(
+          route.message.requestId,
+          ErrorCode.HANDSHAKE_REQUIRED,
+          'Handshake required before sending requests.',
+        ),
+      );
       break;
 
     case 'error':
@@ -523,11 +536,13 @@ function readStdinLoop(
             try {
               parsed = JSON.parse(jsonStr);
             } catch {
-              writeToStdout(createErrorResponse(
-                'unknown',
-                ErrorCode.INVALID_MESSAGE,
-                'Invalid JSON in message payload.',
-              ));
+              writeToStdout(
+                createErrorResponse(
+                  'unknown',
+                  ErrorCode.INVALID_MESSAGE,
+                  'Invalid JSON in message payload.',
+                ),
+              );
               readingLength = true;
               lengthBuffer = null;
               messageBuffer = null;

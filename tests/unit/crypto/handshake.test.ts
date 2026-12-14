@@ -18,7 +18,10 @@ import {
   type SessionState,
 } from '../../../src/main/crypto/handshake';
 import { HandshakeMessageType } from '../../../src/shared/protocols/handshake';
-import type { HandshakeInitMessage, TokenRefreshMessage } from '../../../src/shared/protocols/handshake';
+import type {
+  HandshakeInitMessage,
+  TokenRefreshMessage,
+} from '../../../src/shared/protocols/handshake';
 
 describe('ECDH Key Pair Generation', () => {
   it('should generate a valid ECDH P-256 key pair', () => {
@@ -119,9 +122,7 @@ describe('Session Token Generation and Verification', () => {
       expiresAt: Date.now() - 1000, // expired 1 second ago
     };
     const payloadBase64 = Buffer.from(JSON.stringify(expiredPayload)).toString('base64url');
-    const signature = createHmac('sha256', signingKey)
-      .update(payloadBase64)
-      .digest('base64url');
+    const signature = createHmac('sha256', signingKey).update(payloadBase64).digest('base64url');
     const token = `${payloadBase64}.${signature}`;
 
     const result = verifySessionToken(token, signingKey);
@@ -259,7 +260,9 @@ describe('Message Encryption / Decryption', () => {
   });
 
   it('should handle large payloads', () => {
-    const plaintext = { items: Array(1000).fill({ id: 'item', username: 'user', password: 'pass' }) };
+    const plaintext = {
+      items: Array(1000).fill({ id: 'item', username: 'user', password: 'pass' }),
+    };
     const envelope = encryptMessage(plaintext, session);
     const decrypted = decryptMessage<typeof plaintext>(envelope, session);
     expect(decrypted.items.length).toBe(1000);
@@ -276,7 +279,13 @@ describe('Message Encryption / Decryption', () => {
     const plaintext = { secret: 'data' };
     const envelope = encryptMessage(plaintext, session);
 
-    const wrongSession = createSession('sp_wrong', 'fakepubkey', randomBytes(32), 'wrong-ext', null);
+    const wrongSession = createSession(
+      'sp_wrong',
+      'fakepubkey',
+      randomBytes(32),
+      'wrong-ext',
+      null,
+    );
     expect(() => decryptMessage(envelope, wrongSession)).toThrow('Session ID mismatch');
   });
 
@@ -365,9 +374,7 @@ describe('Handshake Flow', () => {
     expect(completeMessage.sessionId).toBeTruthy();
     expect(completeMessage.requestId).toBe('req_001');
 
-    // Both sides should derive the same shared key
-    const hostKeyPair = generateEcdhKeyPair(); // This is NOT the one used in processHandshakeInit
-    // We verify by checking that the session was created with a valid shared key
+    // Verify by checking that the session was created with a valid shared key
     const session = getSession(completeMessage.sessionId);
     expect(session).not.toBeNull();
     expect(session!.sharedKey.length).toBe(32);
@@ -522,18 +529,13 @@ describe('Integration: End-to-End Secure Communication', () => {
     const requestEnvelope = encryptMessage(matchingRequest, extSession);
 
     // 7. Host decrypts request and verifies signature
-    const decryptedRequest = decryptMessage<typeof matchingRequest>(
-      requestEnvelope,
-      hostSession!,
-    );
+    const decryptedRequest = decryptMessage<typeof matchingRequest>(requestEnvelope, hostSession!);
     expect(decryptedRequest.url).toBe('https://github.com/login');
     expect(decryptedRequest.domain).toBe('github.com');
 
     // 8. Host encrypts and signs response
     const matchingResponse = {
-      items: [
-        { id: 'item1', title: 'GitHub', username: 'user@example.com' },
-      ],
+      items: [{ id: 'item1', title: 'GitHub', username: 'user@example.com' }],
       totalCount: 1,
     };
     const responseEnvelope = encryptMessage(
@@ -543,10 +545,7 @@ describe('Integration: End-to-End Secure Communication', () => {
     );
 
     // 9. Extension decrypts and verifies host-signed response
-    const decryptedResponse = decryptMessage<typeof matchingResponse>(
-      responseEnvelope,
-      extSession,
-    );
+    const decryptedResponse = decryptMessage<typeof matchingResponse>(responseEnvelope, extSession);
     expect(decryptedResponse.items).toHaveLength(1);
     expect(decryptedResponse.items[0].title).toBe('GitHub');
   });

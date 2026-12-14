@@ -20,6 +20,8 @@ import { isDatabaseOpen, getDatabase, getActiveVaultId } from '../database/conne
 import { getVaultById } from '../file-system/vaultRegistry';
 import { FolderRepository } from '../database/repositories/FolderRepository';
 import { ItemRepository } from '../database/repositories/ItemRepository';
+import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
+import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
 import { TagRepository } from '../database/repositories/TagRepository';
 import { getMasterKey } from './authHandlers';
 import { encryptAES256GCM, decryptString, encryptString } from '../crypto/encryption';
@@ -40,6 +42,8 @@ function getActiveVaultContext(): ActiveVaultContext | null {
 
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
+const historyRepo = new PasswordHistoryRepository();
+const customFieldRepo = new CustomFieldRepository();
 const tagRepo = new TagRepository();
 
 type ExportFormat = 'encrypted-json' | 'json-plain' | 'csv';
@@ -158,12 +162,36 @@ export function buildEncryptedPayload(vaultContext?: ActiveVaultContext | null):
 
   const items = itemRepo.getAll().map((item): ExportItem => {
     const tagIds = tagRepo.getByItem(item.id).map((t) => t.id);
+    // Encrypted password history entries (ciphertext only). The property is
+    // omitted for items without history so older payloads stay compact and
+    // remain readable by older versions.
+    const historyEntries = historyRepo.getByItemId(item.id);
+    const passwordHistory =
+      historyEntries.length > 0
+        ? historyEntries.map((entry) => ({
+            passwordEncrypted: arrayBufferToBase64(entry.passwordEncrypted) ?? '',
+            changedAt: entry.changedAt,
+          }))
+        : undefined;
+    // Encrypted custom fields (ciphertext only). Omitted when the item has
+    // none so payloads stay compact and older versions remain readable.
+    const customFieldEntries = customFieldRepo.getByItemId(item.id);
+    const customFields =
+      customFieldEntries.length > 0
+        ? customFieldEntries.map((field) => ({
+            label: field.label,
+            fieldType: field.fieldType,
+            valueEncrypted: arrayBufferToBase64(field.valueEncrypted) ?? '',
+            sortOrder: field.sortOrder,
+          }))
+        : undefined;
     return {
       id: item.id,
       folderId: item.folderId,
       title: item.title,
       username: item.username,
       passwordEncrypted: arrayBufferToBase64(item.passwordEncrypted),
+      passwordUpdatedAt: item.passwordUpdatedAt ?? null,
       url: item.url,
       notesEncrypted: arrayBufferToBase64(item.notesEncrypted),
       emoji: item.emoji,
@@ -177,6 +205,8 @@ export function buildEncryptedPayload(vaultContext?: ActiveVaultContext | null):
       otpPeriod: item.otpPeriod,
       otpDigits: item.otpDigits,
       otpAlgorithm: item.otpAlgorithm,
+      ...(passwordHistory ? { passwordHistory } : {}),
+      ...(customFields ? { customFields } : {}),
     };
   });
 
@@ -252,7 +282,14 @@ function buildPlainTextItems(): PlainTextExportItemRich[] {
   });
 }
 
-function buildPlainTextItemsForCsv(): Array<{ title: string; username: string; password: string; url: string; notes: string; tags: string[] }> {
+function buildPlainTextItemsForCsv(): Array<{
+  title: string;
+  username: string;
+  password: string;
+  url: string;
+  notes: string;
+  tags: string[];
+}> {
   const key = getMasterKey();
   if (!key) return [];
 
@@ -342,7 +379,9 @@ export function registerExportHandlers(): void {
           return { success: false, error: 'No active window.' };
         }
 
-        const vaultSuffix = vaultCtx ? `-${vaultCtx.vaultName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : '';
+        const vaultSuffix = vaultCtx
+          ? `-${vaultCtx.vaultName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+          : '';
         const defaultFileName = `securepass-export${vaultSuffix}-${new Date().toISOString().slice(0, 10)}${getExportExtension(format)}`;
         const result = await dialog.showSaveDialog(win, {
           defaultPath: defaultFileName,

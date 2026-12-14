@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { validateAuthMetadata, readVaultAuthMetadata } from '../../../src/main/file-system/vaultAuthStorage';
+import {
+  validateAuthMetadata,
+  readVaultAuthMetadata,
+} from '../../../src/main/file-system/vaultAuthStorage';
 
 // Mock electron app path
 vi.mock('electron', () => ({

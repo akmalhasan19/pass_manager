@@ -12,24 +12,11 @@ import { registerHealthHandlers } from './ipc/healthHandlers';
 import { registerImportHandlers } from './ipc/importHandlers';
 import { registerExportHandlers } from './ipc/exportHandlers';
 import { registerVaultHandlers } from './ipc/vaultHandlers';
-import {
-  registerShortcutHandlers,
-  cleanupShortcutHandlers,
-} from './ipc/shortcutHandlers';
-import {
-  registerQuickPickerHandlers,
-  cleanupQuickPickerHandlers,
-} from './ipc/quickPickerHandlers';
-import {
-  registerClipboardHandlers,
-  cleanupClipboardHandlers,
-} from './ipc/clipboardHandlers';
+import { registerShortcutHandlers, cleanupShortcutHandlers } from './ipc/shortcutHandlers';
+import { registerQuickPickerHandlers, cleanupQuickPickerHandlers } from './ipc/quickPickerHandlers';
+import { registerClipboardHandlers, cleanupClipboardHandlers } from './ipc/clipboardHandlers';
 import { registerExtensionHandlers } from './ipc/extensionHandlers';
-import {
-  initializeQuickPicker,
-  setQuickPickerVaultState,
-  cleanupQuickPicker,
-} from './quickPicker/quickPickerManager';
+import { initializeQuickPicker, cleanupQuickPicker } from './quickPicker/quickPickerManager';
 import {
   initAutoUpdater,
   checkForUpdates,

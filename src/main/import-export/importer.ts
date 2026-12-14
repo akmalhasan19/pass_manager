@@ -84,15 +84,16 @@ export function createImportItem(
     coverImage: overrides.coverImage ?? null,
     createdAt: overrides.createdAt ?? now,
     updatedAt: overrides.updatedAt ?? now,
+    passwordUpdatedAt: overrides.passwordUpdatedAt ?? null,
     isFavorite: overrides.isFavorite ?? false,
     sortOrder: overrides.sortOrder ?? 0,
     tagIds: overrides.tagIds ?? [],
+    ...(overrides.passwordHistory ? { passwordHistory: overrides.passwordHistory } : {}),
+    ...(overrides.customFields ? { customFields: overrides.customFields } : {}),
   };
 }
 
-export function createImportTag(
-  overrides: Partial<ImportTag> & { name: string },
-): ImportTag {
+export function createImportTag(overrides: Partial<ImportTag> & { name: string }): ImportTag {
   return {
     id: overrides.id ?? '',
     name: overrides.name,
@@ -138,11 +139,10 @@ function validateNotEmpty(payload: ImportPayload): void {
 
 function validateItemRequiredFields(item: ImportItem, index: number): void {
   if (!item.title) {
-    throw new ImportParseError(
-      `Item at index ${index} is missing required field: title`,
-      index,
-      { field: 'title', item },
-    );
+    throw new ImportParseError(`Item at index ${index} is missing required field: title`, index, {
+      field: 'title',
+      item,
+    });
   }
 }
 
@@ -154,9 +154,7 @@ function validatePayload(payload: ImportPayload): void {
   }
 }
 
-export function makeImportPayload(
-  payload: ImportPayload,
-): ImportPayload {
+export function makeImportPayload(payload: ImportPayload): ImportPayload {
   const sanitized = sanitizePayload(payload);
   validatePayload(sanitized);
   return sanitized;

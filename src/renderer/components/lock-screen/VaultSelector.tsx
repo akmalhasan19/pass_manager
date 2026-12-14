@@ -160,7 +160,9 @@ export default function VaultSelector({
           aria-haspopup="listbox"
           aria-labelledby={`${listboxId}-label`}
           aria-controls={isOpen ? listboxId : undefined}
-          aria-activedescendant={isOpen && vaults[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined}
+          aria-activedescendant={
+            isOpen && vaults[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined
+          }
           disabled={disabled}
           onClick={() => {
             if (!disabled) setIsOpen(!isOpen);
@@ -168,12 +170,12 @@ export default function VaultSelector({
           onKeyDown={handleKeyDown}
           className="flex w-full items-center justify-between gap-2 rounded-lg border border-surface-200 bg-white px-3 py-2.5 text-left transition-colors hover:border-surface-300 focus:outline-none focus:ring-2 focus:ring-accent-400/50 disabled:opacity-50 dark:border-surface-700 dark:bg-surface-800 dark:hover:border-surface-600"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="text-lg shrink-0" role="img" aria-hidden="true">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="shrink-0 text-lg" role="img" aria-hidden="true">
               {selectedVault?.icon ?? '🔐'}
             </span>
             <div className="min-w-0">
-              <div className="text-sm font-medium text-surface-800 dark:text-surface-200 truncate">
+              <div className="truncate text-sm font-medium text-surface-800 dark:text-surface-200">
                 {selectedVault?.name ?? t('vault.selector.selectVault')}
               </div>
               {selectedVault && (
@@ -223,12 +225,12 @@ export default function VaultSelector({
                   onClick={() => handleSelect(vault.id)}
                   onMouseEnter={() => setActiveIndex(index)}
                 >
-                  <span className="text-lg shrink-0" role="img" aria-hidden="true">
+                  <span className="shrink-0 text-lg" role="img" aria-hidden="true">
                     {vault.icon ?? '🔐'}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-surface-800 dark:text-surface-200 truncate">
+                      <span className="truncate text-sm font-medium text-surface-800 dark:text-surface-200">
                         {vault.name}
                       </span>
                       {vault.isDefault && (

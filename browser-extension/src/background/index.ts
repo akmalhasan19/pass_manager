@@ -37,23 +37,21 @@ import {
 } from '../shared/icon-manager';
 import {
   secureClearString,
-  clearSessionCredentials as wipeSessionCredentials,
 } from '../shared/secureMemory';
 import {
   setSessionCredentials,
   getSessionCredentials,
   clearSessionCredentials as clearStorageSessionCredentials,
 } from '../shared/sessionStorage';
-import { logRequest, getSuspiciousLogs } from '../shared/auditLog';
+import { logRequest } from '../shared/auditLog';
 import { checkRateLimit, resetAllRateLimits } from '../shared/rateLimiter';
-import { recordViolation, resetAllSuspicion, clearTabSuspicion, getSuspicionStats } from '../shared/suspiciousActivity';
+import { recordViolation, resetAllSuspicion, clearTabSuspicion } from '../shared/suspiciousActivity';
 import {
   HandshakeMessageType,
   HostRequestType,
   ExtensionResponseType,
   ErrorCode,
   PROTOCOL_VERSION,
-  type HandshakeInitMessage,
   type HandshakeCompleteMessage,
   type AnyProtocolMessage,
   type EncryptedMessageEnvelope,
@@ -65,7 +63,6 @@ import {
   type LockVaultRequest,
   type CreateItemRequest,
   type UpdateExtensionSettingsRequest,
-  type DecryptedCredentialsResponse,
   type MatchingItemsResponse,
 } from '../shared/protocol';
 
@@ -155,7 +152,6 @@ let wsTransport: WebSocketTransport | null = null;
  */
 function connectToHost(): void {
   if (hostShutdown) {
-    console.log('[SecurePass] Host has shut down — not reconnecting');
     return;
   }
 
@@ -167,13 +163,11 @@ function connectToHost(): void {
 
 function tryNativeMessaging(): void {
   transportMode = 'native-messaging';
-  console.log('[SecurePass] Attempting Native Messaging connection...');
 
   nativePort = new NativePort(
     { hostName: HOST_NAME },
     {
       onConnect: () => {
-        console.log('[SecurePass] Connected via Native Messaging');
         // Reset host shutdown state on successful reconnect
         hostShutdown = false;
         performHandshake();
@@ -193,8 +187,7 @@ function tryNativeMessaging(): void {
           resetSessionAndFallback();
         }
       },
-      onHostShutdown: (message) => {
-        console.log('[SecurePass] Host shutdown notification:', message);
+      onHostShutdown: (_message) => {
         hostShutdown = true;
         resetSession();
         // Set icon to locked state to indicate host is unavailable
@@ -219,7 +212,6 @@ async function tryWebSocketFallback(): Promise<void> {
   if (wsTransport?.isConnected) return;
 
   transportMode = 'websocket';
-  console.log('[SecurePass] Attempting WebSocket fallback connection...');
 
   // Clean up any existing native port
   if (nativePort) {
@@ -229,7 +221,6 @@ async function tryWebSocketFallback(): Promise<void> {
 
   wsTransport = new WebSocketTransport({
     onConnect: () => {
-      console.log('[SecurePass] Connected via WebSocket fallback');
       // WebSocket transport doesn't need ECDH handshake — JWT auth is built-in
       // The session is established via the WebSocket connection itself
       performWsHandshake();
@@ -356,7 +347,6 @@ async function performHandshake(): Promise<void> {
     session.sessionToken = parsed.sessionToken;
     session.handshakeComplete = true;
 
-    console.log('[SecurePass] Handshake complete, session:', parsed.sessionId);
 
     // Persist session credentials in chrome.storage.session so they survive
     // service worker restarts within the same browser session
@@ -421,7 +411,6 @@ async function performWsHandshake(): Promise<void> {
     session.sessionToken = parsed.sessionToken;
     session.handshakeComplete = true;
 
-    console.log('[SecurePass] WebSocket handshake complete, session:', parsed.sessionId);
 
     // Persist session credentials in chrome.storage.session
     setSessionCredentials(parsed.sessionToken, parsed.sessionId).catch(() => {});
@@ -467,7 +456,6 @@ function scheduleTokenRefresh(): void {
           sessionId: string;
         };
         session.sessionToken = refreshed.sessionToken;
-        console.log('[SecurePass] Session token refreshed');
         scheduleTokenRefresh();
       }
     } catch (error) {
@@ -488,8 +476,9 @@ function scheduleTokenRefresh(): void {
 // ---------------------------------------------------------------------------
 
 async function handleHostMessage(message: AnyProtocolMessage): Promise<void> {
-  // Messages from the host that aren't correlated to a pending request
-  console.log('[SecurePass] Unhandled host message:', message.type);
+  // Messages from the host that aren't correlated to a pending request are
+  // ignored here; type is retained for call-site compatibility.
+  void message;
 }
 
 /**
@@ -833,15 +822,6 @@ onStartup();
 // Reconnect when the service worker wakes up (Manifest V3 service workers
 // can be terminated and restarted by the browser)
 chrome.runtime.onStartup.addListener(() => {
-  console.log('[SecurePass] Browser startup — connecting to host');
   hostShutdown = false;
   connectToHost();
-});
-
-chrome.runtime.onInstalled.addListener((details) => {
-  if (details.reason === 'install') {
-    console.log('[SecurePass] Extension installed');
-  } else if (details.reason === 'update') {
-    console.log('[SecurePass] Extension updated to', chrome.runtime.getManifest().version);
-  }
 });

@@ -70,11 +70,7 @@ export default function DebugPanel(): React.ReactElement {
             strokeLinejoin="round"
             d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
           />
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-          />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
         </svg>
       </button>
 
@@ -114,9 +110,7 @@ export default function DebugPanel(): React.ReactElement {
                       d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
                     />
                   </svg>
-                  <h2 className="text-sm font-semibold text-surface-100">
-                    Debug Log
-                  </h2>
+                  <h2 className="text-sm font-semibold text-surface-100">Debug Log</h2>
                   {hasErrors && (
                     <span className="rounded bg-danger-500/20 px-1.5 py-0.5 text-xs font-medium text-danger-400">
                       {errors.length}
@@ -147,11 +141,7 @@ export default function DebugPanel(): React.ReactElement {
                       stroke="currentColor"
                       strokeWidth={2}
                     >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        d="M6 18L18 6M6 6l12 12"
-                      />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                     </svg>
                   </button>
                 </div>
@@ -176,9 +166,7 @@ export default function DebugPanel(): React.ReactElement {
                       />
                     </svg>
                     <p className="text-sm text-surface-500">No errors captured</p>
-                    <p className="text-xs text-surface-600">
-                      Ctrl+Shift+D to toggle this panel
-                    </p>
+                    <p className="text-xs text-surface-600">Ctrl+Shift+D to toggle this panel</p>
                   </div>
                 )}
 
@@ -204,9 +192,7 @@ export default function DebugPanel(): React.ReactElement {
                         </p>
                         {/* Details */}
                         {entry.details && (
-                          <p className="mt-1 text-xs text-surface-400">
-                            {entry.details}
-                          </p>
+                          <p className="mt-1 text-xs text-surface-400">{entry.details}</p>
                         )}
                         {/* Stack trace (collapsible) */}
                         {entry.stack && (
@@ -214,15 +200,11 @@ export default function DebugPanel(): React.ReactElement {
                             <button
                               type="button"
                               onClick={() =>
-                                setExpandedId(
-                                  expandedId === entry.id ? null : entry.id,
-                                )
+                                setExpandedId(expandedId === entry.id ? null : entry.id)
                               }
                               className="text-xs text-accent-400 hover:text-accent-300"
                             >
-                              {expandedId === entry.id
-                                ? 'Hide stack trace'
-                                : 'Show stack trace'}
+                              {expandedId === entry.id ? 'Hide stack trace' : 'Show stack trace'}
                             </button>
                             {expandedId === entry.id && (
                               <pre className="mt-1 max-h-32 overflow-x-auto whitespace-pre-wrap rounded bg-surface-950 p-2 text-[10px] leading-relaxed text-surface-400">
@@ -303,9 +285,7 @@ export default function DebugPanel(): React.ReactElement {
 
               {/* Footer */}
               <div className="flex shrink-0 items-center justify-between border-t border-surface-700 px-4 py-2.5">
-                <span className="text-[10px] text-surface-500">
-                  Ctrl+Shift+D to toggle
-                </span>
+                <span className="text-[10px] text-surface-500">Ctrl+Shift+D to toggle</span>
                 {hasErrors && (
                   <span className="text-[10px] text-surface-500">
                     {errors.length} error{errors.length !== 1 ? 's' : ''} •{' '}

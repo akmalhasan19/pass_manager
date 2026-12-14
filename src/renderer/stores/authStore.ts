@@ -37,7 +37,11 @@ interface AuthState {
   selectVault: (vaultId: string, masterPassword: string) => Promise<void>;
   createVault: (name: string, masterPassword: string) => Promise<boolean>;
   importVault: (filePath: string, name: string) => Promise<boolean>;
-  deleteVault: (vaultId: string, deleteDatabaseFile?: boolean, deleteAttachments?: boolean) => Promise<boolean>;
+  deleteVault: (
+    vaultId: string,
+    deleteDatabaseFile?: boolean,
+    deleteAttachments?: boolean,
+  ) => Promise<boolean>;
   renameVault: (vaultId: string, name: string) => Promise<boolean>;
   setDefaultVault: (vaultId: string) => Promise<boolean>;
   backupVault: (vaultId: string) => Promise<boolean>;
@@ -220,7 +224,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   initApp: async (password: string) => {
-    set({ status: 'checking', error: null, vaultError: null, isCreatingVault: true, ...deriveFlags('checking') });
+    set({
+      status: 'checking',
+      error: null,
+      vaultError: null,
+      isCreatingVault: true,
+      ...deriveFlags('checking'),
+    });
     try {
       if (!window.electron) {
         throw new Error(t('auth.error.ipcUnavailable'));
@@ -327,63 +337,61 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         // Check if Argon2id is unavailable before showing migration toast
         if (result.argon2idUnavailable) {
           // Argon2id is not available - show warning but don't block user
-          useToastStore.getState().addToast(
-            t('security.migration.argon2idUnavailable'),
-            'info',
-            8000,
-          );
+          useToastStore
+            .getState()
+            .addToast(t('security.migration.argon2idUnavailable'), 'info', 8000);
         } else {
-          useToastStore.getState().addToast(
-            t('security.migration.inProgress'),
-            'info',
-            6000,
-          );
+          useToastStore.getState().addToast(t('security.migration.inProgress'), 'info', 6000);
 
           // Fire-and-forget: migration runs in the main process without
           // blocking the renderer. The user sees a non-blocking info toast.
-          window.electron.auth.migrateKdf().then((migrationResult) => {
-            if (migrationResult.success) {
-              useToastStore.getState().addToast(
-                t('security.migration.success'),
-                'success',
-                5000,
-              );
-            } else if (migrationResult.fallbackToPbkdf2) {
-              // Argon2id unavailable - show warning instead of error
-              useToastStore.getState().addToast(
-                t('security.migration.argon2idUnavailable'),
-                'info',
-                8000,
-              );
-            } else {
-              // Surface the underlying error first.
-              useToastStore.getState().addToast(
-                t('security.migration.failed', { error: migrationResult.error || '' }),
-                'error',
-                8000,
-              );
-              // If the pre-migration backup is still on disk, surface a
-              // longer-lived info toast so the user knows how to recover
-              // manually. The full instructions are also stored on the
-              // result for callers that want to render a dedicated UI.
-              if (migrationResult.backupAvailable && migrationResult.manualRecoveryInstructions) {
-                const firstLine = migrationResult.manualRecoveryInstructions
-                  .split('\n')
-                  .find((line) => line.trim().length > 0) ?? '';
-                useToastStore.getState().addToast(
-                  t('security.migration.recoveryAvailable', { summary: firstLine }),
-                  'info',
-                  12000,
-                );
+          window.electron.auth
+            .migrateKdf()
+            .then((migrationResult) => {
+              if (migrationResult.success) {
+                useToastStore.getState().addToast(t('security.migration.success'), 'success', 5000);
+              } else if (migrationResult.fallbackToPbkdf2) {
+                // Argon2id unavailable - show warning instead of error
+                useToastStore
+                  .getState()
+                  .addToast(t('security.migration.argon2idUnavailable'), 'info', 8000);
+              } else {
+                // Surface the underlying error first.
+                useToastStore
+                  .getState()
+                  .addToast(
+                    t('security.migration.failed', { error: migrationResult.error || '' }),
+                    'error',
+                    8000,
+                  );
+                // If the pre-migration backup is still on disk, surface a
+                // longer-lived info toast so the user knows how to recover
+                // manually. The full instructions are also stored on the
+                // result for callers that want to render a dedicated UI.
+                if (migrationResult.backupAvailable && migrationResult.manualRecoveryInstructions) {
+                  const firstLine =
+                    migrationResult.manualRecoveryInstructions
+                      .split('\n')
+                      .find((line) => line.trim().length > 0) ?? '';
+                  useToastStore
+                    .getState()
+                    .addToast(
+                      t('security.migration.recoveryAvailable', { summary: firstLine }),
+                      'info',
+                      12000,
+                    );
+                }
               }
-            }
-          }).catch(() => {
-            useToastStore.getState().addToast(
-              t('security.migration.failed', { error: 'IPC call failed' }),
-              'error',
-              8000,
-            );
-          });
+            })
+            .catch(() => {
+              useToastStore
+                .getState()
+                .addToast(
+                  t('security.migration.failed', { error: 'IPC call failed' }),
+                  'error',
+                  8000,
+                );
+            });
         }
       }
     } catch (err) {
@@ -464,7 +472,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const { vaults } = get();
     const targetVaultName = resolveVaultName(vaults, vaultId) ?? vaultId;
 
-    set({ status: 'checking', error: null, vaultError: null, isSwitchingVault: true, ...deriveFlags('checking') });
+    set({
+      status: 'checking',
+      error: null,
+      vaultError: null,
+      isSwitchingVault: true,
+      ...deriveFlags('checking'),
+    });
 
     // SECURITY: Wipe all renderer stores that hold vault-specific data.
     // This happens BEFORE the IPC call so that even if the switch fails,
@@ -492,7 +506,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           activeVaultName: null,
           selectedVaultId: vaultId,
           error: null,
-          vaultError: t('vault.error.switchFailed', { vaultName: targetVaultName, error: errorMsg }),
+          vaultError: t('vault.error.switchFailed', {
+            vaultName: targetVaultName,
+            error: errorMsg,
+          }),
           isSwitchingVault: false,
           ...deriveFlags('locked'),
         });
@@ -671,12 +688,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         throw new Error(t('auth.error.ipcUnavailable'));
       }
 
-      const result = await window.electron.vaults.delete(vaultId, deleteDatabaseFile, deleteAttachments);
+      const result = await window.electron.vaults.delete(
+        vaultId,
+        deleteDatabaseFile,
+        deleteAttachments,
+      );
 
       if (!result.success) {
         set({
           isDeletingVault: false,
-          vaultError: t('vault.error.deleteFailed', { vaultName: targetVaultName, error: result.error || '' }),
+          vaultError: t('vault.error.deleteFailed', {
+            vaultName: targetVaultName,
+            error: result.error || '',
+          }),
         });
         return false;
       }
@@ -703,10 +727,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({ vaults: updatedVaults, isDeletingVault: false, vaultError: null });
       }
 
-      useToastStore.getState().addToast(t('vault.success.deleted', { vaultName: targetVaultName }), 'success', 5000);
+      useToastStore
+        .getState()
+        .addToast(t('vault.success.deleted', { vaultName: targetVaultName }), 'success', 5000);
       return true;
     } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : t('vault.error.deleteFailed', { vaultName: targetVaultName, error: '' });
+      const errorMsg =
+        err instanceof Error
+          ? err.message
+          : t('vault.error.deleteFailed', { vaultName: targetVaultName, error: '' });
       set({ isDeletingVault: false, vaultError: errorMsg });
       return false;
     }
@@ -753,7 +782,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         activeVaultName: activeVaultId === vaultId ? name : get().activeVaultName,
       });
 
-      useToastStore.getState().addToast(t('vault.success.renamed', { vaultName: name }), 'success', 5000);
+      useToastStore
+        .getState()
+        .addToast(t('vault.success.renamed', { vaultName: name }), 'success', 5000);
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : t('vault.error.renameFailed');
@@ -845,7 +876,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       const { vaults } = get();
       const vaultName = resolveVaultName(vaults, vaultId) ?? vaultId;
-      useToastStore.getState().addToast(t('vault.success.backedUp', { vaultName }), 'success', 5000);
+      useToastStore
+        .getState()
+        .addToast(t('vault.success.backedUp', { vaultName }), 'success', 5000);
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : t('vault.error.backupFailed');
@@ -903,7 +936,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         ...deriveFlags('locked'),
       });
 
-      useToastStore.getState().addToast(t('vault.success.restored', { vaultName: name }), 'success', 5000);
+      useToastStore
+        .getState()
+        .addToast(t('vault.success.restored', { vaultName: name }), 'success', 5000);
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : t('vault.error.restoreFailed');

@@ -5,7 +5,6 @@ import {
   deriveKeyArgon2id as argon2idDerive,
   initArgon2idEngine,
   isArgon2idAvailable,
-  DEFAULT_ARGON2ID_PARAMS,
   Argon2idParams,
 } from './argon2id';
 

@@ -25,7 +25,6 @@ import {
   createCipheriv,
   createDecipheriv,
   randomBytes,
-  diffieHellman,
   type ECDH,
   type CipherGCM,
   type DecipherGCM,
@@ -41,7 +40,6 @@ import {
   type EncryptedMessageEnvelope,
   type TokenRefreshMessage,
   type TokenRefreshedMessage,
-  type AnyProtocolMessage,
 } from '../../shared/protocols/handshake';
 
 import { secureClear } from '../../shared/secureMemory';
@@ -131,10 +129,7 @@ export function generateEcdhKeyPair(): EcdhKeyPair {
  * @param peerPublicKeyBase64 - Base64-encoded raw public key from the peer (65 bytes).
  * @returns 32-byte derived shared key suitable for AES-256-GCM.
  */
-export function deriveSharedKey(
-  ecdh: ECDH,
-  peerPublicKeyBase64: string,
-): Buffer {
+export function deriveSharedKey(ecdh: ECDH, peerPublicKeyBase64: string): Buffer {
   const peerPublicKeyRaw = Buffer.from(peerPublicKeyBase64, 'base64');
   const rawSecret = ecdh.computeSecret(peerPublicKeyRaw);
 
@@ -186,9 +181,7 @@ export function generateSessionToken(
   const payloadJson = JSON.stringify(payload);
   const payloadBase64 = Buffer.from(payloadJson).toString('base64url');
 
-  const signature = createHmac('sha256', signingKey)
-    .update(payloadBase64)
-    .digest('base64url');
+  const signature = createHmac('sha256', signingKey).update(payloadBase64).digest('base64url');
 
   return `${payloadBase64}.${signature}`;
 }
@@ -200,10 +193,7 @@ export function generateSessionToken(
  * @param signingKey - The HMAC key used to sign the token.
  * @returns Verification result with session details or error.
  */
-export function verifySessionToken(
-  token: string,
-  signingKey: Buffer,
-): HandshakeValidationResult {
+export function verifySessionToken(token: string, signingKey: Buffer): HandshakeValidationResult {
   const parts = token.split('.');
   if (parts.length !== 2) {
     return { ok: false, error: 'Invalid token format' };
@@ -212,9 +202,7 @@ export function verifySessionToken(
   const [payloadBase64, signatureBase64] = parts;
 
   // Verify HMAC signature (timing-safe)
-  const expectedSig = createHmac('sha256', signingKey)
-    .update(payloadBase64)
-    .digest('base64url');
+  const expectedSig = createHmac('sha256', signingKey).update(payloadBase64).digest('base64url');
 
   if (!timingSafeEqual(Buffer.from(signatureBase64), Buffer.from(expectedSig))) {
     return { ok: false, error: 'Invalid token signature' };
@@ -229,7 +217,11 @@ export function verifySessionToken(
   }
 
   // Validate required fields
-  if (!payload.sessionId || typeof payload.createdAt !== 'number' || typeof payload.expiresAt !== 'number') {
+  if (
+    !payload.sessionId ||
+    typeof payload.createdAt !== 'number' ||
+    typeof payload.expiresAt !== 'number'
+  ) {
     return { ok: false, error: 'Invalid token payload structure' };
   }
 
@@ -594,9 +586,7 @@ export function processTokenRefresh(
  * Verify a session token without knowing the signing key (for token refresh flow).
  * Extracts the session ID and checks expiration.
  */
-function verifySessionTokenByPayload(
-  token: string,
-): HandshakeValidationResult {
+function verifySessionTokenByPayload(token: string): HandshakeValidationResult {
   const parts = token.split('.');
   if (parts.length !== 2) {
     return { ok: false, error: 'Invalid token format' };

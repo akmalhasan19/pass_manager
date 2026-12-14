@@ -22,22 +22,21 @@ export default function DuplicatePreview({
 }: DuplicatePreviewProps): React.ReactElement {
   const { t } = useTranslation();
   const [globalResolution, setGlobalResolution] = useState<DuplicateResolution>('skip');
-  const [perItemResolutions, setPerItemResolutions] = useState<Record<number, DuplicateResolution>>({});
+  const [perItemResolutions, setPerItemResolutions] = useState<Record<number, DuplicateResolution>>(
+    {},
+  );
 
   const handleGlobalChange = useCallback((value: DuplicateResolution) => {
     setGlobalResolution(value);
     setPerItemResolutions({});
   }, []);
 
-  const handleItemChange = useCallback(
-    (index: number, value: DuplicateResolution) => {
-      setPerItemResolutions((prev) => ({
-        ...prev,
-        [index]: value,
-      }));
-    },
-    [],
-  );
+  const handleItemChange = useCallback((index: number, value: DuplicateResolution) => {
+    setPerItemResolutions((prev) => ({
+      ...prev,
+      [index]: value,
+    }));
+  }, []);
 
   const getItemResolution = useCallback(
     (index: number): DuplicateResolution => {
@@ -56,8 +55,7 @@ export default function DuplicatePreview({
   const renamedCount = report.duplicates.filter(
     (d) => getItemResolution(d.importItemIndex) === 'rename',
   ).length;
-  const finalItemCount =
-    report.totalImportItems - skippedCount;
+  const finalItemCount = report.totalImportItems - skippedCount;
 
   const handleConfirm = useCallback(() => {
     onConfirm({
@@ -109,15 +107,11 @@ export default function DuplicatePreview({
             <div className="text-surface-400">{t('duplicatePreview.totalItems')}</div>
           </div>
           <div className="rounded-md bg-white p-2 dark:bg-surface-900">
-            <div className="text-lg font-semibold text-danger-500">
-              {report.duplicates.length}
-            </div>
+            <div className="text-lg font-semibold text-danger-500">{report.duplicates.length}</div>
             <div className="text-surface-400">{t('duplicatePreview.duplicatesFound')}</div>
           </div>
           <div className="rounded-md bg-white p-2 dark:bg-surface-900">
-            <div className="text-lg font-semibold text-success-500">
-              {uniqueImportCount}
-            </div>
+            <div className="text-lg font-semibold text-success-500">{uniqueImportCount}</div>
             <div className="text-surface-400">{t('duplicatePreview.newItems')}</div>
           </div>
         </div>
@@ -165,9 +159,7 @@ export default function DuplicatePreview({
                       {dup.importItemTitle}
                     </span>
                     <span className="text-surface-300 dark:text-surface-600">&rarr;</span>
-                    <span className="text-surface-500 line-through">
-                      {dup.existingItemTitle}
-                    </span>
+                    <span className="text-surface-500 line-through">{dup.existingItemTitle}</span>
                   </div>
                   {dup.importItemUrl && (
                     <p className="truncate text-surface-400">{dup.importItemUrl}</p>
@@ -176,13 +168,12 @@ export default function DuplicatePreview({
                 <select
                   value={getItemResolution(dup.importItemIndex)}
                   onChange={(e) =>
-                    handleItemChange(
-                      dup.importItemIndex,
-                      e.target.value as DuplicateResolution,
-                    )
+                    handleItemChange(dup.importItemIndex, e.target.value as DuplicateResolution)
                   }
                   className="notion-input min-w-[90px] rounded px-2 py-1 text-xs"
-                  aria-label={t('duplicatePreview.ariaLabelResolution', { title: dup.importItemTitle })}
+                  aria-label={t('duplicatePreview.ariaLabelResolution', {
+                    title: dup.importItemTitle,
+                  })}
                 >
                   {resolutionOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>

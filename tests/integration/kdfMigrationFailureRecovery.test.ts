@@ -25,11 +25,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { IPC_CHANNELS } from '@shared/ipcChannels';
-import {
-  registerAuthHandlers,
-  clearKeys,
-  lockCurrentVault,
-} from '@main/ipc/authHandlers';
+import { registerAuthHandlers, clearKeys, lockCurrentVault } from '@main/ipc/authHandlers';
 import { registerVaultHandlers } from '@main/ipc/vaultHandlers';
 import { registerItemHandlers } from '@main/ipc/itemHandlers';
 import { registerFolderHandlers } from '@main/ipc/folderHandlers';
@@ -78,10 +74,7 @@ vi.mock('electron', () => ({
     getAppPath: () => process.cwd(),
   },
   ipcMain: {
-    handle: (
-      channel: string,
-      handler: (_event: unknown, ...args: unknown[]) => unknown,
-    ) => {
+    handle: (channel: string, handler: (_event: unknown, ...args: unknown[]) => unknown) => {
       ipcHandlers.set(channel, handler);
     },
     on: vi.fn(),
@@ -186,35 +179,32 @@ async function createVaultWithItems(
   name: string,
   items: Array<{ title: string; password: string; notes: string | null }>,
 ): Promise<{ vaultId: string; databasePath: string; items: ItemCreateResult[] }> {
-  const createResult = await invokeIpc<IpcResult<VaultCreateResult>>(
-    IPC_CHANNELS.VAULT_CREATE,
-    { name, masterPassword: MASTER_PASSWORD },
-  );
+  const createResult = await invokeIpc<IpcResult<VaultCreateResult>>(IPC_CHANNELS.VAULT_CREATE, {
+    name,
+    masterPassword: MASTER_PASSWORD,
+  });
   expect(createResult.success).toBe(true);
   const vaultId = createResult.data!.id;
   const databasePath = createResult.data!.databasePath;
 
-  const folderResult = await invokeIpc<IpcResult<FolderCreateResult>>(
-    IPC_CHANNELS.FOLDER_CREATE,
-    { parentId: null, name: 'Failure Recovery Folder' },
-  );
+  const folderResult = await invokeIpc<IpcResult<FolderCreateResult>>(IPC_CHANNELS.FOLDER_CREATE, {
+    parentId: null,
+    name: 'Failure Recovery Folder',
+  });
   expect(folderResult.success).toBe(true);
   const folderId = folderResult.data!.id;
 
   const created: ItemCreateResult[] = [];
   for (const item of items) {
-    const result = await invokeIpc<IpcResult<ItemCreateResult>>(
-      IPC_CHANNELS.ITEM_CREATE,
-      {
-        folderId,
-        title: item.title,
-        username: 'user',
-        password: item.password,
-        url: 'https://example.com',
-        notes: item.notes,
-        emoji: null,
-      },
-    );
+    const result = await invokeIpc<IpcResult<ItemCreateResult>>(IPC_CHANNELS.ITEM_CREATE, {
+      folderId,
+      title: item.title,
+      username: 'user',
+      password: item.password,
+      url: 'https://example.com',
+      notes: item.notes,
+      emoji: null,
+    });
     expect(result.success).toBe(true);
     created.push(result.data!);
   }
@@ -260,11 +250,9 @@ describe('6.2.1 — Automatic rollback on migration failure', () => {
 
     expect(listTempFiles()).toEqual([]);
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated Argon2id derivation failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated Argon2id derivation failure');
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -284,15 +272,13 @@ describe('6.2.1 — Automatic rollback on migration failure', () => {
     ]);
     expect(listTempFiles()).toEqual([]);
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        // The migration derives a real key, then calls reEncryptVaultData.
-        // The simplest way to make re-encryption fail is to return a
-        // deliberately wrong-length key: the AES-GCM call will throw
-        // because the key is not 32 bytes.
-        return Buffer.alloc(8, 0x42);
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      // The migration derives a real key, then calls reEncryptVaultData.
+      // The simplest way to make re-encryption fail is to return a
+      // deliberately wrong-length key: the AES-GCM call will throw
+      // because the key is not 32 bytes.
+      return Buffer.alloc(8, 0x42);
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -311,11 +297,9 @@ describe('6.2.1 — Automatic rollback on migration failure', () => {
       { title: 'Item A', password: 'p@ss-A', notes: 'note A' },
     ]);
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated Argon2id failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated Argon2id failure');
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -333,9 +317,7 @@ describe('6.2.1 — Automatic rollback on migration failure', () => {
     expect(backupName).toContain(vaultId);
 
     // The backup must be a byte-for-byte copy of the original vault.
-    const originalBytes = readFileSync(
-      join(testDataDir, 'vaults', `vault-${vaultId}.db`),
-    );
+    const originalBytes = readFileSync(join(testDataDir, 'vaults', `vault-${vaultId}.db`));
     const backupBytes = readFileSync(join(testDataDir, 'vaults', backupName));
     expect(sha256Hex(backupBytes)).toBe(sha256Hex(originalBytes));
   });
@@ -346,11 +328,9 @@ describe('6.2.1 — Automatic rollback on migration failure', () => {
     ]);
     const beforeHash = sha256Hex(readFileSync(databasePath));
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated failure');
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -371,11 +351,9 @@ describe('6.2.1 — Automatic rollback on migration failure', () => {
     ]);
     expect(typeof vaultId).toBe('string');
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated failure');
+    });
 
     let migrateResult: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -449,11 +427,9 @@ describe('6.2.2 — Manual recovery instructions when backup is available', () =
       { title: 'Item A', password: 'p@ss-A', notes: null },
     ]);
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated failure');
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -474,11 +450,9 @@ describe('6.2.2 — Manual recovery instructions when backup is available', () =
       { title: 'Item A', password: 'p@ss-A', notes: null },
     ]);
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated failure');
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -516,9 +490,7 @@ describe('6.2.2 — Manual recovery instructions when backup is available', () =
     const { mockFsState } = await import('./kdfMigrationFailureRecovery.fsMock');
     mockFsState.copyFileSyncShouldFail = true;
     try {
-      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(result.success).toBe(false);
       expect(result.failureStage).toBe('backup');
       expect(result.backupAvailable).toBe(false);
@@ -536,9 +508,7 @@ describe('6.2.2 — Manual recovery instructions when backup is available', () =
     const { mockFsState } = await import('./kdfMigrationFailureRecovery.fsMock');
     mockFsState.copyFileSyncShouldFail = true;
     try {
-      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(result.success).toBe(false);
       expect(result.backupAvailable).toBe(false);
       expect(result.manualRecoveryInstructions).toBeUndefined();
@@ -554,11 +524,9 @@ describe('6.2.2 — Manual recovery instructions when backup is available', () =
       { title: 'Item A', password: 'p@ss-A', notes: null },
     ]);
 
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated failure');
+    });
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
@@ -616,11 +584,9 @@ describe('6.2.3 — Failure logging (stack trace, no sensitive material)', () =>
     ]);
 
     const errorSpy = vi.spyOn(logger, 'error');
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated key-derivation failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated key-derivation failure');
+    });
 
     try {
       await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
@@ -642,12 +608,10 @@ describe('6.2.3 — Failure logging (stack trace, no sensitive material)', () =>
     ]);
 
     const errorSpy = vi.spyOn(logger, 'error');
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        // Wrong-length key causes AES-GCM to throw inside reEncryptVaultData.
-        return Buffer.alloc(8, 0x42);
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      // Wrong-length key causes AES-GCM to throw inside reEncryptVaultData.
+      return Buffer.alloc(8, 0x42);
+    });
 
     try {
       await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
@@ -687,11 +651,9 @@ describe('6.2.3 — Failure logging (stack trace, no sensitive material)', () =>
     ]);
 
     const errorSpy = vi.spyOn(logger, 'error');
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated failure for log test');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated failure for log test');
+    });
 
     try {
       await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
@@ -711,11 +673,7 @@ describe('6.2.3 — Failure logging (stack trace, no sensitive material)', () =>
     // a real value. The logger redaction layer replaces these with
     // "[REDACTED]" but we additionally check that no plaintext salt,
     // key, password, or hash bytes leak through.
-    const sensitiveNeedles = [
-      MASTER_PASSWORD.toLowerCase(),
-      'master_password',
-      'masterpassword',
-    ];
+    const sensitiveNeedles = [MASTER_PASSWORD.toLowerCase(), 'master_password', 'masterpassword'];
     for (const needle of sensitiveNeedles) {
       expect(serialized.toLowerCase()).not.toContain(needle);
     }
@@ -747,15 +705,11 @@ describe('6.2.3 — Failure logging (stack trace, no sensitive material)', () =>
     ]);
 
     // Path 2: backup creation
-    const { mockFsState: mockState } = await import(
-      './kdfMigrationFailureRecovery.fsMock'
-    );
+    const { mockFsState: mockState } = await import('./kdfMigrationFailureRecovery.fsMock');
     mockState.copyFileSyncShouldFail = true;
     let backupResult: IpcResult<MigrateKdfResult> | undefined;
     try {
-      backupResult = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      backupResult = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
     } finally {
       mockState.copyFileSyncShouldFail = false;
     }
@@ -764,11 +718,9 @@ describe('6.2.3 — Failure logging (stack trace, no sensitive material)', () =>
     expect(backupResult!.failureStage).toBe('backup');
 
     // Path 3: key derivation
-    const deriveSpy = vi
-      .spyOn(argon2idModule, 'deriveKeyArgon2id')
-      .mockImplementation(async () => {
-        throw new Error('Simulated derivation failure');
-      });
+    const deriveSpy = vi.spyOn(argon2idModule, 'deriveKeyArgon2id').mockImplementation(async () => {
+      throw new Error('Simulated derivation failure');
+    });
     const deriveResult = await invokeIpc<IpcResult<MigrateKdfResult>>(
       IPC_CHANNELS.AUTH_MIGRATE_KDF,
     );

@@ -35,8 +35,6 @@ import {
 import {
   HandshakeMessageType,
   type HandshakeInitMessage,
-  type HandshakeCompleteMessage,
-  type EncryptedMessageEnvelope,
   type TokenRefreshMessage,
 } from '../../src/shared/protocols/handshake';
 import {
@@ -52,9 +50,6 @@ import {
 } from '../../src/shared/protocols/nativeMessaging';
 import {
   routeIncomingMessage,
-  validateHandshakeInit,
-  validateEncryptedEnvelope,
-  validateIncomingRequest,
   isTimestampFresh,
   isExtensionIdAuthorized,
   RequestIdTracker,
@@ -93,7 +88,9 @@ vi.mock('../../src/shared/logger', () => ({
 // ---------------------------------------------------------------------------
 
 function generateRequestId(): string {
-  return randomBytes(16).toString('hex').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
+  return randomBytes(16)
+    .toString('hex')
+    .replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
 }
 
 // =========================================================================
@@ -386,7 +383,8 @@ describe('Encrypted Message Exchange', () => {
     const decrypted = decryptMessage<ExtensionResponse>(envelope, extSession);
     expect(decrypted.type).toBe(ExtensionResponseType.MATCHING_ITEMS_RESPONSE);
 
-    const matching = decrypted as import('../../src/shared/protocols/nativeMessaging').MatchingItemsResponse;
+    const matching =
+      decrypted as import('../../src/shared/protocols/nativeMessaging').MatchingItemsResponse;
     expect(matching.items).toHaveLength(1);
     expect(matching.items[0].title).toBe('GitHub');
     expect(matching.items[0].username).toBe('user@example.com');
@@ -560,7 +558,7 @@ describe('WebSocket Fallback', () => {
   });
 
   it('should reject non-localhost connections on discovery endpoint', async () => {
-    const port = await startWebSocketFallbackServer({
+    await startWebSocketFallbackServer({
       jwtSecret: 'test-secret',
     });
 
@@ -612,15 +610,6 @@ describe('Vault Locked / Host Not Running', () => {
   });
 
   it('should return VAULT_LOCKED when no active session exists', () => {
-    // Simulate extension sending request without handshake
-    const request: GetMatchingItemsRequest = {
-      type: HostRequestType.GET_MATCHING_ITEMS,
-      requestId: generateRequestId(),
-      timestamp: Date.now(),
-      protocolVersion: 1,
-      url: 'https://github.com/login',
-    };
-
     // No session exists → cannot encrypt → extension would get HANDSHAKE_REQUIRED
     const session = getSession('nonexistent-session');
     expect(session).toBeNull();

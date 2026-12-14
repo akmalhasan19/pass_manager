@@ -34,9 +34,8 @@ describe('clipboardService', () => {
 
   it('copies text with a bounded auto-clear timeout and user-facing message', async () => {
     const { clipboard } = await import('electron');
-    const { getClipboardStatus, writeToClipboard } = await import(
-      '../../../src/main/services/clipboardService'
-    );
+    const { getClipboardStatus, writeToClipboard } =
+      await import('../../../src/main/services/clipboardService');
 
     const result = writeToClipboard('secret-password', {
       type: 'password',

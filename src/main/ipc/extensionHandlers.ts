@@ -39,18 +39,21 @@ export function registerExtensionHandlers(): void {
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.EXTENSION_INSTALL_HOST, async (_event, { allowedExtensionIds }: { allowedExtensionIds?: string[] } = {}) => {
-    try {
-      const result = installNativeHost({
-        allowedExtensionIds: allowedExtensionIds ?? [EXTENSION_ID_CHROME, EXTENSION_ID_FIREFOX],
-      });
-      return { success: result.allSucceeded, data: result };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.error('Extension install host failed', { error: message });
-      return { success: false, error: message };
-    }
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.EXTENSION_INSTALL_HOST,
+    async (_event, { allowedExtensionIds }: { allowedExtensionIds?: string[] } = {}) => {
+      try {
+        const result = installNativeHost({
+          allowedExtensionIds: allowedExtensionIds ?? [EXTENSION_ID_CHROME, EXTENSION_ID_FIREFOX],
+        });
+        return { success: result.allSucceeded, data: result };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('Extension install host failed', { error: message });
+        return { success: false, error: message };
+      }
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.EXTENSION_UNINSTALL_HOST, async () => {
     try {
@@ -63,15 +66,23 @@ export function registerExtensionHandlers(): void {
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.EXTENSION_OPEN_STORE, async (_event, { browser }: { browser: 'chrome' | 'firefox' | 'edge' }) => {
-    try {
-      const url = browser === 'chrome' ? CHROME_STORE_URL : browser === 'firefox' ? FIREFOX_STORE_URL : EDGE_STORE_URL;
-      await shell.openExternal(url);
-      return { success: true };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.error('Extension open store failed', { error: message });
-      return { success: false, error: message };
-    }
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.EXTENSION_OPEN_STORE,
+    async (_event, { browser }: { browser: 'chrome' | 'firefox' | 'edge' }) => {
+      try {
+        const url =
+          browser === 'chrome'
+            ? CHROME_STORE_URL
+            : browser === 'firefox'
+              ? FIREFOX_STORE_URL
+              : EDGE_STORE_URL;
+        await shell.openExternal(url);
+        return { success: true };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('Extension open store failed', { error: message });
+        return { success: false, error: message };
+      }
+    },
+  );
 }

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { AppSettings } from '../../shared/types';
+import { CLIPBOARD_DEFAULTS } from '../../shared/constants';
 
 const DEFAULT_SETTINGS: AppSettings = {
   autoLockTime: 300000,
@@ -16,6 +17,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   otpOnboardingShown: false,
   extensionIntegrationEnabled: true,
   extensionSetupDismissed: false,
+  clipboardAutoClearSeconds: CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS,
+  globalShortcuts: '',
 };
 
 type SettingKey = keyof AppSettings;

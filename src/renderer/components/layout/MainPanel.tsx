@@ -240,7 +240,9 @@ export default function MainPanel(): React.ReactElement {
 
   const showDetailPanel = activeView === 'item' && selectedItemId;
   const showFolderList = activeView !== 'home';
-  const currentItem = selectedItemId ? (items[selectedItemId] as Item | ItemDecrypted | undefined) : null;
+  const currentItem = selectedItemId
+    ? (items[selectedItemId] as Item | ItemDecrypted | undefined)
+    : null;
   const breadcrumbFolderId = showDetailPanel
     ? selectedFolderId || currentItem?.folderId || null
     : centerPanelVisible
@@ -267,164 +269,164 @@ export default function MainPanel(): React.ReactElement {
             exit={{ x: '-100%', opacity: 0 }}
             transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
           >
-          {/* Header */}
-          <div className="flex shrink-0 flex-col">
-            {/* Breadcrumb */}
-            <div className="flex h-12 shrink-0 items-center px-4">
-              <Breadcrumb
-                folders={folders}
-                selectedFolderId={selectedFolderId}
-                selectedItem={null}
-                onHomeClick={handleHomeClick}
-                onFolderClick={handleBreadcrumbClick}
-              />
-            </div>
-            {/* Divider */}
-            <div className="border-t border-surface-200 dark:border-surface-700" />
-            {/* Title Row */}
-            <div className="flex h-14 shrink-0 items-center justify-between border-b border-surface-200 px-4 dark:border-surface-700">
-              <h1 className="truncate text-lg font-semibold text-surface-800 dark:text-surface-200">
-                {currentFolder?.name || 'All Items'}
-              </h1>
-              <div className="flex items-center gap-1">
-                <button
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-surface-500 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
-                  aria-label="Share"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="h-4 w-4"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
+            {/* Header */}
+            <div className="flex shrink-0 flex-col">
+              {/* Breadcrumb */}
+              <div className="flex h-12 shrink-0 items-center px-4">
+                <Breadcrumb
+                  folders={folders}
+                  selectedFolderId={selectedFolderId}
+                  selectedItem={null}
+                  onHomeClick={handleHomeClick}
+                  onFolderClick={handleBreadcrumbClick}
+                />
+              </div>
+              {/* Divider */}
+              <div className="border-t border-surface-200 dark:border-surface-700" />
+              {/* Title Row */}
+              <div className="flex h-14 shrink-0 items-center justify-between border-b border-surface-200 px-4 dark:border-surface-700">
+                <h1 className="truncate text-lg font-semibold text-surface-800 dark:text-surface-200">
+                  {currentFolder?.name || 'All Items'}
+                </h1>
+                <div className="flex items-center gap-1">
+                  <button
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-surface-500 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
+                    aria-label="Share"
                   >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"
-                    />
-                  </svg>
-                </button>
-                <button
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-surface-500 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
-                  aria-label="Filter"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="h-4 w-4"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      className="h-4 w-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"
+                      />
+                    </svg>
+                  </button>
+                  <button
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-surface-500 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
+                    aria-label="Filter"
                   >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
-                    />
-                  </svg>
-                </button>
-                <button
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-accent-600 transition-colors hover:bg-accent-50 dark:text-accent-400 dark:hover:bg-accent-900/20"
-                  onClick={handleNewItem}
-                  aria-label="New Item"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="h-4 w-4"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2.5}
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      className="h-4 w-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
+                      />
+                    </svg>
+                  </button>
+                  <button
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-accent-600 transition-colors hover:bg-accent-50 dark:text-accent-400 dark:hover:bg-accent-900/20"
+                    onClick={handleNewItem}
+                    aria-label="New Item"
                   >
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                  </svg>
-                </button>
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      className="h-4 w-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2.5}
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                    </svg>
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto">
-            <div className="space-y-0.5 p-2">
-              {itemIds.length > 0 ? (
-                itemIds.map((itemId) => {
-                  const item = items[itemId];
-                  if (!item) return null;
-                  const isActive = selectedItemId === itemId;
-                  return (
-                    <button
-                      key={item.id}
-                      className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-all duration-200 ${
-                        isActive
-                          ? 'bg-surface-100 dark:bg-surface-800'
-                          : 'hover:bg-surface-50 dark:hover:bg-surface-800/50'
-                      }`}
-                      onClick={() => handleSelectItem(item.id)}
-                    >
-                      <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-xl ${
+            {/* Content */}
+            <div className="flex-1 overflow-y-auto">
+              <div className="space-y-0.5 p-2">
+                {itemIds.length > 0 ? (
+                  itemIds.map((itemId) => {
+                    const item = items[itemId];
+                    if (!item) return null;
+                    const isActive = selectedItemId === itemId;
+                    return (
+                      <button
+                        key={item.id}
+                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-all duration-200 ${
                           isActive
-                            ? 'bg-white shadow-sm dark:bg-surface-700'
-                            : 'bg-surface-100 dark:bg-surface-800'
+                            ? 'bg-surface-100 dark:bg-surface-800'
+                            : 'hover:bg-surface-50 dark:hover:bg-surface-800/50'
                         }`}
+                        onClick={() => handleSelectItem(item.id)}
                       >
-                        {item.emoji || '🔑'}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between">
-                          <h3 className="truncate text-sm font-semibold text-surface-800 dark:text-surface-200">
-                            {item.title || 'Untitled'}
-                          </h3>
-                          {item.updatedAt && (
-                            <span className="ml-2 shrink-0 whitespace-nowrap text-[11px] text-surface-400">
-                              {formatDateShort(item.updatedAt)}
-                            </span>
-                          )}
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-xl ${
+                            isActive
+                              ? 'bg-white shadow-sm dark:bg-surface-700'
+                              : 'bg-surface-100 dark:bg-surface-800'
+                          }`}
+                        >
+                          {item.emoji || '🔑'}
                         </div>
-                        <p className="truncate text-sm text-surface-500 dark:text-surface-400">
-                          {item.username || ''}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })
-              ) : (
-                <div className="flex flex-col items-center justify-center py-12 text-center">
-                  <div className="mb-3 text-4xl"></div>
-                  <p className="text-sm font-medium text-surface-600 dark:text-surface-400">
-                    No items yet
-                  </p>
-                  <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
-                    Click &quot;+&quot; above to add your first password
-                  </p>
-                </div>
-              )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between">
+                            <h3 className="truncate text-sm font-semibold text-surface-800 dark:text-surface-200">
+                              {item.title || 'Untitled'}
+                            </h3>
+                            {item.updatedAt && (
+                              <span className="ml-2 shrink-0 whitespace-nowrap text-[11px] text-surface-400">
+                                {formatDateShort(item.updatedAt)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-sm text-surface-500 dark:text-surface-400">
+                            {item.username || ''}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="flex flex-col items-center justify-center py-12 text-center">
+                    <div className="mb-3 text-4xl"></div>
+                    <p className="text-sm font-medium text-surface-600 dark:text-surface-400">
+                      No items yet
+                    </p>
+                    <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
+                      Click &quot;+&quot; above to add your first password
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
 
-          {/* New Item Button */}
-          <div className="border-t border-surface-200 p-3 dark:border-surface-700">
-            <button
-              className="flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium text-white shadow-lg transition-all active:scale-[0.98]"
-              style={{ backgroundColor: '#5E5CE6' }}
-              onClick={handleNewItem}
-            >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                className="h-4 w-4"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2.5}
+            {/* New Item Button */}
+            <div className="border-t border-surface-200 p-3 dark:border-surface-700">
+              <button
+                className="flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium text-white shadow-lg transition-all active:scale-[0.98]"
+                style={{ backgroundColor: '#5E5CE6' }}
+                onClick={handleNewItem}
               >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-              </svg>
-              <span>New Item</span>
-            </button>
-          </div>
-        </motion.div>
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="h-4 w-4"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2.5}
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+                <span>New Item</span>
+              </button>
+            </div>
+          </motion.div>
         )}
       </AnimatePresence>
 

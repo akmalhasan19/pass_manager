@@ -12,6 +12,12 @@ export class ItemRepository {
       title: string;
       username?: string;
       passwordEncrypted?: ArrayBuffer | null;
+      /**
+       * When the password was last changed. Defaults to `now` when a password
+       * is set, or `null` when no password is present. Pass explicitly to
+       * preserve the original timestamp (e.g. during import).
+       */
+      passwordUpdatedAt?: number | null;
       url?: string;
       notesEncrypted?: ArrayBuffer | null;
       emoji?: string | null;
@@ -38,15 +44,23 @@ export class ItemRepository {
     }
     stmt.free();
 
+    const passwordUpdatedAt =
+      fields.passwordUpdatedAt !== undefined
+        ? fields.passwordUpdatedAt
+        : fields.passwordEncrypted
+          ? now
+          : null;
+
     db.run(
-      `INSERT INTO items (id, folder_id, title, username, password_encrypted, url, notes_encrypted, emoji, cover_image, created_at, updated_at, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, notes_encrypted, emoji, cover_image, created_at, updated_at, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         folderId,
         fields.title,
         fields.username ?? '',
         fields.passwordEncrypted ?? null,
+        passwordUpdatedAt,
         fields.url ?? '',
         fields.notesEncrypted ?? null,
         fields.emoji ?? null,
@@ -106,6 +120,12 @@ export class ItemRepository {
       title: string;
       username: string;
       passwordEncrypted: ArrayBuffer | null;
+      /**
+       * Timestamp of the last password change. The IPC layer sets this only
+       * when the password value actually changes; metadata-only edits must
+       * leave it untouched so password-age calculations stay accurate.
+       */
+      passwordUpdatedAt: number | null;
       url: string;
       notesEncrypted: ArrayBuffer | null;
       emoji: string | null;
@@ -137,6 +157,10 @@ export class ItemRepository {
     if (fields.passwordEncrypted !== undefined) {
       sets.push('password_encrypted = ?');
       params.push(fields.passwordEncrypted);
+    }
+    if (fields.passwordUpdatedAt !== undefined) {
+      sets.push('password_updated_at = ?');
+      params.push(fields.passwordUpdatedAt);
     }
     if (fields.url !== undefined) {
       sets.push('url = ?');
@@ -189,6 +213,12 @@ export class ItemRepository {
 
     db.run('DELETE FROM attachments WHERE item_id = ?', [id]);
     db.run('DELETE FROM item_tags WHERE item_id = ?', [id]);
+    // SECURITY: Explicitly remove encrypted password history entries as
+    // defense-in-depth (in addition to the FK ON DELETE CASCADE).
+    db.run('DELETE FROM item_password_history WHERE item_id = ?', [id]);
+    // SECURITY: Explicitly remove encrypted custom fields as
+    // defense-in-depth (in addition to the FK ON DELETE CASCADE).
+    db.run('DELETE FROM item_custom_fields WHERE item_id = ?', [id]);
     db.run('DELETE FROM items WHERE id = ?', [id]);
   }
 
@@ -257,15 +287,18 @@ export class ItemRepository {
     const pattern = prepareLikePattern(query);
     if (!pattern) return [];
 
-    searchInTable('SELECT * FROM items WHERE title LIKE ? ESCAPE ? ORDER BY sort_order ASC LIMIT 20', [
-      pattern, '\\',
-    ]);
-    searchInTable('SELECT * FROM items WHERE username LIKE ? ESCAPE ? ORDER BY sort_order ASC LIMIT 10', [
-      pattern, '\\',
-    ]);
-    searchInTable('SELECT * FROM items WHERE url LIKE ? ESCAPE ? ORDER BY sort_order ASC LIMIT 10', [
-      pattern, '\\',
-    ]);
+    searchInTable(
+      'SELECT * FROM items WHERE title LIKE ? ESCAPE ? ORDER BY sort_order ASC LIMIT 20',
+      [pattern, '\\'],
+    );
+    searchInTable(
+      'SELECT * FROM items WHERE username LIKE ? ESCAPE ? ORDER BY sort_order ASC LIMIT 10',
+      [pattern, '\\'],
+    );
+    searchInTable(
+      'SELECT * FROM items WHERE url LIKE ? ESCAPE ? ORDER BY sort_order ASC LIMIT 10',
+      [pattern, '\\'],
+    );
 
     if (query.length > 2) {
       try {
@@ -293,11 +326,7 @@ export class ItemRepository {
    * @param excludeId - Optional item ID to exclude (for rename operations)
    * @returns true if a duplicate exists, false otherwise
    */
-  existsByFolderIdAndTitle(
-    folderId: string,
-    title: string,
-    excludeId?: string,
-  ): boolean {
+  existsByFolderIdAndTitle(folderId: string, title: string, excludeId?: string): boolean {
     assertValidId(folderId, 'folder');
     if (excludeId) assertValidId(excludeId, 'item');
     const db = getDatabase();
@@ -336,6 +365,7 @@ export class ItemRepository {
       coverImage: (row.cover_image as string) ?? null,
       createdAt: row.created_at as number,
       updatedAt: row.updated_at as number,
+      passwordUpdatedAt: (row.password_updated_at as number) ?? null,
       isFavorite: (row.is_favorite as number) === 1,
       sortOrder: (row.sort_order as number) ?? 0,
       otp: null, // Decrypted by IPC handler

@@ -238,7 +238,12 @@ export default function QrScannerModal({
   }, []);
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} className="max-w-md" ariaLabel={t('qrScan.dialogAriaLabel')}>
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      className="max-w-md"
+      ariaLabel={t('qrScan.dialogAriaLabel')}
+    >
       <div className="p-6" ref={pasteTargetRef} tabIndex={-1}>
         <h3 className="mb-1 text-lg font-semibold text-surface-900 dark:text-surface-50">
           {t('qrScan.title')}
@@ -248,12 +253,20 @@ export default function QrScannerModal({
         </p>
 
         {/* Mode toggle tabs */}
-        <div className="mb-4 flex rounded-lg border border-surface-200 bg-surface-100 p-1 dark:border-surface-700 dark:bg-surface-800/50" role="tablist" aria-label={t('qrScan.modeAriaLabel')}>
+        <div
+          className="mb-4 flex rounded-lg border border-surface-200 bg-surface-100 p-1 dark:border-surface-700 dark:bg-surface-800/50"
+          role="tablist"
+          aria-label={t('qrScan.modeAriaLabel')}
+        >
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'scan'}
-            onClick={() => { setMode('scan'); setError(null); setManualError(null); }}
+            onClick={() => {
+              setMode('scan');
+              setError(null);
+              setManualError(null);
+            }}
             className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
               mode === 'scan'
                 ? 'bg-white text-surface-900 shadow-sm dark:bg-surface-700 dark:text-surface-50'
@@ -261,8 +274,19 @@ export default function QrScannerModal({
             }`}
           >
             <div className="flex items-center justify-center gap-1.5">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
+                />
               </svg>
               {t('qrScan.tabScan')}
             </div>
@@ -271,7 +295,11 @@ export default function QrScannerModal({
             type="button"
             role="tab"
             aria-selected={mode === 'manual'}
-            onClick={() => { setMode('manual'); setError(null); setManualError(null); }}
+            onClick={() => {
+              setMode('manual');
+              setError(null);
+              setManualError(null);
+            }}
             className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
               mode === 'manual'
                 ? 'bg-white text-surface-900 shadow-sm dark:bg-surface-700 dark:text-surface-50'
@@ -279,8 +307,19 @@ export default function QrScannerModal({
             }`}
           >
             <div className="flex items-center justify-center gap-1.5">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
+                />
               </svg>
               {t('qrScan.tabManual')}
             </div>
@@ -328,10 +367,10 @@ export default function QrScannerModal({
                 />
               ) : (
                 <>
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
+                  <div className="bg-primary/10 mb-3 flex h-12 w-12 items-center justify-center rounded-full">
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
-                      className="h-6 w-6 text-primary"
+                      className="text-primary h-6 w-6"
                       fill="none"
                       viewBox="0 0 24 24"
                       stroke="currentColor"
@@ -359,7 +398,7 @@ export default function QrScannerModal({
               {scanning && (
                 <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-white/60 backdrop-blur-sm dark:bg-surface-900/60">
                   <div className="flex flex-col items-center gap-2">
-                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+                    <div className="border-primary h-6 w-6 animate-spin rounded-full border-2 border-t-transparent" />
                     <span className="text-xs font-medium text-surface-600 dark:text-surface-300">
                       {t('qrScan.scanning')}
                     </span>
@@ -370,7 +409,7 @@ export default function QrScannerModal({
 
             {/* Scan error */}
             {error && (
-              <div className="mt-4 rounded-lg border border-danger-200 bg-danger-50 p-3 dark:border-danger-900/30 dark:bg-danger-900/10">
+              <div className="border-danger-200 dark:border-danger-900/30 dark:bg-danger-900/10 mt-4 rounded-lg border bg-danger-50 p-3">
                 <p className="flex items-center gap-2 text-xs text-danger-600 dark:text-danger-400">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
@@ -411,7 +450,7 @@ export default function QrScannerModal({
                   value={secret}
                   onChange={(e) => handleSecretChange(e.target.value)}
                   placeholder={t('qrScan.manual.secretPlaceholder')}
-                  className="flex-1 rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 placeholder:text-surface-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
+                  className="focus:border-primary focus:ring-primary flex-1 rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 placeholder:text-surface-400 focus:outline-none focus:ring-1 dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
                   autoComplete="off"
                   aria-describedby="manual-otp-secret-error"
                 />
@@ -419,16 +458,44 @@ export default function QrScannerModal({
                   type="button"
                   onClick={() => setShowSecret(!showSecret)}
                   className="rounded-lg border border-surface-200 p-2 text-surface-500 hover:bg-surface-100 dark:border-surface-700 dark:text-surface-400 dark:hover:bg-surface-700"
-                  aria-label={showSecret ? t('auth.button.hidePassword') : t('auth.button.showPassword')}
+                  aria-label={
+                    showSecret ? t('auth.button.hidePassword') : t('auth.button.showPassword')
+                  }
                 >
                   {showSecret ? (
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      className="h-5 w-5"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"
+                      />
                     </svg>
                   ) : (
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      className="h-5 w-5"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+                      />
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"
+                      />
                     </svg>
                   )}
                 </button>
@@ -443,7 +510,10 @@ export default function QrScannerModal({
             {/* Issuer and Label (optional) */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label htmlFor="manual-otp-issuer" className="block text-xs font-medium text-surface-600 dark:text-surface-400">
+                <label
+                  htmlFor="manual-otp-issuer"
+                  className="block text-xs font-medium text-surface-600 dark:text-surface-400"
+                >
                   {t('qrScan.manual.issuer')}
                 </label>
                 <input
@@ -452,11 +522,14 @@ export default function QrScannerModal({
                   value={issuer}
                   onChange={(e) => setIssuer(e.target.value)}
                   placeholder={t('qrScan.manual.issuerPlaceholder')}
-                  className="w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 placeholder:text-surface-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
+                  className="focus:border-primary focus:ring-primary w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 placeholder:text-surface-400 focus:outline-none focus:ring-1 dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
                 />
               </div>
               <div className="space-y-1">
-                <label htmlFor="manual-otp-label" className="block text-xs font-medium text-surface-600 dark:text-surface-400">
+                <label
+                  htmlFor="manual-otp-label"
+                  className="block text-xs font-medium text-surface-600 dark:text-surface-400"
+                >
                   {t('qrScan.manual.label')}
                 </label>
                 <input
@@ -465,7 +538,7 @@ export default function QrScannerModal({
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                   placeholder={t('qrScan.manual.labelPlaceholder')}
-                  className="w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 placeholder:text-surface-400 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
+                  className="focus:border-primary focus:ring-primary w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 placeholder:text-surface-400 focus:outline-none focus:ring-1 dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
                 />
               </div>
             </div>
@@ -473,47 +546,62 @@ export default function QrScannerModal({
             {/* Period, Digits, Algorithm */}
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-1">
-                <label htmlFor="manual-otp-period" className="block text-xs font-medium text-surface-600 dark:text-surface-400">
+                <label
+                  htmlFor="manual-otp-period"
+                  className="block text-xs font-medium text-surface-600 dark:text-surface-400"
+                >
                   Period
                 </label>
                 <select
                   id="manual-otp-period"
                   value={period}
                   onChange={(e) => setPeriod(Number(e.target.value))}
-                  className="w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
+                  className="focus:border-primary focus:ring-primary w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 focus:outline-none focus:ring-1 dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
                 >
                   {OTP_VALID_PERIODS.map((p) => (
-                    <option key={String(p)} value={p}>{p}s</option>
+                    <option key={String(p)} value={p}>
+                      {p}s
+                    </option>
                   ))}
                 </select>
               </div>
               <div className="space-y-1">
-                <label htmlFor="manual-otp-digits" className="block text-xs font-medium text-surface-600 dark:text-surface-400">
+                <label
+                  htmlFor="manual-otp-digits"
+                  className="block text-xs font-medium text-surface-600 dark:text-surface-400"
+                >
                   Digits
                 </label>
                 <select
                   id="manual-otp-digits"
                   value={digits}
                   onChange={(e) => setDigits(Number(e.target.value))}
-                  className="w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
+                  className="focus:border-primary focus:ring-primary w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 focus:outline-none focus:ring-1 dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
                 >
                   {OTP_VALID_DIGITS.map((d) => (
-                    <option key={String(d)} value={d}>{d}</option>
+                    <option key={String(d)} value={d}>
+                      {d}
+                    </option>
                   ))}
                 </select>
               </div>
               <div className="space-y-1">
-                <label htmlFor="manual-otp-algorithm" className="block text-xs font-medium text-surface-600 dark:text-surface-400">
+                <label
+                  htmlFor="manual-otp-algorithm"
+                  className="block text-xs font-medium text-surface-600 dark:text-surface-400"
+                >
                   Algorithm
                 </label>
                 <select
                   id="manual-otp-algorithm"
                   value={algorithm}
                   onChange={(e) => setAlgorithm(e.target.value)}
-                  className="w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
+                  className="focus:border-primary focus:ring-primary w-full rounded-lg border border-surface-200 bg-white px-3 py-2 text-sm text-surface-800 focus:outline-none focus:ring-1 dark:border-surface-700 dark:bg-surface-800 dark:text-surface-200"
                 >
                   {OTP_VALID_ALGORITHMS.map((a) => (
-                    <option key={a} value={a}>{a}</option>
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -525,7 +613,7 @@ export default function QrScannerModal({
                 type="button"
                 onClick={handleManualSubmit}
                 disabled={!secret.trim()}
-                className="rounded-lg bg-primary px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-50"
+                className="bg-primary hover:bg-primary-dark rounded-lg px-5 py-2 text-sm font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {t('qrScan.manual.apply')}
               </button>

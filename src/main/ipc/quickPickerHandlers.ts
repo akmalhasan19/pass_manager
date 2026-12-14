@@ -30,13 +30,10 @@ import { logger } from '../../shared/logger';
  */
 export function registerQuickPickerHandlers(): void {
   // Search vault items
-  ipcMain.handle(
-    IPC_CHANNELS.QUICK_PICKER_SEARCH,
-    (_event, { query }: { query: string }) => {
-      const results = handleQuickPickerSearch(query);
-      return { success: true, data: results };
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.QUICK_PICKER_SEARCH, (_event, { query }: { query: string }) => {
+    const results = handleQuickPickerSearch(query);
+    return { success: true, data: results };
+  });
 
   // Get all items (for initial load)
   ipcMain.handle(IPC_CHANNELS.QUICK_PICKER_GET_ITEMS, () => {

@@ -93,3 +93,31 @@ export const EXTENSION_ERRORS = {
   MISSING_EXTENSION_ID: 'Extension must provide its ID during handshake.',
   INVALID_EXTENSION_ID: 'Invalid extension ID format.',
 } as const;
+
+// ---------------------------------------------------------------------------
+// Core Security & UX Enhancements (v0.2.0)
+// ---------------------------------------------------------------------------
+
+/** Secure clipboard auto-clear defaults. `0` in VALID_OPTIONS means disabled. */
+export const CLIPBOARD_DEFAULTS = {
+  AUTO_CLEAR_SECONDS: 45,
+  VALID_OPTIONS: [0, 15, 30, 45, 60, 120] as const,
+} as const;
+
+/** Maximum number of archived password history entries retained per item. */
+export const PASSWORD_HISTORY_MAX_ENTRIES = 20;
+
+/** Limits for encrypted custom fields (Notion-like properties). */
+export const CUSTOM_FIELD_LIMITS = {
+  MAX_FIELDS_PER_ITEM: 30,
+  MAX_LABEL_LENGTH: 100,
+  MAX_VALUE_LENGTH: 10000,
+} as const;
+
+/** Have I Been Pwned range API configuration (k-anonymity, opt-in only). */
+export const HIBP_CONFIG = {
+  API_BASE_URL: 'https://api.pwnedpasswords.com/range/',
+  REQUEST_TIMEOUT_MS: 10_000,
+  MAX_CONCURRENCY: 5,
+  USER_AGENT: 'SecurePassManager/0.2.0',
+} as const;

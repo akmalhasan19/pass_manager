@@ -21,12 +21,7 @@ import {
   getMasterKey,
 } from '@main/ipc/authHandlers';
 import { registerVaultHandlers } from '@main/ipc/vaultHandlers';
-import {
-  closeDatabase,
-  getActiveVaultId,
-  isDatabaseOpen,
-  getActiveDatabasePath,
-} from '@main/database/connection';
+import { closeDatabase, getActiveVaultId, isDatabaseOpen } from '@main/database/connection';
 import { invalidateRegistryCache, listVaults, getVaultById } from '@main/file-system/vaultRegistry';
 import { readVaultAuthMetadata } from '@main/file-system/vaultAuthStorage';
 import { deriveMasterKey } from '@main/crypto/keyDerivation';

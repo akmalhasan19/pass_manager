@@ -16,7 +16,6 @@
 
 import type {
   AnyProtocolMessage,
-  HostRequest,
   ExtensionResponse,
 } from './protocol';
 
@@ -142,7 +141,7 @@ export class NativePort {
         : undefined;
 
       // Reject all pending requests
-      for (const [id, pending] of this.pendingRequests) {
+      for (const [, pending] of this.pendingRequests) {
         clearTimeout(pending.timer);
         pending.reject(
           new Error(error?.message ?? 'Native host disconnected'),
@@ -181,7 +180,7 @@ export class NativePort {
     }
 
     // Reject all pending requests
-    for (const [id, pending] of this.pendingRequests) {
+    for (const [, pending] of this.pendingRequests) {
       clearTimeout(pending.timer);
       pending.reject(new Error('Disconnected by user'));
     }
@@ -302,10 +301,6 @@ export class NativePort {
 
     const delay = calculateBackoffDelay(this.reconnectAttempts);
     this.reconnectAttempts++;
-
-    console.log(
-      `[SecurePass] Native Messaging: reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`,
-    );
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;

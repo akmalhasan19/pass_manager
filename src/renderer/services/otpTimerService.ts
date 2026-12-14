@@ -33,11 +33,6 @@
 
 type TickCallback = (elapsedSeconds: number) => void;
 
-interface Subscription {
-  id: string;
-  callback: TickCallback;
-}
-
 const TICK_INTERVAL_MS = 1000;
 
 class OtpTimerService {

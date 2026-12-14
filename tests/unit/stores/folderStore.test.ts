@@ -207,7 +207,10 @@ describe('folderStore', () => {
       const original = makeFolder('f1', 'Original', null);
       useFolderStore.setState({ folders: [original] });
 
-      mockElectron.folders.update.mockResolvedValue({ success: true, data: { ...original, name: 'Renamed' } });
+      mockElectron.folders.update.mockResolvedValue({
+        success: true,
+        data: { ...original, name: 'Renamed' },
+      });
 
       await useFolderStore.getState().updateFolder('f1', { name: 'Renamed' });
 

@@ -7,8 +7,7 @@ import {
 
 describe('parseOtpauthUri', () => {
   it('parses a standard TOTP URI', () => {
-    const uri =
-      'otpauth://totp/Example:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example';
+    const uri = 'otpauth://totp/Example:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example';
     const parsed = parseOtpauthUri(uri);
     expect(parsed).not.toBeNull();
     expect(parsed!.type).toBe('totp');
@@ -47,8 +46,7 @@ describe('parseOtpauthUri', () => {
   });
 
   it('parses HOTP URIs', () => {
-    const uri =
-      'otpauth://hotp/Example:user?secret=JBSWY3DPEHPK3PXP&counter=42';
+    const uri = 'otpauth://hotp/Example:user?secret=JBSWY3DPEHPK3PXP&counter=42';
     const parsed = parseOtpauthUri(uri);
     expect(parsed).not.toBeNull();
     expect(parsed!.type).toBe('hotp');
@@ -75,16 +73,14 @@ describe('parseOtpauthUri', () => {
   });
 
   it('handles URI-encoded characters in label and account', () => {
-    const uri =
-      'otpauth://totp/My%20Service%3Ajohn%40doe.com?secret=JBSWY3DPEHPK3PXP';
+    const uri = 'otpauth://totp/My%20Service%3Ajohn%40doe.com?secret=JBSWY3DPEHPK3PXP';
     const parsed = parseOtpauthUri(uri);
     expect(parsed!.label).toBe('My Service');
     expect(parsed!.account).toBe('john@doe.com');
   });
 
   it('normalizes algorithm to uppercase', () => {
-    const uri =
-      'otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&algorithm=sha512';
+    const uri = 'otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&algorithm=sha512';
     const parsed = parseOtpauthUri(uri);
     expect(parsed!.algorithm).toBe('SHA512');
   });

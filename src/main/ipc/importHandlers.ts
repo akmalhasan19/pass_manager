@@ -11,10 +11,21 @@ import {
   type DuplicateReport,
   type ImportCommitRequest,
 } from '../../shared/types';
-import { createImporterFactoryWithAllDefaults, createGenericCsvImporterWithMapping } from '../import-export/registry';
+import {
+  createImporterFactoryWithAllDefaults,
+  createGenericCsvImporterWithMapping,
+} from '../import-export/registry';
 import { parseCsvLine } from '../import-export/plainTextFormats';
-import { detectDuplicates, buildExistingItemRefs, applyResolutionMap } from '../import-export/duplicateDetection';
+import {
+  detectDuplicates,
+  buildExistingItemRefs,
+  applyResolutionMap,
+} from '../import-export/duplicateDetection';
 import { ItemRepository } from '../database/repositories/ItemRepository';
+import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
+import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
+import { CUSTOM_FIELD_LIMITS, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
+import { isCustomFieldType, sanitizeCustomFieldLabel } from '../../shared/validation';
 import { isDatabaseOpen, getDatabase, getActiveVaultId } from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { getVaultById } from '../file-system/vaultRegistry';
@@ -22,6 +33,8 @@ import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
 const itemRepo = new ItemRepository();
+const historyRepo = new PasswordHistoryRepository();
+const customFieldRepo = new CustomFieldRepository();
 
 const FORMAT_FILTERS: Record<ImportFormat, Electron.FileFilter> = {
   'keepass-xml': { name: 'KeePass XML', extensions: ['xml'] },
@@ -61,7 +74,10 @@ function getActiveVaultContext(): ActiveVaultContext | null {
 export function registerImportHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.IMPORT_OPEN_FILE_DIALOG,
-    async (_event, { format }: { format: ImportFormat }): Promise<{ success: boolean; data?: ImportDialogResult; error?: string }> => {
+    async (
+      _event,
+      { format }: { format: ImportFormat },
+    ): Promise<{ success: boolean; data?: ImportDialogResult; error?: string }> => {
       try {
         const win = BrowserWindow.getFocusedWindow();
         if (!win) {
@@ -121,7 +137,10 @@ export function registerImportHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.IMPORT_PARSE_FILE,
-    async (_event, { format, filePath: _filePath, content }: ImportDialogResult): Promise<{ success: boolean; data?: ImportPayload; error?: string }> => {
+    async (
+      _event,
+      { format, filePath: _filePath, content }: ImportDialogResult,
+    ): Promise<{ success: boolean; data?: ImportPayload; error?: string }> => {
       try {
         if (!content) {
           return { success: false, error: 'No file content provided.' };
@@ -134,7 +153,10 @@ export function registerImportHandlers(): void {
         const factory = createImporterFactoryWithAllDefaults();
 
         if (!factory.has(format)) {
-          return { success: false, error: `Unsupported file format. Please verify the file is a valid ${IMPORT_FORMAT_LABELS[format] ?? format} file and try again.` };
+          return {
+            success: false,
+            error: `Unsupported file format. Please verify the file is a valid ${IMPORT_FORMAT_LABELS[format] ?? format} file and try again.`,
+          };
         }
 
         const importer = factory.get(format);
@@ -152,7 +174,14 @@ export function registerImportHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.IMPORT_GET_CSV_HEADERS,
-    async (_event, { content }: { content: string }): Promise<{ success: boolean; data?: { headers: string[]; sampleRow: string[] }; error?: string }> => {
+    async (
+      _event,
+      { content }: { content: string },
+    ): Promise<{
+      success: boolean;
+      data?: { headers: string[]; sampleRow: string[] };
+      error?: string;
+    }> => {
       try {
         if (!content || content.trim().length === 0) {
           return { success: false, error: 'No file content provided.' };
@@ -214,7 +243,10 @@ export function registerImportHandlers(): void {
       try {
         const ctx = getActiveVaultContext();
         if (!ctx) {
-          return { success: false, error: 'No active vault is unlocked. Please unlock a vault before importing data.' };
+          return {
+            success: false,
+            error: 'No active vault is unlocked. Please unlock a vault before importing data.',
+          };
         }
 
         const allDbItems = itemRepo.getAll();
@@ -236,11 +268,18 @@ export function registerImportHandlers(): void {
     async (
       _event,
       { payload, resolutionMap }: ImportCommitRequest,
-    ): Promise<{ success: boolean; data?: { importedCount: number; replacedCount: number }; error?: string }> => {
+    ): Promise<{
+      success: boolean;
+      data?: { importedCount: number; replacedCount: number };
+      error?: string;
+    }> => {
       try {
         const ctx = getActiveVaultContext();
         if (!ctx) {
-          return { success: false, error: 'No active vault is unlocked. Please unlock a vault before importing data.' };
+          return {
+            success: false,
+            error: 'No active vault is unlocked. Please unlock a vault before importing data.',
+          };
         }
 
         const key = getMasterKey();
@@ -257,7 +296,8 @@ export function registerImportHandlers(): void {
 
         const replaceMap = new Map<number, string>();
         for (const dup of resolutionMap.items) {
-          const res = resolutionMap.perItemResolutions[dup.importItemIndex] ?? resolutionMap.globalResolution;
+          const res =
+            resolutionMap.perItemResolutions[dup.importItemIndex] ?? resolutionMap.globalResolution;
           if (res === 'replace') {
             replaceMap.set(dup.importItemIndex, dup.existingItemId);
           }
@@ -277,10 +317,13 @@ export function registerImportHandlers(): void {
               ? (encryptString(item.notes, key) as unknown as ArrayBuffer)
               : null;
 
-            itemRepo.create(item.folderId, {
+            const created = itemRepo.create(item.folderId, {
               title: item.title,
               username: item.username,
               passwordEncrypted,
+              // Preserve the exported password-change timestamp when present;
+              // otherwise create() stamps "now" for items with a password.
+              passwordUpdatedAt: item.passwordUpdatedAt ?? undefined,
               url: item.url,
               notesEncrypted,
               emoji: item.emoji ?? null,
@@ -290,6 +333,56 @@ export function registerImportHandlers(): void {
             // SECURITY: Wipe encrypted buffers after storing in database
             if (passwordEncrypted) secureClear(passwordEncrypted as Buffer);
             if (notesEncrypted) secureClear(notesEncrypted as Buffer);
+
+            // Re-encrypt and store any imported password history under the
+            // target vault key (inside the same import transaction).
+            if (item.passwordHistory && item.passwordHistory.length > 0) {
+              for (const entry of item.passwordHistory) {
+                if (!entry.password) continue;
+                const entryEncrypted = encryptString(entry.password, key) as unknown as ArrayBuffer;
+                historyRepo.add(created.id, entryEncrypted, entry.changedAt);
+                secureClear(entryEncrypted as Buffer);
+              }
+              historyRepo.prune(created.id, PASSWORD_HISTORY_MAX_ENTRIES);
+            }
+
+            // Re-encrypt and store any imported custom fields under the
+            // target vault key (inside the same import transaction).
+            // Invalid entries (bad type / empty label) are skipped rather
+            // than failing the whole import.
+            if (item.customFields && item.customFields.length > 0) {
+              const encryptedFields = item.customFields
+                .slice(0, CUSTOM_FIELD_LIMITS.MAX_FIELDS_PER_ITEM)
+                .filter(
+                  (field) =>
+                    field &&
+                    typeof field.label === 'string' &&
+                    field.label.trim().length > 0 &&
+                    isCustomFieldType(field.fieldType),
+                )
+                .map((field, index) => ({
+                  label: sanitizeCustomFieldLabel(field.label),
+                  fieldType: field.fieldType,
+                  valueEncrypted: encryptString(
+                    typeof field.value === 'string' ? field.value : '',
+                    key,
+                  ) as unknown as ArrayBuffer,
+                  sortOrder: typeof field.sortOrder === 'number' ? field.sortOrder : index,
+                }));
+              try {
+                if (encryptedFields.length > 0) {
+                  // Join the import transaction instead of nesting a new one.
+                  customFieldRepo.replaceForItem(created.id, encryptedFields, {
+                    transactional: false,
+                  });
+                }
+              } finally {
+                // SECURITY: Wipe encrypted buffers after storing in database
+                for (const field of encryptedFields) {
+                  secureClear(field.valueEncrypted as Buffer);
+                }
+              }
+            }
 
             importedCount++;
           }

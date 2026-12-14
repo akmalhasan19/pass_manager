@@ -65,7 +65,6 @@ export default defineConfig({
         const mergedManifest = { ...baseManifest, ...overrides };
 
         fs.writeFileSync(outManifestPath, JSON.stringify(mergedManifest, null, 2));
-        console.log(`Generated ${targetBrowser} manifest at ${outManifestPath}`);
       },
     },
   ],

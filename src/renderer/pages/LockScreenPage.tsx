@@ -31,7 +31,6 @@ export default function LockScreenPage(): React.ReactElement {
     createVault,
     importVault,
     restoreVault,
-    loadVaults,
     vaultError,
     clearVaultError,
   } = useAuthStore();
@@ -298,7 +297,9 @@ export default function LockScreenPage(): React.ReactElement {
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-surface-400 transition-colors hover:text-surface-600 dark:hover:text-surface-300"
                 tabIndex={-1}
-                aria-label={showPassword ? t('auth.button.hidePassword') : t('auth.button.showPassword')}
+                aria-label={
+                  showPassword ? t('auth.button.hidePassword') : t('auth.button.showPassword')
+                }
               >
                 {showPassword ? (
                   <svg
@@ -367,7 +368,9 @@ export default function LockScreenPage(): React.ReactElement {
                   onClick={() => setShowConfirm(!showConfirm)}
                   className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-surface-400 transition-colors hover:text-surface-600 dark:hover:text-surface-300"
                   tabIndex={-1}
-                  aria-label={showConfirm ? t('auth.button.hideConfirm') : t('auth.button.showConfirm')}
+                  aria-label={
+                    showConfirm ? t('auth.button.hideConfirm') : t('auth.button.showConfirm')
+                  }
                 >
                   {showConfirm ? (
                     <svg
@@ -418,7 +421,9 @@ export default function LockScreenPage(): React.ReactElement {
                   {t('lockScreen.passwordStrength')}
                 </span>
                 <span className={`text-xs font-medium ${getStrengthTextColor(strength.score)}`}>
-                  {t(`strength.${strength.score === 0 ? 'veryWeak' : strength.score === 1 ? 'weak' : strength.score === 2 ? 'fair' : strength.score === 3 ? 'strong' : 'veryStrong'}`)}
+                  {t(
+                    `strength.${strength.score === 0 ? 'veryWeak' : strength.score === 1 ? 'weak' : strength.score === 2 ? 'fair' : strength.score === 3 ? 'strong' : 'veryStrong'}`,
+                  )}
                 </span>
               </div>
               <div className="flex gap-1">
@@ -441,7 +446,7 @@ export default function LockScreenPage(): React.ReactElement {
 
           {/* Error Display */}
           {localError && (
-            <div 
+            <div
               role="alert"
               id={passwordErrorId}
               className="animate-slide-up rounded-lg border border-danger-400/30 bg-danger-50 px-4 py-3 dark:bg-danger-500/10"
@@ -543,16 +548,11 @@ export default function LockScreenPage(): React.ReactElement {
         {/* Footer */}
         <div className="mt-6 flex flex-col items-center gap-3">
           <p className="text-center text-xs text-surface-400 dark:text-surface-500">
-            {isSetup
-              ? t('auth.footer.setupInfo')
-              : t('auth.footer.unlockInfo')}
+            {isSetup ? t('auth.footer.setupInfo') : t('auth.footer.unlockInfo')}
           </p>
           {!isSetup && (
             <div className="flex w-full flex-col items-center gap-2">
-              <DropZone
-                onFileDropped={handleFileDropped}
-                disabled={isLoading || isCreatingVault}
-              />
+              <DropZone onFileDropped={handleFileDropped} disabled={isLoading || isCreatingVault} />
               <div className="relative w-full text-center">
                 <div className="absolute inset-0 flex items-center">
                   <div className="w-full border-t border-surface-200 dark:border-surface-700" />
@@ -591,7 +591,7 @@ export default function LockScreenPage(): React.ReactElement {
 
           {/* Vault Management Buttons (shown on lock screen when vaults exist) */}
           {!isSetup && vaults.length > 0 && (
-            <div className="flex w-full items-center justify-center gap-3 pt-1 flex-wrap">
+            <div className="flex w-full flex-wrap items-center justify-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => setShowCreateVaultDialog(true)}

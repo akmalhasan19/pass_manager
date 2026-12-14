@@ -14,10 +14,8 @@ import {
   getVaultById,
   updateVault,
   recoverRegistryFromDisk,
-  commitRecovery,
   checkAllVaultFiles,
   removeMissingVaults,
-  invalidateRegistryCache,
 } from '../file-system/vaultRegistry';
 import {
   createVaultMetadata,
@@ -25,7 +23,11 @@ import {
   renameVaultMetadata,
   deleteVaultMetadata,
 } from '../file-system/storageManager';
-import { readVaultAuthMetadata, writeVaultAuthMetadata, vaultAuthFileExists } from '../file-system/vaultAuthStorage';
+import {
+  readVaultAuthMetadata,
+  writeVaultAuthMetadata,
+  vaultAuthFileExists,
+} from '../file-system/vaultAuthStorage';
 import {
   generateSalt,
   deriveMasterKey,
@@ -33,12 +35,13 @@ import {
   DEFAULT_PBKDF2_ITERATIONS,
 } from '../crypto/keyDerivation';
 import { migrateVaultDatabase } from '../database/migrations';
-import { initializeSqlJs, isDatabaseOpen, openDatabaseForVault, closeDatabase } from '../database/connection';
 import {
-  lockCurrentVault,
-  unlockVault,
-  getActiveAuthVaultId,
-} from './authHandlers';
+  initializeSqlJs,
+  isDatabaseOpen,
+  openDatabaseForVault,
+  closeDatabase,
+} from '../database/connection';
+import { lockCurrentVault, unlockVault, getActiveAuthVaultId } from './authHandlers';
 import { recordVaultOpened } from '../file-system/vaultRegistry';
 import { KDF_VERSION, APP_VERSION } from '../../shared/constants';
 import { logger } from '../../shared/logger';
@@ -205,10 +208,7 @@ export function registerVaultHandlers(): void {
    */
   ipcMain.handle(
     IPC_CHANNELS.VAULT_SELECT,
-    async (
-      _event,
-      { vaultId, masterPassword }: { vaultId: string; masterPassword: string },
-    ) => {
+    async (_event, { vaultId, masterPassword }: { vaultId: string; masterPassword: string }) => {
       try {
         const targetVaultId = requireVaultId(vaultId);
 
@@ -349,64 +349,58 @@ export function registerVaultHandlers(): void {
   /**
    * Sets a vault as the default vault in the registry.
    */
-  ipcMain.handle(
-    IPC_CHANNELS.VAULT_SET_DEFAULT,
-    (_event, { vaultId }: { vaultId: string }) => {
-      try {
-        const targetVaultId = requireVaultId(vaultId);
+  ipcMain.handle(IPC_CHANNELS.VAULT_SET_DEFAULT, (_event, { vaultId }: { vaultId: string }) => {
+    try {
+      const targetVaultId = requireVaultId(vaultId);
 
-        const vault = getVaultById(targetVaultId);
-        if (!vault) {
-          return { success: false, error: `Vault not found: ${targetVaultId}` };
-        }
-
-        const updated = updateVault(targetVaultId, { isDefault: true });
-        logger.info('Vault set as default', { vaultId: targetVaultId });
-
-        return { success: true, data: serializeVaultEntry(updated) };
-      } catch (error) {
-        const msg =
-          error instanceof VaultRegistryError
-            ? error.message
-            : error instanceof Error
-              ? error.message
-              : 'Unknown error setting default vault';
-        return { success: false, error: msg };
+      const vault = getVaultById(targetVaultId);
+      if (!vault) {
+        return { success: false, error: `Vault not found: ${targetVaultId}` };
       }
-    },
-  );
+
+      const updated = updateVault(targetVaultId, { isDefault: true });
+      logger.info('Vault set as default', { vaultId: targetVaultId });
+
+      return { success: true, data: serializeVaultEntry(updated) };
+    } catch (error) {
+      const msg =
+        error instanceof VaultRegistryError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : 'Unknown error setting default vault';
+      return { success: false, error: msg };
+    }
+  });
 
   /**
    * Reveals the vault database file location in the system file manager.
    */
-  ipcMain.handle(
-    IPC_CHANNELS.VAULT_REVEAL_LOCATION,
-    (_event, { vaultId }: { vaultId: string }) => {
-      try {
-        const targetVaultId = requireVaultId(vaultId);
+  ipcMain.handle(IPC_CHANNELS.VAULT_REVEAL_LOCATION, (_event, { vaultId }: { vaultId: string }) => {
+    try {
+      const targetVaultId = requireVaultId(vaultId);
 
-        const vault = getVaultById(targetVaultId);
-        if (!vault) {
-          return { success: false, error: `Vault not found: ${targetVaultId}` };
-        }
-
-        // Show the file in the system file manager
-        shell.showItemInFolder(vault.databasePath);
-
-        logger.info('Vault location revealed', { vaultId: targetVaultId });
-
-        return { success: true };
-      } catch (error) {
-        const msg =
-          error instanceof VaultRegistryError
-            ? error.message
-            : error instanceof Error
-              ? error.message
-              : 'Unknown error revealing vault location';
-        return { success: false, error: msg };
+      const vault = getVaultById(targetVaultId);
+      if (!vault) {
+        return { success: false, error: `Vault not found: ${targetVaultId}` };
       }
-    },
-  );
+
+      // Show the file in the system file manager
+      shell.showItemInFolder(vault.databasePath);
+
+      logger.info('Vault location revealed', { vaultId: targetVaultId });
+
+      return { success: true };
+    } catch (error) {
+      const msg =
+        error instanceof VaultRegistryError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : 'Unknown error revealing vault location';
+      return { success: false, error: msg };
+    }
+  });
 
   /**
    * Returns information about the currently active (unlocked) vault.
@@ -442,7 +436,11 @@ export function registerVaultHandlers(): void {
    */
   ipcMain.handle(
     IPC_CHANNELS.VAULT_IMPORT_FILE_DIALOG,
-    async (): Promise<{ success: boolean; data?: { filePath: string; fileName: string }; error?: string }> => {
+    async (): Promise<{
+      success: boolean;
+      data?: { filePath: string; fileName: string };
+      error?: string;
+    }> => {
       try {
         const win = BrowserWindow.getFocusedWindow();
         if (!win) {
@@ -520,7 +518,10 @@ export function registerVaultHandlers(): void {
 
         const lowerExt = extname(filePath).toLowerCase();
         if (!['.db', '.sqlite', '.sqlite3'].includes(lowerExt)) {
-          return { success: false, error: 'Invalid file type. Expected a database file (.db, .sqlite, .sqlite3).' };
+          return {
+            success: false,
+            error: 'Invalid file type. Expected a database file (.db, .sqlite, .sqlite3).',
+          };
         }
 
         // SECURITY: Validate the vault name
@@ -664,7 +665,10 @@ export function registerVaultHandlers(): void {
 
         // Read auth metadata
         if (!vaultAuthFileExists(targetVaultId)) {
-          return { success: false, error: 'Vault auth metadata not found. Cannot create a complete backup.' };
+          return {
+            success: false,
+            error: 'Vault auth metadata not found. Cannot create a complete backup.',
+          };
         }
 
         const authMetadata = readVaultAuthMetadata(targetVaultId);
@@ -860,18 +864,15 @@ export function registerVaultHandlers(): void {
         }
 
         if (!backupFile.authMetadata) {
-          return { success: false, error: 'Invalid backup file: missing auth metadata.' }
+          return { success: false, error: 'Invalid backup file: missing auth metadata.' };
         }
 
         const authMeta = backupFile.authMetadata;
-        if (
-          !authMeta.salt ||
-          !authMeta.verificationHash ||
-          !authMeta.kdfAlgorithm
-        ) {
+        if (!authMeta.salt || !authMeta.verificationHash || !authMeta.kdfAlgorithm) {
           return {
             success: false,
-            error: 'Invalid backup file: auth metadata is incomplete (missing salt, verification hash, or KDF algorithm).',
+            error:
+              'Invalid backup file: auth metadata is incomplete (missing salt, verification hash, or KDF algorithm).',
           };
         }
 
@@ -889,10 +890,14 @@ export function registerVaultHandlers(): void {
 
         // Validate the database is a valid SQLite file (magic header: "SQLite format 3\0")
         const sqliteMagic = Buffer.from('SQLite format 3\0');
-        if (dbBuffer.length < sqliteMagic.length || !dbBuffer.subarray(0, sqliteMagic.length).equals(sqliteMagic)) {
+        if (
+          dbBuffer.length < sqliteMagic.length ||
+          !dbBuffer.subarray(0, sqliteMagic.length).equals(sqliteMagic)
+        ) {
           return {
             success: false,
-            error: 'Invalid backup file: the database is not a valid SQLite file. It may be corrupted.',
+            error:
+              'Invalid backup file: the database is not a valid SQLite file. It may be corrupted.',
           };
         }
 

@@ -167,10 +167,7 @@ class Logger {
     }
     // Renderer: if localhost dev server
     if (typeof window !== 'undefined') {
-      return (
-        window.location.hostname === 'localhost' ||
-        window.location.hostname === '127.0.0.1'
-      );
+      return window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     }
     return false;
   }

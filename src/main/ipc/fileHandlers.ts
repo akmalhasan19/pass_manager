@@ -211,7 +211,10 @@ export function registerFileHandlers(): void {
 
         const attachmentsDir = getAttachmentsDir(vaultId);
         if (!attachment.storagePath.startsWith(attachmentsDir)) {
-          return { success: false, error: 'Attachment storage path is outside the allowed directory.' };
+          return {
+            success: false,
+            error: 'Attachment storage path is outside the allowed directory.',
+          };
         }
 
         if (!existsSync(attachment.storagePath)) {
@@ -275,7 +278,10 @@ export function registerFileHandlers(): void {
 
         const attachmentsDir = getAttachmentsDir(vaultId);
         if (!attachment.storagePath.startsWith(attachmentsDir)) {
-          return { success: false, error: 'Attachment storage path is outside the allowed directory.' };
+          return {
+            success: false,
+            error: 'Attachment storage path is outside the allowed directory.',
+          };
         }
 
         if (existsSync(attachment.storagePath)) {

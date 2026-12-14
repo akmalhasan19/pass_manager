@@ -17,7 +17,6 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import type { IpcResult } from '../electron.d';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -171,7 +170,7 @@ async function invokeQuickPickerAction(
     return { success: false };
   }
   try {
-    return await window.electron.quickPicker.action(itemId, action) as QuickPickerActionResponse;
+    return (await window.electron.quickPicker.action(itemId, action)) as QuickPickerActionResponse;
   } catch {
     return { success: false };
   }
@@ -217,16 +216,19 @@ export default function QuickPickerPage(): React.ReactElement {
 
     // Request initial items if available
     if (window.electron?.quickPicker?.getItems) {
-      window.electron.quickPicker.getItems().then((result: { success: boolean; data: unknown[] }) => {
-        if (result?.data) {
-          const items = result.data as QuickPickerItem[];
-          setItems(items);
-          setFilteredItems(items.slice(0, 50));
-          setIsLoaded(true);
-        }
-      }).catch(() => {
-        // If getItems fails, wait for push from main process
-      });
+      window.electron.quickPicker
+        .getItems()
+        .then((result: { success: boolean; data: unknown[] }) => {
+          if (result?.data) {
+            const items = result.data as QuickPickerItem[];
+            setItems(items);
+            setFilteredItems(items.slice(0, 50));
+            setIsLoaded(true);
+          }
+        })
+        .catch(() => {
+          // If getItems fails, wait for push from main process
+        });
     }
 
     return () => {
@@ -238,6 +240,39 @@ export default function QuickPickerPage(): React.ReactElement {
       }
     };
   }, []);
+
+  // -------------------------------------------------------------------------
+  // Action handlers
+  // -------------------------------------------------------------------------
+
+  const performAction = useCallback(
+    async (itemId: string, action: QuickPickerAction) => {
+      const result = await invokeQuickPickerAction(itemId, action);
+      if (!result.success) {
+        addToast('Action failed', 'error');
+        return;
+      }
+
+      const actionLabels: Record<QuickPickerAction, string> = {
+        copy_username: 'Username copied to clipboard',
+        copy_password: 'Password copied to clipboard',
+        copy_otp: 'OTP copied to clipboard',
+        open_url: 'URL opened in browser',
+      };
+
+      addToast(result.data?.clipboard?.message ?? actionLabels[action], 'success');
+
+      // Hide overlay after action unless it's open_url
+      if (action !== 'open_url') {
+        setTimeout(() => {
+          if (window.electron?.quickPicker?.hide) {
+            window.electron.quickPicker.hide();
+          }
+        }, 600);
+      }
+    },
+    [addToast],
+  );
 
   // -------------------------------------------------------------------------
   // Keyboard navigation
@@ -298,7 +333,7 @@ export default function QuickPickerPage(): React.ReactElement {
         }
       }
     },
-    [filteredItems, selectedIndex, selectedItemId],
+    [filteredItems, selectedIndex, selectedItemId, performAction],
   );
 
   // -------------------------------------------------------------------------
@@ -347,45 +382,9 @@ export default function QuickPickerPage(): React.ReactElement {
     }
   }, [selectedIndex, filteredItems]);
 
-  // -------------------------------------------------------------------------
-  // Action handlers
-  // -------------------------------------------------------------------------
-
-  const performAction = useCallback(
-    async (itemId: string, action: QuickPickerAction) => {
-      const result = await invokeQuickPickerAction(itemId, action);
-      if (!result.success) {
-        addToast('Action failed', 'error');
-        return;
-      }
-
-      const actionLabels: Record<QuickPickerAction, string> = {
-        copy_username: 'Username copied to clipboard',
-        copy_password: 'Password copied to clipboard',
-        copy_otp: 'OTP copied to clipboard',
-        open_url: 'URL opened in browser',
-      };
-
-      addToast(result.data?.clipboard?.message ?? actionLabels[action], 'success');
-
-      // Hide overlay after action unless it's open_url
-      if (action !== 'open_url') {
-        setTimeout(() => {
-          if (window.electron?.quickPicker?.hide) {
-            window.electron.quickPicker.hide();
-          }
-        }, 600);
-      }
-    },
-    [addToast],
-  );
-
-  const handleItemClick = useCallback(
-    (item: QuickPickerItem) => {
-      setSelectedItemId(item.id);
-    },
-    [],
-  );
+  const handleItemClick = useCallback((item: QuickPickerItem) => {
+    setSelectedItemId(item.id);
+  }, []);
 
   const handleAction = useCallback(
     (action: QuickPickerAction) => {
@@ -439,11 +438,7 @@ export default function QuickPickerPage(): React.ReactElement {
           autoFocus
           aria-label="Search vault items"
         />
-        {isLoaded && (
-          <span className="text-xs text-surface-500">
-            {filteredItems.length}
-          </span>
-        )}
+        {isLoaded && <span className="text-xs text-surface-500">{filteredItems.length}</span>}
       </div>
 
       {/* Results list */}
@@ -475,9 +470,7 @@ export default function QuickPickerPage(): React.ReactElement {
 
         {isLoaded && filteredItems.length === 0 && (
           <div className="py-12 text-center">
-            <p className="text-sm text-surface-400">
-              No items found for "{query}"
-            </p>
+            <p className="text-sm text-surface-400">No items found for "{query}"</p>
           </div>
         )}
 
@@ -537,9 +530,7 @@ export default function QuickPickerPage(): React.ReactElement {
             <span className="truncate text-sm font-medium text-surface-100">
               {selectedItem.title}
             </span>
-            <span className="text-xs text-surface-500">
-              {selectedItem.username}
-            </span>
+            <span className="text-xs text-surface-500">{selectedItem.username}</span>
           </div>
           <div className="flex flex-wrap gap-2">
             <ActionButton
@@ -578,11 +569,15 @@ export default function QuickPickerPage(): React.ReactElement {
         </span>
         <span className="flex items-center gap-3">
           <span className="flex items-center gap-1">
-            <kbd className="rounded bg-surface-800 px-1 py-0.5 font-mono text-[10px]">{'\u2191\u2193'}</kbd>
+            <kbd className="rounded bg-surface-800 px-1 py-0.5 font-mono text-[10px]">
+              {'\u2191\u2193'}
+            </kbd>
             Navigate
           </span>
           <span className="flex items-center gap-1">
-            <kbd className="rounded bg-surface-800 px-1 py-0.5 font-mono text-[10px]">{'\u23CE'}</kbd>
+            <kbd className="rounded bg-surface-800 px-1 py-0.5 font-mono text-[10px]">
+              {'\u23CE'}
+            </kbd>
             Select
           </span>
           <span className="flex items-center gap-1">
@@ -597,7 +592,7 @@ export default function QuickPickerPage(): React.ReactElement {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto rounded-md px-4 py-2 text-sm shadow-lg animation-fade-in ${
+            className={`animation-fade-in pointer-events-auto rounded-md px-4 py-2 text-sm shadow-lg ${
               toast.type === 'success'
                 ? 'bg-green-600 text-white'
                 : toast.type === 'error'
@@ -625,7 +620,13 @@ interface ActionButtonProps {
   disabled?: boolean;
 }
 
-function ActionButton({ label, shortcut, onClick, variant, disabled }: ActionButtonProps): React.ReactElement {
+function ActionButton({
+  label,
+  shortcut,
+  onClick,
+  variant,
+  disabled,
+}: ActionButtonProps): React.ReactElement {
   return (
     <button
       onClick={onClick}

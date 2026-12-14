@@ -8,18 +8,16 @@ import {
   ImportParseError,
   type Importer,
 } from '../importer';
-import {
-  decryptAES256GCM,
-  decryptString,
-  deserializeEncrypted,
-} from '../../crypto/encryption';
+import { decryptAES256GCM, decryptString, deserializeEncrypted } from '../../crypto/encryption';
 import { validateEncryptedFileStructure, validateExportPayloadSchema } from '../schemaValidator';
 import { secureClear } from '../../../shared/secureMemory';
 import type {
+  CustomFieldInput,
   ExportPayload,
   ExportItem,
   ImportFormat,
   ImportItem,
+  ImportPasswordHistoryEntry,
 } from '../../../shared/types';
 
 function exportItemToImportItem(exportItem: ExportItem, masterKey: Buffer): ImportItem {
@@ -49,6 +47,60 @@ function exportItemToImportItem(exportItem: ExportItem, masterKey: Buffer): Impo
   secureClear(passwordBuf);
   secureClear(notesBuf);
 
+  // Decrypt archived passwords so the import commit can re-encrypt them
+  // under the target vault key. Older `.spm` files have no history entries.
+  let passwordHistory: ImportPasswordHistoryEntry[] | undefined;
+  if (exportItem.passwordHistory && exportItem.passwordHistory.length > 0) {
+    passwordHistory = [];
+    for (const entry of exportItem.passwordHistory) {
+      if (!entry?.passwordEncrypted) continue;
+      const entryBuf = Buffer.from(entry.passwordEncrypted, 'base64');
+      try {
+        passwordHistory.push({
+          password: decryptString(entryBuf, masterKey),
+          changedAt: entry.changedAt,
+        });
+      } catch {
+        // Skip history entries that cannot be decrypted under this key;
+        // the item itself is still imported.
+      } finally {
+        // SECURITY: Wipe the ciphertext copy after transient decryption
+        secureClear(entryBuf);
+      }
+    }
+    if (passwordHistory.length === 0) {
+      passwordHistory = undefined;
+    }
+  }
+
+  // Decrypt custom field values so the import commit can re-encrypt them
+  // under the target vault key. Older `.spm` files have no custom fields.
+  let customFields: CustomFieldInput[] | undefined;
+  if (exportItem.customFields && exportItem.customFields.length > 0) {
+    customFields = [];
+    for (const entry of exportItem.customFields) {
+      if (!entry?.valueEncrypted) continue;
+      const entryBuf = Buffer.from(entry.valueEncrypted, 'base64');
+      try {
+        customFields.push({
+          label: entry.label,
+          fieldType: entry.fieldType,
+          value: decryptString(entryBuf, masterKey),
+          sortOrder: entry.sortOrder,
+        });
+      } catch {
+        // Skip custom fields that cannot be decrypted under this key;
+        // the item itself is still imported.
+      } finally {
+        // SECURITY: Wipe the ciphertext copy after transient decryption
+        secureClear(entryBuf);
+      }
+    }
+    if (customFields.length === 0) {
+      customFields = undefined;
+    }
+  }
+
   return {
     id: exportItem.id,
     folderId: exportItem.folderId,
@@ -61,9 +113,12 @@ function exportItemToImportItem(exportItem: ExportItem, masterKey: Buffer): Impo
     coverImage: exportItem.coverImage ?? null,
     createdAt: exportItem.createdAt,
     updatedAt: exportItem.updatedAt,
+    passwordUpdatedAt: exportItem.passwordUpdatedAt ?? null,
     isFavorite: exportItem.isFavorite,
     sortOrder: exportItem.sortOrder,
     tagIds: exportItem.tagIds ?? [],
+    ...(passwordHistory ? { passwordHistory } : {}),
+    ...(customFields ? { customFields } : {}),
   };
 }
 

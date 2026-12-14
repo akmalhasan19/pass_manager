@@ -41,16 +41,10 @@ import {
   injectShadowStyles,
 } from '../shared/dom-isolation';
 import {
-  sanitizeUrl,
-  sanitizeDomain,
-  sanitizeDisplayTitle,
-  sanitizeUsername,
   escapeHtml,
-  sanitizeFormField,
 } from '../shared/sanitize';
 import {
   checkDomainMatch,
-  isCommonlyPhishedDomain,
   type DomainMatchResult,
 } from '../shared/anti-phishing';
 import { secureClearString } from '../shared/secureMemory';
@@ -71,7 +65,6 @@ const TOAST_ID = 'securepass-toast';
 /** Shadow DOM container IDs. */
 const OVERLAY_CONTAINER = 'overlay';
 const PROMPT_CONTAINER = 'prompt';
-const TOAST_CONTAINER = 'toast';
 
 /** Debounce delay for MutationObserver scans (ms). */
 const SCAN_DEBOUNCE_MS = 300;
@@ -91,12 +84,9 @@ const LANGUAGE_STORAGE_KEYS = ['language', 'locale', 'securepassLanguage'];
 
 let currentOverlay: HTMLElement | null = null;
 let currentForm: DetectedLoginForm | null = null;
-let matchedItems: EncryptedCredentialItem[] = [];
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
 let lastScanUrl: string = '';
 
-/** Track the last detected login form before submission for save prompt. */
-let pendingSaveForm: DetectedLoginForm | null = null;
 let pendingSaveCandidate: {
   username: string;
   password: string;
@@ -714,8 +704,6 @@ function removeOverlay(): void {
   }
   removeIsolatedContainer(OVERLAY_CONTAINER);
 
-  // Securely clear cached credential references from memory
-  matchedItems = [];
   domainMatchResults = new Map();
 }
 
@@ -1209,7 +1197,6 @@ async function handleDetectedForm(form: DetectedLoginForm): Promise<void> {
     if (!result.isSafe) hasRiskyItem = true;
   }
 
-  matchedItems = items;
   currentForm = form;
   showOverlay(form, items, vaultLocked, hasRiskyItem);
 }
@@ -1271,14 +1258,6 @@ function setupMutationObserver(): void {
 // Iframe handling
 // ---------------------------------------------------------------------------
 
-function isInsideIframe(): boolean {
-  try {
-    return window.self !== window.top;
-  } catch {
-    return true;
-  }
-}
-
 function isLoginIframe(): boolean {
   const hostname = window.location.hostname.toLowerCase();
 
@@ -1297,21 +1276,6 @@ function isLoginIframe(): boolean {
   ];
 
   return loginIframeHosts.some((pattern) => hostname.includes(pattern));
-}
-
-function getIframeBoundingClientRect(): DOMRect | null {
-  if (!isInsideIframe()) return null;
-
-  try {
-    const iframe = window.frameElement as HTMLIFrameElement | null;
-    if (iframe) {
-      return iframe.getBoundingClientRect();
-    }
-  } catch {
-    // Cross-origin
-  }
-
-  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1419,15 +1383,6 @@ function handleFormSubmit(event: Event): void {
   if (neverSaveDomains.has(domain) || !extensionPreferences.offerToSavePasswords) return;
   const promptPosition = getPromptPosition(passwordInput);
 
-  pendingSaveForm = {
-    passwordField: { element: passwordInput, confidence: 1, reasons: ['submit'] },
-    usernameField: usernameInput
-      ? { element: usernameInput, confidence: 1, reasons: ['submit'] }
-      : null,
-    otpField: null,
-    formElement: form,
-    overallConfidence: 1,
-  };
   pendingSaveCandidate = {
     username,
     password,
@@ -1531,7 +1486,6 @@ function detectAndShowSavePrompt(newUrl: string): void {
 
   const candidate = pendingSaveCandidate;
   pendingSaveCandidate = null;
-  pendingSaveForm = null;
 
   if (Date.now() - candidate.capturedAt > 60_000) {
     // Expired — securely clear the captured password

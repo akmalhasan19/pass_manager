@@ -1,5 +1,11 @@
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import type { ItemDecrypted, Tag, Attachment, TotpConfig } from '../../../shared/types';
+import type {
+  CustomFieldInput,
+  ItemDecrypted,
+  Tag,
+  Attachment,
+  TotpConfig,
+} from '../../../shared/types';
 import { MAX_FIELD_LENGTHS } from '../../../shared/constants';
 import { validateField as validateFieldUtil, sanitizeField } from '../../../shared/validation';
 import PasswordGenerator from '../widgets/PasswordGenerator';
@@ -7,9 +13,11 @@ import RichTextEditor from '../editor/RichTextEditor';
 import EmojiPicker from '../ui/EmojiPicker';
 import CoverImage from '../ui/CoverImage';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import PasswordHistoryDrawer from '../items/PasswordHistoryDrawer';
+import CustomFieldsSection from '../items/CustomFieldsSection';
 import { InlineFormField } from '../ui/FormField';
 import OtpSection from '../otp/OtpSection';
-import { useToast } from '../../hooks/useToast';
+import { useSecureClipboard, type SecureClipboardType } from '../../hooks/useSecureClipboard';
 import { useTranslation } from '../../i18n/useTranslation';
 
 interface ItemDetailViewProps {
@@ -94,6 +102,7 @@ export default function ItemDetailView({
   const [password, setPassword] = useState(item?.password || '');
   const [url, setUrl] = useState(item?.url || '');
   const [showPassword, setShowPassword] = useState(false);
+  const [showPasswordHistory, setShowPasswordHistory] = useState(false);
   const [notes, setNotes] = useState(item?.notes || '');
   const [emoji, setEmoji] = useState(item?.emoji || '');
   const [coverImage, setCoverImage] = useState(item?.coverImage || '');
@@ -106,13 +115,14 @@ export default function ItemDetailView({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [editMode, setEditMode] = useState(isNewItem);
 
-  const { showSuccess } = useToast();
+  const { copySecure } = useSecureClipboard();
   const { t } = useTranslation();
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isSavingRef = useRef(false);
   const pendingSaveRef = useRef<{ field: string; value: unknown } | null>(null);
   const tagDropdownRef = useRef<HTMLDivElement>(null);
   const otpSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const customFieldsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -131,6 +141,7 @@ export default function ItemDetailView({
     setEmoji(item.emoji || '');
     setCoverImage(item.coverImage || '');
     setShowPassword(false);
+    setShowPasswordHistory(false);
   }, [item]);
 
   useEffect(() => {
@@ -296,6 +307,16 @@ export default function ItemDetailView({
     [item, onUpdate],
   );
 
+  const handleCustomFieldsChange = useCallback(
+    (fields: CustomFieldInput[]) => {
+      if (!item) return;
+      if (customFieldsSaveTimerRef.current) clearTimeout(customFieldsSaveTimerRef.current);
+      customFieldsSaveTimerRef.current = setTimeout(() => {
+        onUpdate(item.id, { customFields: fields });
+      }, 800);
+    },
+    [item, onUpdate],
+  );
   const handleBlur = useCallback(
     async (field: string, value: unknown) => {
       if (!item) return;
@@ -340,16 +361,20 @@ export default function ItemDetailView({
     [item, onUpdate, applyFieldSetter, executeSave, t],
   );
 
+  const handlePasswordHistoryRestored = useCallback((): void => {
+    setShowPasswordHistory(false);
+    if (item) {
+      void onUpdate(item.id, {});
+    }
+  }, [item, onUpdate]);
+
   const handleCopy = useCallback(
-    async (text: string, label: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        showSuccess(label);
-      } catch {
-        // Clipboard not available
-      }
+    async (text: string, type: SecureClipboardType) => {
+      // SECURITY: route through the secure clipboard service (main process)
+      // so the auto-clear countdown is enforced; the hook shows the toast.
+      await copySecure(text, type);
     },
-    [showSuccess],
+    [copySecure],
   );
 
   const handleEmojiSelect = useCallback(
@@ -420,7 +445,13 @@ export default function ItemDetailView({
       if (/\d/.test(pw)) score++;
       if (/[^a-zA-Z0-9]/.test(pw)) score++;
       if (pw.length >= 20) score++;
-      const labelKeys = ['strength.weak', 'strength.fair', 'strength.strong', 'strength.strong', 'strength.veryStrong'];
+      const labelKeys = [
+        'strength.weak',
+        'strength.fair',
+        'strength.strong',
+        'strength.strong',
+        'strength.veryStrong',
+      ];
       const colors = [
         'bg-danger-500',
         'bg-warning-500',
@@ -436,7 +467,12 @@ export default function ItemDetailView({
         'border-success-500',
       ];
       const idx = Math.min(score, 4);
-      return { label: t(labelKeys[idx]), color: colors[idx], score, borderColor: borderColors[idx] };
+      return {
+        label: t(labelKeys[idx]),
+        color: colors[idx],
+        score,
+        borderColor: borderColors[idx],
+      };
     },
     [t],
   );
@@ -447,6 +483,7 @@ export default function ItemDetailView({
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       if (otpSaveTimerRef.current) clearTimeout(otpSaveTimerRef.current);
+      if (customFieldsSaveTimerRef.current) clearTimeout(customFieldsSaveTimerRef.current);
       // SECURITY: Wipe sensitive data from pendingSaveRef before releasing reference.
       // The ref may hold a plaintext password if a save was queued.
       if (pendingSaveRef.current) {
@@ -690,7 +727,7 @@ export default function ItemDetailView({
               {username && (
                 <button
                   className="hover:text-primary p-1 transition-colors"
-                    onClick={() => handleCopy(username, t('item.usernameCopied'))}
+                  onClick={() => handleCopy(username, 'username')}
                   aria-label="Copy username"
                 >
                   <svg
@@ -789,7 +826,7 @@ export default function ItemDetailView({
                 {password && (
                   <button
                     className="hover:text-primary p-1 transition-colors"
-                    onClick={() => handleCopy(password, t('item.passwordCopied'))}
+                    onClick={() => handleCopy(password, 'password')}
                     aria-label="Copy password"
                   >
                     <svg
@@ -831,6 +868,26 @@ export default function ItemDetailView({
                 </p>
               </div>
             )}
+
+            {!isNewItem && item && (
+              <button
+                type="button"
+                className="hover:text-primary mt-2 flex items-center gap-1.5 text-xs text-surface-400 transition-colors dark:text-surface-500"
+                onClick={() => setShowPasswordHistory((prev) => !prev)}
+                aria-expanded={showPasswordHistory}
+              >
+                <span aria-hidden="true">{'\u{1F552}'}</span>
+                {t('item.passwordHistory')}
+              </button>
+            )}
+            {!isNewItem && item && (
+              <PasswordHistoryDrawer
+                itemId={item.id}
+                isOpen={showPasswordHistory}
+                onClose={() => setShowPasswordHistory(false)}
+                onRestored={handlePasswordHistoryRestored}
+              />
+            )}
           </div>
         </div>
 
@@ -839,7 +896,9 @@ export default function ItemDetailView({
           {/* Password Generator Widget */}
           <div className="flex flex-col gap-4 rounded-2xl border border-surface-200/30 bg-surface-50 p-6 dark:bg-surface-800/50">
             <div className="flex items-center justify-between">
-              <h4 className="font-semibold text-surface-800 dark:text-surface-200">{t('item.generator')}</h4>
+              <h4 className="font-semibold text-surface-800 dark:text-surface-200">
+                {t('item.generator')}
+              </h4>
               <span className="text-primary text-xs font-bold">{t('item.secure')}</span>
             </div>
             <div className="text-primary rounded-xl border border-surface-200/50 bg-white p-3 text-center font-mono tracking-tight dark:bg-surface-800">
@@ -876,7 +935,9 @@ export default function ItemDetailView({
             </div>
             <p className="font-semibold text-surface-800 dark:text-surface-200">{strength.label}</p>
             <p className="text-[10px] text-surface-400">
-              {isNewItem ? t('item.newItem') : t('item.lastUpdated', { date: formatDate(item.updatedAt) })}
+              {isNewItem
+                ? t('item.newItem')
+                : t('item.lastUpdated', { date: formatDate(item.updatedAt) })}
             </p>
           </div>
         </div>
@@ -890,6 +951,15 @@ export default function ItemDetailView({
           onChange={handleOtpChange}
         />
 
+        {/* Custom Fields Section */}
+        {!isNewItem && item && (
+          <CustomFieldsSection
+            itemId={item.id}
+            fields={item.customFields ?? []}
+            isEditMode={editMode}
+            onChange={handleCustomFieldsChange}
+          />
+        )}
         {/* Tags */}
         <div className="mb-8">
           <label className="mb-3 block text-xs font-bold uppercase tracking-wider text-surface-400">

@@ -18,7 +18,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import type { TotpConfig } from '../../../shared/types';
-import { useToast } from '../../hooks/useToast';
+import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import { otpTimerService } from '../../services/otpTimerService';
@@ -45,13 +45,16 @@ function useSmoothProgress(remaining: number, period: number): number {
   const startTimeRef = useRef<number>(performance.now());
   const startProgressRef = useRef<number>(progress);
   const targetProgressRef = useRef<number>(progress);
+  // Mirror of the latest progress value for use inside the effect below
+  // without making every animation frame a dependency.
+  const progressRef = useRef<number>(progress);
 
   useEffect(() => {
     // When remaining changes (code refreshed), reset the animation target
     const now = performance.now();
     startTimeRef.current = now;
     const newProgress = period > 0 ? (remaining / period) * 100 : 0;
-    startProgressRef.current = progress;
+    startProgressRef.current = progressRef.current;
     targetProgressRef.current = newProgress;
 
     const animate = (time: number) => {
@@ -61,7 +64,9 @@ function useSmoothProgress(remaining: number, period: number): number {
       const t = Math.min(elapsed / duration, 1);
       // Ease-out cubic for a smooth decelerating feel
       const eased = 1 - Math.pow(1 - t, 3);
-      const current = startProgressRef.current + (targetProgressRef.current - startProgressRef.current) * eased;
+      const current =
+        startProgressRef.current + (targetProgressRef.current - startProgressRef.current) * eased;
+      progressRef.current = current;
       setProgress(current);
 
       if (t < 1) {
@@ -93,7 +98,7 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
 
   const secondsSinceLastRefresh = useRef<number>(0);
   const isFetchingRef = useRef<boolean>(false);
-  const { showSuccess } = useToast();
+  const { copySecure } = useSecureClipboard();
   const { t } = useTranslation();
   const { settings } = useSettingsStore();
   const isPrivacyMode = settings.otpPrivacyMode;
@@ -190,19 +195,16 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
 
   const handleCopy = useCallback(async () => {
     if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setIsCopied(true);
-      showSuccess('OTP code copied');
-      if (isPrivacyMode) {
-        setShowCopyWarning(true);
-        setTimeout(() => setShowCopyWarning(false), 5000);
-      }
-      setTimeout(() => setIsCopied(false), 2000);
-    } catch {
-      // Silently ignore clipboard failures
+    // SECURITY: copy via the secure clipboard service (auto-clear enforced).
+    const copied = await copySecure(code, 'otp');
+    if (!copied) return;
+    setIsCopied(true);
+    if (isPrivacyMode) {
+      setShowCopyWarning(true);
+      setTimeout(() => setShowCopyWarning(false), 5000);
     }
-  }, [code, showSuccess, isPrivacyMode]);
+    setTimeout(() => setIsCopied(false), 2000);
+  }, [code, copySecure, isPrivacyMode]);
 
   if (error) {
     return (
@@ -227,7 +229,7 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
       {clockDriftDetected && (
         <div
           role="alert"
-          className="mb-4 flex items-start gap-2 rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-xs text-warning-700 dark:border-warning-800 dark:bg-warning-900/20 dark:text-warning-300"
+          className="border-warning-200 text-warning-700 dark:border-warning-800 dark:bg-warning-900/20 dark:text-warning-300 mb-4 flex items-start gap-2 rounded-lg border bg-warning-50 px-3 py-2 text-xs"
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -283,9 +285,7 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
                 strokeLinecap="round"
                 strokeDasharray={CIRCLE_CIRCUMFERENCE}
                 strokeDashoffset={dashOffset}
-                className={`transition-none ${
-                  isLowTime ? 'text-danger-500' : 'text-primary'
-                }`}
+                className={`transition-none ${isLowTime ? 'text-danger-500' : 'text-primary'}`}
               />
             </svg>
             <span
@@ -303,7 +303,7 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
           {/* Code */}
           <div className="flex flex-1 items-center gap-3">
             <span
-              className={`font-mono text-3xl font-semibold tracking-widest text-surface-900 dark:text-surface-50 transition-all duration-300 ${shouldBlur ? 'blur-md select-none' : ''}`}
+              className={`font-mono text-3xl font-semibold tracking-widest text-surface-900 transition-all duration-300 dark:text-surface-50 ${shouldBlur ? 'select-none blur-md' : ''}`}
               aria-live={shouldBlur ? 'off' : 'polite'}
               aria-atomic="true"
             >
@@ -361,7 +361,7 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
                 e.stopPropagation();
                 setIsCodeRevealed(true);
               }}
-              className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary/90"
+              className="bg-primary text-on-primary hover:bg-primary/90 flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors"
               aria-label={t('otp.reveal')}
             >
               <svg
@@ -393,7 +393,7 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
       {isPrivacyMode && showCopyWarning && (
         <div
           role="alert"
-          className="mt-3 flex items-center gap-2 rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-xs text-warning-700 dark:border-warning-800 dark:bg-warning-900/20 dark:text-warning-300"
+          className="border-warning-200 text-warning-700 dark:border-warning-800 dark:bg-warning-900/20 dark:text-warning-300 mt-3 flex items-center gap-2 rounded-lg border bg-warning-50 px-3 py-2 text-xs"
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"

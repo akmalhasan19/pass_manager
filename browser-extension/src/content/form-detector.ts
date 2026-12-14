@@ -518,7 +518,6 @@ export function pairWithNearestUsername(
   config: DetectorConfig = DEFAULT_CONFIG,
 ): DetectedField | null {
   const pwElement = passwordField.element;
-  const pwRect = pwElement.getBoundingClientRect();
   const formElement = pwElement.closest('form');
 
   let best: DetectedField | null = null;

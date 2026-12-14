@@ -15,7 +15,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import { resolve, join } from 'node:path';
-import { rmSync, existsSync, mkdirSync } from 'node:fs';
+import { rmSync, existsSync } from 'node:fs';
 
 // =============================================================================
 // Constants
@@ -57,8 +57,7 @@ function getElectronPath(): string {
   const platform = process.platform;
   const base = join(PROJECT_ROOT, 'node_modules', 'electron', 'dist');
   if (platform === 'win32') return join(base, 'electron.exe');
-  if (platform === 'darwin')
-    return join(base, 'Electron.app', 'Contents', 'MacOS', 'Electron');
+  if (platform === 'darwin') return join(base, 'Electron.app', 'Contents', 'MacOS', 'Electron');
   return join(base, 'electron');
 }
 
@@ -112,10 +111,7 @@ async function setupVault(page: Page, password = MASTER_PASSWORD): Promise<void>
     await confirm.fill(password);
   }
 
-  await page
-    .locator('button:has-text("Unlock"), button:has-text("Create")')
-    .first()
-    .click();
+  await page.locator('button:has-text("Unlock"), button:has-text("Create")').first().click();
   await page.waitForSelector('nav, [role="tree"], aside', { timeout: 15_000 });
 }
 
@@ -160,16 +156,12 @@ async function createItemWithTitle(page: Page, title: string): Promise<void> {
   await newItemBtn.click();
   await page.waitForTimeout(300);
 
-  const titleInput = page
-    .locator('input[placeholder*="title" i], [aria-label*="title" i]')
-    .first();
+  const titleInput = page.locator('input[placeholder*="title" i], [aria-label*="title" i]').first();
   await titleInput.fill(title);
 }
 
 async function saveCurrentItem(page: Page): Promise<void> {
-  const titleInput = page
-    .locator('input[placeholder*="title" i], [aria-label*="title" i]')
-    .first();
+  const titleInput = page.locator('input[placeholder*="title" i], [aria-label*="title" i]').first();
   await titleInput.press('Enter');
   await page.waitForTimeout(500);
 }
@@ -215,12 +207,6 @@ async function expectValidOtpFormat(page: Page, digits = 6): Promise<string> {
   const pattern = new RegExp(`^\\d{${digits}}$`);
   expect(text).toMatch(pattern);
   return text;
-}
-
-/** Assert the OTP widget is showing a specific error message. */
-async function expectOtpError(page: Page): Promise<void> {
-  const errorEl = page.locator('.text-danger-500').first();
-  await expect(errorEl).toBeVisible({ timeout: 5_000 });
 }
 
 // =============================================================================
@@ -444,7 +430,7 @@ test.describe('TOTP Integration E2E', () => {
         if (val <= 5 && val > 0) {
           foundLow = true;
           // Check for danger class
-          const hasDanger = await timer.evaluate(
+          await timer.evaluate(
             (el) => el.classList.contains('text-danger-500') || el.className.includes('danger'),
           );
           // At minimum the timer value is low — class check is bonus
@@ -478,7 +464,10 @@ test.describe('TOTP Integration E2E', () => {
       await expect(privacyToggle).toBeVisible({ timeout: 5_000 });
 
       // Click the toggle checkbox area
-      const checkbox = privacyToggle.locator('..').locator('[role="checkbox"], [class*="border-2"]').first();
+      const checkbox = privacyToggle
+        .locator('..')
+        .locator('[role="checkbox"], [class*="border-2"]')
+        .first();
       if (await checkbox.isVisible().catch(() => false)) {
         await checkbox.click();
         await ctx.page.waitForTimeout(300);
@@ -495,7 +484,10 @@ test.describe('TOTP Integration E2E', () => {
       }
       const privacyLabel = ctx.page.locator('text=OTP Screen Privacy').first();
       if (await privacyLabel.isVisible().catch(() => false)) {
-        const toggle = privacyLabel.locator('..').locator('[role="checkbox"], [class*="border-2"]').first();
+        const toggle = privacyLabel
+          .locator('..')
+          .locator('[role="checkbox"], [class*="border-2"]')
+          .first();
         if (await toggle.isVisible().catch(() => false)) {
           await toggle.click();
           await ctx.page.waitForTimeout(300);
@@ -545,7 +537,10 @@ test.describe('TOTP Integration E2E', () => {
       }
       const privacyLabel = ctx.page.locator('text=OTP Screen Privacy').first();
       if (await privacyLabel.isVisible().catch(() => false)) {
-        const toggle = privacyLabel.locator('..').locator('[role="checkbox"], [class*="border-2"]').first();
+        const toggle = privacyLabel
+          .locator('..')
+          .locator('[role="checkbox"], [class*="border-2"]')
+          .first();
         if (await toggle.isVisible().catch(() => false)) {
           await toggle.click();
           await ctx.page.waitForTimeout(300);
@@ -592,7 +587,10 @@ test.describe('TOTP Integration E2E', () => {
       }
       const privacyLabel = ctx.page.locator('text=OTP Screen Privacy').first();
       if (await privacyLabel.isVisible().catch(() => false)) {
-        const toggle = privacyLabel.locator('..').locator('[role="checkbox"], [class*="border-2"]').first();
+        const toggle = privacyLabel
+          .locator('..')
+          .locator('[role="checkbox"], [class*="border-2"]')
+          .first();
         if (await toggle.isVisible().catch(() => false)) {
           await toggle.click();
           await ctx.page.waitForTimeout(300);
@@ -631,9 +629,11 @@ test.describe('TOTP Integration E2E', () => {
       }
 
       // The copy warning should appear
-      const warning = ctx.page.locator('[role="alert"]:has-text("sensitive"), [role="alert"]:has-text("sensitif")').first();
+      const warning = ctx.page
+        .locator('[role="alert"]:has-text("sensitive"), [role="alert"]:has-text("sensitif")')
+        .first();
       // Warning should appear (may be transient — check within 2 seconds)
-      const hasWarning = await warning.isVisible({ timeout: 2_000 }).catch(() => false);
+      await warning.isVisible({ timeout: 2_000 }).catch(() => false);
       // At minimum the copy action should not crash the app
       await expect(ctx.page.locator('body')).toBeVisible();
     });
@@ -812,7 +812,7 @@ test.describe('TOTP Integration E2E', () => {
 
       // Validation error should appear
       const error = ctx.page.locator('#otp-secret-error, .text-danger-500').first();
-      const hasError = await error.isVisible({ timeout: 2_000 }).catch(() => false);
+      await error.isVisible({ timeout: 2_000 }).catch(() => false);
       // Either an error is shown or the secret field rejects it
       // At minimum, the QR button should remain disabled
       const genQrBtn = ctx.page.locator('button:has-text("Generate QR Code")').first();
@@ -866,7 +866,6 @@ test.describe('TOTP Integration E2E', () => {
       await openItemDetail(ctx.page, 'Plain Item');
 
       // Should show "No OTP configured" or similar
-      const noOtp = ctx.page.locator('text=No OTP configured').first();
       // The section should exist even if empty
       await expect(ctx.page.locator('body')).toBeVisible();
     });
@@ -965,7 +964,11 @@ test.describe('TOTP Integration E2E', () => {
       const dropzone = ctx.page.locator('[aria-label*="drop" i], [aria-label*="upload" i]').first();
       const isModalVisible =
         (await dropzone.isVisible().catch(() => false)) ||
-        (await ctx.page.locator('input[type="file"]').first().isVisible().catch(() => false));
+        (await ctx.page
+          .locator('input[type="file"]')
+          .first()
+          .isVisible()
+          .catch(() => false));
       expect(isModalVisible).toBe(true);
 
       // Upload a test QR image if the fixture exists
@@ -993,7 +996,9 @@ test.describe('TOTP Integration E2E', () => {
       await ctx.page.waitForTimeout(500);
 
       // Close the modal
-      const closeBtn = ctx.page.locator('button:has-text("Close"), button:has-text("Cancel")').first();
+      const closeBtn = ctx.page
+        .locator('button:has-text("Close"), button:has-text("Cancel")')
+        .first();
       if (await closeBtn.isVisible().catch(() => false)) {
         await closeBtn.click();
         await ctx.page.waitForTimeout(300);

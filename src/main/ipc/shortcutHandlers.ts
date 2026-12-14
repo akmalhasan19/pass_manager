@@ -17,6 +17,8 @@ import {
   unregisterShortcuts,
   updateShortcutBinding,
   getShortcutBindings,
+  setShortcutBindings,
+  resetShortcutBindings,
   setVaultLockState,
   cleanupShortcutManager,
   type ShortcutAction,
@@ -26,8 +28,9 @@ import { getActiveAuthVaultId } from './authHandlers';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { getMasterKey } from './authHandlers';
 import { decryptString } from '../crypto/encryption';
-import { isDatabaseOpen } from '../database/connection';
+import { isDatabaseOpen, getDatabase } from '../database/connection';
 import { writeToClipboard } from '../services/clipboardService';
+import { getConfiguredClipboardAutoClearSeconds } from './settingsHandlers';
 import { logger } from '../../shared/logger';
 import { secureClearString } from '../../shared/secureMemory';
 import { showQuickPicker } from '../quickPicker/quickPickerManager';
@@ -37,6 +40,119 @@ import { showQuickPicker } from '../quickPicker/quickPickerManager';
 // ---------------------------------------------------------------------------
 
 const itemRepo = new ItemRepository();
+
+// ---------------------------------------------------------------------------
+// Persisted shortcut bindings (settings table, key: globalShortcuts)
+// ---------------------------------------------------------------------------
+
+const GLOBAL_SHORTCUTS_SETTING_KEY = 'globalShortcuts';
+
+/**
+ * Find another action already bound to `accelerator`, if any.
+ * Rebinding an action to its own current accelerator is not a conflict.
+ * Pure helper (exported for tests).
+ */
+export function findShortcutConflict(
+  bindings: ShortcutMap,
+  action: string,
+  accelerator: string,
+): ShortcutAction | null {
+  for (const [other, bound] of Object.entries(bindings) as [ShortcutAction, string][]) {
+    if (other !== action && bound === accelerator) {
+      return other;
+    }
+  }
+  return null;
+}
+
+function readSettingsValue(key: string): string | null {
+  if (!isDatabaseOpen()) {
+    return null;
+  }
+  try {
+    const db = getDatabase();
+    if (!db) {
+      return null;
+    }
+    const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+    try {
+      stmt.bind([key]);
+      if (!stmt.step()) {
+        return null;
+      }
+      return String((stmt.getAsObject() as { value: string }).value);
+    } finally {
+      stmt.free();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load persisted shortcut bindings into the shortcut manager.
+ * Invalid JSON or invalid entries are ignored (manager validates each entry).
+ * Called on unlock, before shortcuts are registered.
+ */
+export function loadPersistedShortcutBindings(): void {
+  const raw = readSettingsValue(GLOBAL_SHORTCUTS_SETTING_KEY);
+  if (!raw) {
+    return;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ShortcutMap>;
+    if (parsed && typeof parsed === 'object') {
+      setShortcutBindings(parsed);
+    }
+  } catch {
+    logger.warn('Ignoring invalid persisted globalShortcuts setting');
+  }
+}
+
+/**
+ * Persist the current shortcut bindings to the settings table.
+ * Called after a successful binding update.
+ */
+export function persistShortcutBindingsToSettings(): void {
+  if (!isDatabaseOpen()) {
+    return;
+  }
+  try {
+    const db = getDatabase();
+    if (!db) {
+      return;
+    }
+    db.run(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [GLOBAL_SHORTCUTS_SETTING_KEY, JSON.stringify(getShortcutBindings())],
+    );
+  } catch (err) {
+    logger.error('Failed to persist shortcut bindings', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
+ * Delete the persisted shortcut bindings override from the settings table.
+ * Called when bindings are reset to defaults.
+ */
+export function deletePersistedShortcutBindings(): void {
+  if (!isDatabaseOpen()) {
+    return;
+  }
+  try {
+    const db = getDatabase();
+    if (!db) {
+      return;
+    }
+    db.run('DELETE FROM settings WHERE key = ?', [GLOBAL_SHORTCUTS_SETTING_KEY]);
+  } catch (err) {
+    logger.error('Failed to delete persisted shortcut bindings', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Shortcut action handlers (triggered when window is NOT focused)
@@ -71,7 +187,11 @@ function handleCopyPasswordShortcut(): void {
       const passwordBuf = Buffer.from(item.passwordEncrypted!);
       try {
         const plaintext = decryptString(passwordBuf, masterKey);
-        writeToClipboard(plaintext, { type: 'password', clearAfterSeconds: 45, showToast: true });
+        writeToClipboard(plaintext, {
+          type: 'password',
+          clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
+          showToast: true,
+        });
         secureClearString(plaintext);
         logger.info('Global shortcut: password copied to clipboard', {
           itemId: item.id,
@@ -114,7 +234,11 @@ function handleCopyUsernameShortcut(): void {
 
       // Single item — copy directly
       const item = sorted[0]!;
-      writeToClipboard(item.username ?? '', { type: 'username', clearAfterSeconds: 45, showToast: true });
+      writeToClipboard(item.username ?? '', {
+        type: 'username',
+        clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
+        showToast: true,
+      });
       logger.info('Global shortcut: username copied to clipboard', {
         itemId: item.id,
         title: item.title,
@@ -133,7 +257,9 @@ function handleCopyUsernameShortcut(): void {
  */
 function handleLockVaultShortcut(): void {
   if (getActiveAuthVaultId()) {
-    // Import and call lock logic
+    // Import and call lock logic. Lazy require avoids a circular import
+    // with authHandlers at module load time.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { lockCurrentVault } = require('./authHandlers');
     lockCurrentVault();
     setVaultLockState(true);
@@ -194,14 +320,22 @@ export function registerShortcutHandlers(): void {
     };
   });
 
-  // Update a single shortcut binding
+  // Update a single shortcut binding (validates conflicts, persists on success)
   ipcMain.handle(
     IPC_CHANNELS.SHORTCUT_UPDATE_BINDING,
-    (
-      _event,
-      { action, accelerator }: { action: ShortcutAction; accelerator: string },
-    ) => {
+    (_event, { action, accelerator }: { action: ShortcutAction; accelerator: string }) => {
+      const bindings = getShortcutBindings();
+      if (!(action in bindings)) {
+        return { valid: false, error: 'Unknown shortcut action.' };
+      }
+      const conflictWith = findShortcutConflict(bindings, action, accelerator);
+      if (conflictWith) {
+        return { valid: false, error: `Shortcut is already assigned to ${conflictWith}.` };
+      }
       const result = updateShortcutBinding(action, accelerator);
+      if (result.valid) {
+        persistShortcutBindingsToSettings();
+      }
       return result;
     },
   );
@@ -219,18 +353,24 @@ export function registerShortcutHandlers(): void {
   });
 
   // Update vault lock state (called from auth handlers)
-  ipcMain.handle(
-    IPC_CHANNELS.SHORTCUT_ENABLED_STATE,
-    (_event, { locked }: { locked: boolean }) => {
-      setVaultLockState(locked);
-      if (locked) {
-        unregisterShortcuts();
-      } else {
-        registerShortcuts(handleGlobalShortcutAction);
-      }
-      return { success: true };
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.SHORTCUT_ENABLED_STATE, (_event, { locked }: { locked: boolean }) => {
+    setVaultLockState(locked);
+    if (locked) {
+      unregisterShortcuts();
+    } else {
+      // Restore the user's persisted bindings before registering.
+      loadPersistedShortcutBindings();
+      registerShortcuts(handleGlobalShortcutAction);
+    }
+    return { success: true };
+  });
+
+  // Reset all shortcut bindings to defaults and drop the persisted override
+  ipcMain.handle(IPC_CHANNELS.SHORTCUT_RESET_DEFAULTS, () => {
+    resetShortcutBindings();
+    deletePersistedShortcutBindings();
+    return { success: true, data: getShortcutBindings() };
+  });
 
   logger.info('Shortcut IPC handlers registered');
 }
@@ -244,5 +384,6 @@ export function cleanupShortcutHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.SHORTCUT_REGISTER);
   ipcMain.removeHandler(IPC_CHANNELS.SHORTCUT_UNREGISTER);
   ipcMain.removeHandler(IPC_CHANNELS.SHORTCUT_ENABLED_STATE);
+  ipcMain.removeHandler(IPC_CHANNELS.SHORTCUT_RESET_DEFAULTS);
   cleanupShortcutManager();
 }

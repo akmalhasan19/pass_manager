@@ -1,7 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { describe, it, expect } from 'vitest';
 import {
   NATIVE_HOST_NAME,
   NATIVE_HOST_DESCRIPTION,
@@ -15,7 +12,7 @@ import {
   serializeManifest,
   validateManifest,
 } from '../../../src/main/native-host/manifest';
-import type { BrowserId, PlatformId } from '../../../src/main/native-host/manifest';
+import type { PlatformId } from '../../../src/main/native-host/manifest';
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -111,9 +108,9 @@ describe('generateManifest', () => {
   });
 
   it('should throw on empty extension IDs', () => {
-    expect(() =>
-      generateManifest({ hostPath: FAKE_HOST_PATH, allowedExtensionIds: [] }),
-    ).toThrow('At least one allowed extension ID must be provided.');
+    expect(() => generateManifest({ hostPath: FAKE_HOST_PATH, allowedExtensionIds: [] })).toThrow(
+      'At least one allowed extension ID must be provided.',
+    );
   });
 
   it('should throw on undefined extension IDs', () => {

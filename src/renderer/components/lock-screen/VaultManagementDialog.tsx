@@ -239,7 +239,14 @@ export default function VaultManagementDialog({
               onClick={onClose}
               aria-label={t('import.dialog.ariaLabelClose')}
             >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
                 <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
@@ -277,7 +284,9 @@ export default function VaultManagementDialog({
                   onClick={handleRenameSubmit}
                   disabled={isRenamingVault}
                 >
-                  {isRenamingVault ? t('vault.manage.rename.renaming') : t('vault.manage.rename.button')}
+                  {isRenamingVault
+                    ? t('vault.manage.rename.renaming')
+                    : t('vault.manage.rename.button')}
                 </button>
                 <button
                   type="button"
@@ -305,9 +314,7 @@ export default function VaultManagementDialog({
           </div>
 
           {/* Rename error */}
-          {renameError && (
-            <p className="text-xs text-danger-500">{renameError}</p>
-          )}
+          {renameError && <p className="text-xs text-danger-500">{renameError}</p>}
 
           {/* Vault Information */}
           <div className="space-y-3 rounded-lg border border-surface-200 bg-surface-50/50 p-3 dark:border-surface-700 dark:bg-surface-800/50">
@@ -369,8 +376,19 @@ export default function VaultManagementDialog({
                 onClick={handleSetDefault}
                 disabled={isSettingDefaultVault}
               >
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0 text-accent-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="h-4 w-4 shrink-0 text-accent-500"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"
+                  />
                 </svg>
                 <span>{t('vault.manage.setDefault.button')}</span>
               </button>
@@ -382,8 +400,19 @@ export default function VaultManagementDialog({
               className="flex w-full items-center gap-2.5 rounded-lg border border-surface-200 px-3 py-2.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:border-surface-700 dark:text-surface-300 dark:hover:bg-surface-700"
               onClick={handleRevealLocation}
             >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0 text-surface-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4 shrink-0 text-surface-500"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"
+                />
               </svg>
               <span>{t('vault.manage.revealLocation.button')}</span>
             </button>
@@ -394,8 +423,19 @@ export default function VaultManagementDialog({
               className="flex w-full items-center gap-2.5 rounded-lg border border-surface-200 px-3 py-2.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:border-surface-700 dark:text-surface-300 dark:hover:bg-surface-700"
               onClick={handleOpenBackup}
             >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0 text-accent-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4 shrink-0 text-accent-500"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+                />
               </svg>
               <span>{t('vault.manage.backup.button')}</span>
             </button>
@@ -403,11 +443,22 @@ export default function VaultManagementDialog({
             {/* Delete vault */}
             <button
               type="button"
-              className="flex w-full items-center gap-2.5 rounded-lg border border-danger-200 px-3 py-2.5 text-sm text-danger-600 transition-colors hover:bg-danger-50 dark:border-danger-800/50 dark:text-danger-400 dark:hover:bg-danger-900/20"
+              className="border-danger-200 dark:border-danger-800/50 dark:hover:bg-danger-900/20 flex w-full items-center gap-2.5 rounded-lg border px-3 py-2.5 text-sm text-danger-600 transition-colors hover:bg-danger-50 dark:text-danger-400"
               onClick={handleOpenDeleteConfirm}
             >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-4 w-4 shrink-0"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                />
               </svg>
               <span>{t('vault.manage.delete.button')}</span>
             </button>
@@ -433,8 +484,19 @@ export default function VaultManagementDialog({
         <div className="space-y-4 p-5">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-danger-50 text-danger-500 dark:bg-danger-500/10">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-5 w-5"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+                />
               </svg>
             </div>
             <div>
@@ -475,16 +537,22 @@ export default function VaultManagementDialog({
           </div>
 
           <div className="flex items-center justify-end gap-2">
-            <button type="button" className="notion-button-ghost h-9 text-sm" onClick={handleCloseDeleteConfirm}>
+            <button
+              type="button"
+              className="notion-button-ghost h-9 text-sm"
+              onClick={handleCloseDeleteConfirm}
+            >
               {t('vault.manage.delete.cancelButton')}
             </button>
             <button
               type="button"
-              className="notion-button h-9 text-sm notion-button-danger"
+              className="notion-button notion-button-danger h-9 text-sm"
               disabled={!isDeleteConfirmValid}
               onClick={handleDeleteVault}
             >
-              {isDeletingVault ? t('vault.manage.delete.deleting') : t('vault.manage.delete.confirmButton')}
+              {isDeletingVault
+                ? t('vault.manage.delete.deleting')
+                : t('vault.manage.delete.confirmButton')}
             </button>
           </div>
         </div>

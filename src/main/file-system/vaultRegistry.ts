@@ -1,7 +1,15 @@
-﻿import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, copyFileSync, statSync } from 'node:fs';
-import { dirname, join, basename } from 'node:path';
+﻿import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  copyFileSync,
+  statSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import { app } from 'electron';
-import type { VaultRegistryEntry, VaultRegistryFile, VaultFileStatus, VaultBackupEntry } from '../../shared/types';
+import type { VaultRegistryEntry, VaultRegistryFile, VaultFileStatus } from '../../shared/types';
 import { VaultRegistryError } from '../../shared/types';
 import { VAULT_REGISTRY_VERSION } from '../../shared/constants';
 import { validateVaultName, normalizeForComparison } from '../../shared/validation';
@@ -41,10 +49,7 @@ function getVaultsDir(): string {
  * Re-export of the canonical path resolver integrated with this module's
  * managed directory so callers don't have to repeat `getVaultsDir()`.
  */
-export function resolveVaultDatabasePath(
-  vaultId: string,
-  customPath?: string,
-): string {
+export function resolveVaultDatabasePath(vaultId: string, customPath?: string): string {
   return resolveVaultDbPath(vaultId, getVaultsDir(), customPath);
 }
 
@@ -69,10 +74,7 @@ function validateRegistryData(data: unknown): VaultRegistryFile {
   }
 
   if (!Array.isArray(obj.vaults)) {
-    throw new VaultRegistryError(
-      'Registry file has invalid vaults array',
-      'REGISTRY_CORRUPTED',
-    );
+    throw new VaultRegistryError('Registry file has invalid vaults array', 'REGISTRY_CORRUPTED');
   }
 
   for (const vault of obj.vaults) {
@@ -115,22 +117,22 @@ function validateVaultEntry(entry: unknown): void {
   }
 
   if (typeof v.databasePath !== 'string' || v.databasePath.length === 0) {
-    throw new VaultRegistryError(
-      'Vault entry has invalid databasePath',
-      'INVALID_VAULT_ENTRY',
-      { databasePath: v.databasePath },
-    );
+    throw new VaultRegistryError('Vault entry has invalid databasePath', 'INVALID_VAULT_ENTRY', {
+      databasePath: v.databasePath,
+    });
   }
 
   if (typeof v.createdAt !== 'number' || v.createdAt <= 0) {
-    throw new VaultRegistryError(
-      'Vault entry has invalid createdAt',
-      'INVALID_VAULT_ENTRY',
-      { createdAt: v.createdAt },
-    );
+    throw new VaultRegistryError('Vault entry has invalid createdAt', 'INVALID_VAULT_ENTRY', {
+      createdAt: v.createdAt,
+    });
   }
 
-  if (v.isCustomLocation !== undefined && v.isCustomLocation !== null && typeof v.isCustomLocation !== 'boolean') {
+  if (
+    v.isCustomLocation !== undefined &&
+    v.isCustomLocation !== null &&
+    typeof v.isCustomLocation !== 'boolean'
+  ) {
     throw new VaultRegistryError(
       'Vault entry has invalid isCustomLocation',
       'INVALID_VAULT_ENTRY',
@@ -165,11 +167,9 @@ export function loadRegistry(): VaultRegistryFile {
   try {
     data = JSON.parse(raw);
   } catch {
-    throw new VaultRegistryError(
-      'Registry file contains invalid JSON',
-      'REGISTRY_CORRUPTED',
-      { path },
-    );
+    throw new VaultRegistryError('Registry file contains invalid JSON', 'REGISTRY_CORRUPTED', {
+      path,
+    });
   }
 
   registryCache = validateRegistryData(data);
@@ -525,7 +525,9 @@ export function recoverRegistryFromDisk(): VaultRegistryEntry[] {
       recovered.push({
         id: vaultId,
         name: `Recovered Vault (${vaultId.slice(0, 8)})`,
-        databasePath: existsSync(expectedDbPath) ? expectedDbPath : '(file missing — check auth location)',
+        databasePath: existsSync(expectedDbPath)
+          ? expectedDbPath
+          : '(file missing — check auth location)',
         createdAt: now,
         lastOpenedAt: null,
         lastOpenedVersion: null,
@@ -602,7 +604,10 @@ export function checkVaultFileStatus(vaultId: string): VaultFileStatus {
  * Checks file status for all vaults in the registry.
  * Returns each vault entry annotated with its current file status.
  */
-export function checkAllVaultFiles(): Array<{ entry: VaultRegistryEntry; status: VaultFileStatus }> {
+export function checkAllVaultFiles(): Array<{
+  entry: VaultRegistryEntry;
+  status: VaultFileStatus;
+}> {
   const registry = loadRegistry();
   return registry.vaults.map((entry) => ({
     entry,
@@ -650,7 +655,10 @@ export function removeMissingVaults(): VaultRegistryEntry[] {
   registry.vaults = remaining;
   saveRegistry(registry);
 
-  logger.info('Missing vaults removed from registry', { removed: removed.length, remaining: remaining.length });
+  logger.info('Missing vaults removed from registry', {
+    removed: removed.length,
+    remaining: remaining.length,
+  });
   return removed;
 }
 

@@ -30,8 +30,7 @@ export const VAULT_FILENAME_PREFIX = 'vault-' as const;
 export const VAULT_FILENAME_EXTENSION = '.db' as const;
 
 /** Valid UUID v4 pattern. */
-const UUID_V4_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /**
  * Generate a new stable vault ID.

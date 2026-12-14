@@ -27,8 +27,7 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.EXPORT_DATA, { format }),
     onProgress: (callback: (progress: { percent: number; phase: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.EXPORT_PROGRESS, (_event, progress) => callback(progress)),
-    removeProgressListener: () =>
-      ipcRenderer.removeAllListeners(IPC_CHANNELS.EXPORT_PROGRESS),
+    removeProgressListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.EXPORT_PROGRESS),
   },
 
   auth: {
@@ -73,16 +72,14 @@ const api = {
     revealLocation: (vaultId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_REVEAL_LOCATION, { vaultId }),
     getActive: () => ipcRenderer.invoke(IPC_CHANNELS.VAULT_GET_ACTIVE),
-    openFileDialog: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.VAULT_IMPORT_FILE_DIALOG),
+    openFileDialog: () => ipcRenderer.invoke(IPC_CHANNELS.VAULT_IMPORT_FILE_DIALOG),
     importExisting: (params: { filePath: string; name: string }) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_IMPORT, params),
     backupFileDialog: (vaultId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_BACKUP_FILE_DIALOG, { vaultId }),
     backup: (params: { vaultId: string; filePath: string }) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_BACKUP, params),
-    restoreFileDialog: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESTORE_FILE_DIALOG),
+    restoreFileDialog: () => ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESTORE_FILE_DIALOG),
     restore: (params: { filePath: string; name: string }) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESTORE, params),
   },
@@ -135,6 +132,12 @@ const api = {
     toggleFavorite: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_TOGGLE_FAVORITE, { id }),
     search: (query: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_SEARCH, { query }),
     searchByTag: (tagId: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_SEARCH_BY_TAG, { tagId }),
+    getPasswordHistory: (itemId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_PASSWORD_HISTORY, { itemId }),
+    restorePasswordHistory: (itemId: string, historyId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_RESTORE_PASSWORD_HISTORY, { itemId, historyId }),
+    clearPasswordHistory: (itemId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_CLEAR_PASSWORD_HISTORY, { itemId }),
   },
 
   tags: {
@@ -188,6 +191,11 @@ const api = {
 
   health: {
     analyze: (oldDays?: number) => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_ANALYZE, { oldDays }),
+    checkBreaches: () => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_CHECK_BREACHES),
+    onBreachProgress: (callback: (progress: { completed: number; total: number }) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.HEALTH_BREACH_PROGRESS, (_event, progress) => callback(progress)),
+    removeBreachProgressListener: () =>
+      ipcRenderer.removeAllListeners(IPC_CHANNELS.HEALTH_BREACH_PROGRESS),
   },
 
   otp: {
@@ -195,22 +203,19 @@ const api = {
      * Generate a TOTP code for an item. The secret is decrypted and used
      * entirely within the main process — only the code string is returned.
      */
-    generate: (itemId: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.OTP_GENERATE, { itemId }),
+    generate: (itemId: string) => ipcRenderer.invoke(IPC_CHANNELS.OTP_GENERATE, { itemId }),
     /**
      * Retrieve the OTP config (including secret) for an item.
      * Used by OtpSection in edit mode. The renderer MUST NOT persist
      * the secret in Zustand or any state management store.
      */
-    getConfig: (itemId: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.OTP_GET_CONFIG, { itemId }),
+    getConfig: (itemId: string) => ipcRenderer.invoke(IPC_CHANNELS.OTP_GET_CONFIG, { itemId }),
     /**
      * Check for system clock drift that could affect TOTP code validity.
      * No network request is made — the check is purely heuristic.
      * Returns { driftDetected, driftMs, period } if drift is found.
      */
-    checkTimeSync: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.OTP_CHECK_TIME_SYNC),
+    checkTimeSync: () => ipcRenderer.invoke(IPC_CHANNELS.OTP_CHECK_TIME_SYNC),
   },
 
   window: {
@@ -230,8 +235,8 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.SHORTCUT_ENABLED_STATE, { locked }),
     onAction: (callback: (action: { action: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.SHORTCUT_ACTION, (_event, data) => callback(data)),
-    removeActionListener: () =>
-      ipcRenderer.removeAllListeners(IPC_CHANNELS.SHORTCUT_ACTION),
+    removeActionListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.SHORTCUT_ACTION),
+    resetDefaults: () => ipcRenderer.invoke(IPC_CHANNELS.SHORTCUT_RESET_DEFAULTS),
   },
 
   quickPicker: {
@@ -253,6 +258,7 @@ const api = {
   clipboard: {
     copy: (text: string, options: unknown) =>
       ipcRenderer.invoke(IPC_CHANNELS.CLIPBOARD_COPY, { text, options }),
+    clear: () => ipcRenderer.invoke(IPC_CHANNELS.CLIPBOARD_CLEAR),
     status: () => ipcRenderer.invoke(IPC_CHANNELS.CLIPBOARD_STATUS),
     onStatusChange: (callback: (status: unknown) => void) => {
       ipcRenderer.invoke(IPC_CHANNELS.CLIPBOARD_ON_STATUS_CHANGE);
@@ -327,6 +333,8 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.EXPORT_PROGRESS);
   // Remove shortcut action listener
   ipcRenderer.removeAllListeners(IPC_CHANNELS.SHORTCUT_ACTION);
+  // Remove breach-check progress listener
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.HEALTH_BREACH_PROGRESS);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

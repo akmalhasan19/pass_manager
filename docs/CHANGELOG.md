@@ -32,6 +32,57 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - 90+ new tests covering unit, integration, security, performance
   and failure recovery of the migration path.
 
+#### Core UX & Security Enhancements (v0.2.0)
+
+- **Database schema v4** (`CURRENT_VERSION = 4`): accurate password
+  age via `items.password_updated_at` (backfilled from `updated_at`
+  for items with a password), encrypted password history
+  (`item_password_history`, max 20 entries per item), and encrypted
+  custom fields (`item_custom_fields`). The v4 migration seeds the
+  `clipboardAutoClearSeconds=45` and `globalShortcuts=''` settings.
+- **Secure clipboard service** (main process): clipboard writes go
+  through `clipboardService` with auto-clear (default 45s; options
+  0/15/30/45/60/120, `0` disables), a sensitive-data guard, and
+  clear-on-lock/suspend/quit. The renderer only gets a
+  `copySecure`-style API (no raw clipboard write) plus a global
+  countdown pill (`ClipboardStatusPill`) driven by
+  `clipboard:onStatusChange`. New channels: `clipboard:copy`,
+  `clipboard:clear`, `clipboard:status`,
+  `clipboard:onStatusChange`, `clipboard:clearStatusListener`.
+- **Editable global shortcuts**: bindings stored in the
+  `globalShortcuts` setting (JSON), edited via a shortcut recorder
+  in Settings, validated (reserved Electron accelerators rejected),
+  persisted across restarts, with reset-to-defaults and an
+  enable/disable toggle. New channels: `shortcut:getBindings`,
+  `shortcut:updateBinding`, `shortcut:register`,
+  `shortcut:unregister`, `shortcut:enabledState`,
+  `shortcut:resetDefaults`, and the `shortcut:action` push event.
+- **Password history**: previous passwords are archived
+  (AES-256-GCM encrypted at rest) whenever an item's password
+  changes, capped at 20 entries per item, viewable/restorable from
+  the item detail drawer, and included in encrypted export
+  (schema v1.1). New channels: `item:getPasswordHistory`,
+  `item:restorePasswordHistory`, `item:clearPasswordHistory`.
+- **Custom fields**: Notion-style typed properties on items
+  (`text`, `hidden`, `url`, `date`) with AES-256-GCM encrypted
+  values, per-item limits (30 fields, label ≤ 100 chars, value ≤
+  10,000 chars), built-in presets, and round-trip through
+  trash/restore and encrypted export. Custom fields ride the
+  existing `item:create` / `item:update` payloads (no dedicated
+  channels).
+- **Opt-in breached-password audit (HIBP k-anonymity)**: Password
+  Health can optionally check passwords against Have I Been Pwned
+  using the range API. Only the first 5 hex characters of each
+  SHA-1 hash ever leave the device; requests run in the main
+  process (`Add-Padding: true`, 10s timeout, one retry on
+  429/503, max concurrency 5), so the renderer CSP is unchanged.
+  The check never runs automatically — it requires explicit
+  confirmation — and reports compromised items with breach counts,
+  partial-failure/offline (`NETWORK_UNAVAILABLE`) warnings, and a
+  downgraded effective health grade. New channel:
+  `health:checkBreaches`, with progress pushed on
+  `health:breachProgress`.
+
 ### Documentation
 
 - [docs/DEV-ARGON2ID-NATIVE-MODULE.md](DEV-ARGON2ID-NATIVE-MODULE.md) —

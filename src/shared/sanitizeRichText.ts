@@ -33,8 +33,20 @@ const ALLOWED_ATTR = ['href', 'title', 'target', 'rel'];
 const SAFE_URI_REGEXP = /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.:_-]|$))/i;
 
 const BLOCK_TAGS = new Set([
-  'p', 'div', 'ol', 'ul', 'li', 'blockquote', 'pre',
-  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr',
+  'p',
+  'div',
+  'ol',
+  'ul',
+  'li',
+  'blockquote',
+  'pre',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'hr',
 ]);
 
 const EMPTY_TAG_REGEX = /^[\s\u00A0]*$/;
@@ -116,7 +128,23 @@ export function sanitizeRichText(html: string): string {
     ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
-    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select', 'button', 'img', 'svg', 'math', 'link', 'meta'],
+    FORBID_TAGS: [
+      'script',
+      'style',
+      'iframe',
+      'object',
+      'embed',
+      'form',
+      'input',
+      'textarea',
+      'select',
+      'button',
+      'img',
+      'svg',
+      'math',
+      'link',
+      'meta',
+    ],
   });
 
   if (!clean || clean.trim() === '') {
@@ -220,7 +248,24 @@ export function sanitizeRichTextForPaste(html: string): string {
     ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
-    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select', 'button', 'img', 'svg', 'math', 'link', 'meta', 'font'],
+    FORBID_TAGS: [
+      'script',
+      'style',
+      'iframe',
+      'object',
+      'embed',
+      'form',
+      'input',
+      'textarea',
+      'select',
+      'button',
+      'img',
+      'svg',
+      'math',
+      'link',
+      'meta',
+      'font',
+    ],
   });
 
   if (!clean || clean.trim() === '') {

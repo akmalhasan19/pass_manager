@@ -12,7 +12,6 @@ import {
   statSync,
   rmSync,
   copyFileSync,
-  readFileSync,
   writeFileSync,
 } from 'node:fs';
 import { join, basename, resolve, isAbsolute } from 'node:path';
@@ -144,7 +143,10 @@ export function listVaultMetadata(): VaultRegistryEntry[] {
  * This is used by the UI to show which vaults are accessible and which
  * have missing or corrupted database files.
  */
-export function listVaultsWithStatus(): Array<{ entry: VaultRegistryEntry; status: VaultFileStatus }> {
+export function listVaultsWithStatus(): Array<{
+  entry: VaultRegistryEntry;
+  status: VaultFileStatus;
+}> {
   const vaults = listVaults();
   const result: Array<{ entry: VaultRegistryEntry; status: VaultFileStatus }> = [];
 
@@ -347,7 +349,11 @@ function getTempPath(): string {
   return dir;
 }
 
-export async function encryptAndStoreFile(sourcePath: string, key: Buffer, vaultId: string): Promise<string> {
+export async function encryptAndStoreFile(
+  sourcePath: string,
+  key: Buffer,
+  vaultId: string,
+): Promise<string> {
   if (key.length !== KEY_BYTES) {
     throw new Error(`Key must be ${KEY_BYTES} bytes (got ${key.length})`);
   }
@@ -384,7 +390,11 @@ export async function encryptAndStoreFile(sourcePath: string, key: Buffer, vault
   });
 }
 
-export async function decryptAndRetrieveFile(storagePath: string, key: Buffer, vaultId: string): Promise<string> {
+export async function decryptAndRetrieveFile(
+  storagePath: string,
+  key: Buffer,
+  vaultId: string,
+): Promise<string> {
   if (key.length !== KEY_BYTES) {
     throw new Error(`Key must be ${KEY_BYTES} bytes (got ${key.length})`);
   }

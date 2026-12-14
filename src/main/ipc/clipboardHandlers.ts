@@ -11,6 +11,7 @@ import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import {
   writeToClipboard,
+  clearClipboard,
   getClipboardStatus,
   onClipboardStatusChange,
   cleanupClipboardService,
@@ -64,7 +65,19 @@ export function registerClipboardHandlers(): void {
     },
   );
 
-  // Clear clipboard manual
+  // Clear clipboard manual (dipanggil dari tombol "Clear now" pada status pill)
+  ipcMain.handle(IPC_CHANNELS.CLIPBOARD_CLEAR, () => {
+    try {
+      clearClipboard();
+      return { success: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      logger.error('Clipboard clear failed', { error });
+      return { success: false, error };
+    }
+  });
+
+  // Get clipboard status
   ipcMain.handle(IPC_CHANNELS.CLIPBOARD_STATUS, () => {
     return { success: true, data: getClipboardStatus() };
   });
@@ -98,6 +111,7 @@ export function registerClipboardHandlers(): void {
  */
 export function cleanupClipboardHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.CLIPBOARD_COPY);
+  ipcMain.removeHandler(IPC_CHANNELS.CLIPBOARD_CLEAR);
   ipcMain.removeHandler(IPC_CHANNELS.CLIPBOARD_STATUS);
   ipcMain.removeHandler(IPC_CHANNELS.CLIPBOARD_ON_STATUS_CHANGE);
   ipcMain.removeHandler(IPC_CHANNELS.CLIPBOARD_CLEAR_STATUS_LISTENER);

@@ -101,13 +101,15 @@ describe('KeePassXmlImporter', () => {
       expect(exampleCorp!.updatedAt).toBeGreaterThanOrEqual(exampleCorp!.createdAt);
     });
 
-    it('should handle custom fields by appending to notes', () => {
+    it('should map custom <String> entries to structured customFields', () => {
       const nationalBank = payload.items.find((i) => i.title === 'National Bank');
       expect(nationalBank).toBeDefined();
-      expect(nationalBank!.notes).toContain('CustomField1');
-      expect(nationalBank!.notes).toContain('Account #12345');
-      expect(nationalBank!.notes).toContain('CustomField2');
-      expect(nationalBank!.notes).toContain('Security Word: ocean');
+      // @Protected="True" maps to 'hidden'; plain values map to 'text'.
+      expect(nationalBank!.customFields).toEqual([
+        { label: 'CustomField1', fieldType: 'hidden', value: 'Account #12345', sortOrder: 0 },
+        { label: 'CustomField2', fieldType: 'text', value: 'Security Word: ocean', sortOrder: 1 },
+      ]);
+      expect(nationalBank!.notes).toBeNull();
     });
 
     it('should generate stable IDs for folders', () => {
@@ -132,10 +134,11 @@ describe('KeePassXmlImporter', () => {
       }
     });
 
-    it('should not have empty notes on items with custom fields', () => {
+    it('should keep custom fields structured instead of inflating notes', () => {
       const nationalBank = payload.items.find((i) => i.title === 'National Bank');
       expect(nationalBank).toBeDefined();
-      expect(nationalBank!.notes).toBeTruthy();
+      expect(nationalBank!.customFields).toHaveLength(2);
+      expect(nationalBank!.notes).toBeNull();
     });
 
     it('should have all required fields on every generated item', () => {
@@ -178,9 +181,7 @@ describe('KeePassXmlImporter', () => {
     it('should throw ImportFormatError for XML without KeePassFile root', () => {
       const xml = '<?xml version="1.0"?><NotKeePass><Data /></NotKeePass>';
       expect(() => importer.parse(xml)).toThrow(ImportFormatError);
-      expect(() => importer.parse(xml)).toThrow(
-        'Missing root element <KeePassFile>',
-      );
+      expect(() => importer.parse(xml)).toThrow('Missing root element <KeePassFile>');
     });
 
     it('should throw ImportFormatError for empty KeePassFile', () => {
@@ -195,16 +196,12 @@ describe('KeePassXmlImporter', () => {
           <Root></Root>
         </KeePassFile>`;
       expect(() => importer.parse(xml)).toThrow(ImportFormatError);
-      expect(() => importer.parse(xml)).toThrow(
-        'Missing <Root> element',
-      );
+      expect(() => importer.parse(xml)).toThrow('Missing <Root> element');
     });
 
     it('should handle empty string', () => {
       expect(() => importer.parse('')).toThrow(ImportFormatError);
-      expect(() => importer.parse('')).toThrow(
-        'Missing root element <KeePassFile>',
-      );
+      expect(() => importer.parse('')).toThrow('Missing root element <KeePassFile>');
     });
 
     it('should throw ImportFormatError for XML with invalid structure', () => {

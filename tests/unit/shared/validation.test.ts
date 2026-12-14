@@ -11,7 +11,6 @@ import {
   validateTotpSecret,
   validateTotpConfig,
   sanitizeTotpConfig,
-  isValidBase32,
 } from '../../../src/shared/validation';
 import { MAX_FIELD_LENGTHS } from '../../../src/shared/constants';
 
@@ -319,7 +318,6 @@ describe('normalizeBase32Secret', () => {
   it('handles fully padded valid secret without modification', () => {
     expect(normalizeBase32Secret('JBSWY3DP')).toBe('JBSWY3DP');
   });
-
 });
 
 describe('sanitizeBase32Secret', () => {
@@ -405,43 +403,89 @@ describe('validateTotpSecret (updated to use normalizeBase32Secret)', () => {
 
 describe('validateTotpConfig', () => {
   it('returns null for valid config with defaults', () => {
-    expect(validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30, digits: 6, algorithm: 'SHA1' })).toBeNull();
+    expect(
+      validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30, digits: 6, algorithm: 'SHA1' }),
+    ).toBeNull();
   });
 
   it('returns null for valid config with custom values', () => {
-    expect(validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 60, digits: 8, algorithm: 'SHA256' })).toBeNull();
-    expect(validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30, digits: 6, algorithm: 'SHA512' })).toBeNull();
+    expect(
+      validateTotpConfig({
+        secret: 'JBSWY3DPEB3A5X2G',
+        period: 60,
+        digits: 8,
+        algorithm: 'SHA256',
+      }),
+    ).toBeNull();
+    expect(
+      validateTotpConfig({
+        secret: 'JBSWY3DPEB3A5X2G',
+        period: 30,
+        digits: 6,
+        algorithm: 'SHA512',
+      }),
+    ).toBeNull();
   });
 
   it('rejects invalid period (zero)', () => {
-    const result = validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 0, digits: 6, algorithm: 'SHA1' });
+    const result = validateTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: 0,
+      digits: 6,
+      algorithm: 'SHA1',
+    });
     expect(result).toBe('validation.invalidOtpPeriod');
   });
 
   it('rejects invalid period (negative)', () => {
-    const result = validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: -1, digits: 6, algorithm: 'SHA1' });
+    const result = validateTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: -1,
+      digits: 6,
+      algorithm: 'SHA1',
+    });
     expect(result).toBe('validation.invalidOtpPeriod');
   });
 
   it('rejects invalid period (non-integer)', () => {
-    const result = validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30.5, digits: 6, algorithm: 'SHA1' });
+    const result = validateTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: 30.5,
+      digits: 6,
+      algorithm: 'SHA1',
+    });
     expect(result).toBe('validation.invalidOtpPeriod');
   });
 
   it('rejects invalid digits', () => {
-    const result = validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30, digits: 5, algorithm: 'SHA1' });
+    const result = validateTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: 30,
+      digits: 5,
+      algorithm: 'SHA1',
+    });
     expect(result).toBe('validation.invalidOtpDigits');
   });
 
   it('rejects invalid algorithm', () => {
-    const result = validateTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30, digits: 6, algorithm: 'SHA224' });
+    const result = validateTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: 30,
+      digits: 6,
+      algorithm: 'SHA224',
+    });
     expect(result).toBe('validation.invalidOtpAlgorithm');
   });
 });
 
 describe('sanitizeTotpConfig', () => {
   it('sanitizes and validates complete valid config', () => {
-    const result = sanitizeTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 30, digits: 6, algorithm: 'SHA1' });
+    const result = sanitizeTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: 30,
+      digits: 6,
+      algorithm: 'SHA1',
+    });
     expect(result.error).toBeNull();
     expect(result.sanitized.secret).toBe('JBSWY3DPEB3A5X2G');
     expect(result.sanitized.period).toBe(30);
@@ -458,7 +502,12 @@ describe('sanitizeTotpConfig', () => {
   });
 
   it('preserves provided custom values', () => {
-    const result = sanitizeTotpConfig({ secret: 'JBSWY3DPEB3A5X2G', period: 60, digits: 8, algorithm: 'SHA256' });
+    const result = sanitizeTotpConfig({
+      secret: 'JBSWY3DPEB3A5X2G',
+      period: 60,
+      digits: 8,
+      algorithm: 'SHA256',
+    });
     expect(result.error).toBeNull();
     expect(result.sanitized.period).toBe(60);
     expect(result.sanitized.digits).toBe(8);

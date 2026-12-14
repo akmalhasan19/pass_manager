@@ -4,6 +4,7 @@ import Sidebar from '../components/layout/Sidebar';
 import MainPanel from '../components/layout/MainPanel';
 import QuickFind from '../components/layout/QuickFind';
 import ToastContainer from '../components/ui/ToastContainer';
+import ClipboardStatusPill from '../components/ui/ClipboardStatusPill';
 import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
 import { useAutoLock } from '../hooks/useAutoLock';
@@ -33,6 +34,7 @@ export default function MainAppPage(): React.ReactElement {
       </div>
       <QuickFind />
       <ToastContainer />
+      <ClipboardStatusPill />
 
       {/* Auto-lock idle warning */}
       {isEnabled && showWarning && (

@@ -20,8 +20,14 @@ function makeItem(
     coverImage: null,
     createdAt: updatedAt - 86400000,
     updatedAt,
+    passwordUpdatedAt: null,
     isFavorite: false,
     sortOrder: 0,
+    otp: null,
+    otpSecretEncrypted: null,
+    otpPeriod: 30,
+    otpDigits: 6,
+    otpAlgorithm: 'SHA1',
     ...overrides,
   };
 }
@@ -175,6 +181,44 @@ describe('analyzeHealth', () => {
     expect(report.old).toBe(1);
     expect(report.oldPasswords).toHaveLength(1);
     expect(report.oldPasswords[0].daysSinceChange).toBe(100);
+  });
+
+  it('should use passwordUpdatedAt for age so metadata edits do not reset outdated status', () => {
+    // Item metadata was just touched (updatedAt = now), but the password
+    // itself was last changed 100 days ago -> still outdated.
+    const passwordChangedAt = now - 100 * oneDayMs;
+    const items = [makeItem('1', 'Metadata Edited', now, { passwordUpdatedAt: passwordChangedAt })];
+    const passwords = new Map([['1', 'V3ry$tr0ng!P@ss']]);
+    const report = analyzeHealth(items, passwords);
+
+    expect(report.old).toBe(1);
+    expect(report.oldPasswords).toHaveLength(1);
+    expect(report.oldPasswords[0].daysSinceChange).toBe(100);
+  });
+
+  it('should not flag a recently changed password as old even when updatedAt is old', () => {
+    // updatedAt is stale (e.g. legacy row), but the password changed 10 days ago.
+    const passwordChangedAt = now - 10 * oneDayMs;
+    const items = [
+      makeItem('1', 'Fresh Password', now - 200 * oneDayMs, {
+        passwordUpdatedAt: passwordChangedAt,
+      }),
+    ];
+    const passwords = new Map([['1', 'V3ry$tr0ng!P@ss']]);
+    const report = analyzeHealth(items, passwords);
+
+    expect(report.old).toBe(0);
+    expect(report.oldPasswords).toHaveLength(0);
+  });
+
+  it('should fall back to updatedAt when passwordUpdatedAt is null', () => {
+    const oldDate = now - 120 * oneDayMs;
+    const items = [makeItem('1', 'Legacy Item', oldDate, { passwordUpdatedAt: null })];
+    const passwords = new Map([['1', 'V3ry$tr0ng!P@ss']]);
+    const report = analyzeHealth(items, passwords);
+
+    expect(report.old).toBe(1);
+    expect(report.oldPasswords[0].daysSinceChange).toBe(120);
   });
 
   it('should not flag recently updated passwords as old', () => {

@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync } from 'node:fs';
 import {
   writeManifestFile,
   readManifestFile,

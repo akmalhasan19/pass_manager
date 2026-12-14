@@ -14,7 +14,11 @@ interface ExportDialogProps {
   activeVaultName?: string | null;
 }
 
-export default function ExportDialog({ isOpen, onClose, activeVaultName }: ExportDialogProps): React.ReactElement {
+export default function ExportDialog({
+  isOpen,
+  onClose,
+  activeVaultName,
+}: ExportDialogProps): React.ReactElement {
   const { t } = useTranslation();
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('encrypted-json');
   const [step, setStep] = useState<DialogStep>('select-format');

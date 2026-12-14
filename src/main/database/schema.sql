@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS items (
     title TEXT NOT NULL,
     username TEXT DEFAULT '',
     password_encrypted BLOB,
+    password_updated_at INTEGER,
     url TEXT DEFAULT '',
     notes_encrypted BLOB,
     emoji TEXT,
@@ -41,6 +42,30 @@ CREATE TABLE IF NOT EXISTS items (
 
 CREATE INDEX IF NOT EXISTS idx_items_folder ON items(folder_id);
 CREATE INDEX IF NOT EXISTS idx_items_favorite ON items(is_favorite);
+
+-- Password History (encrypted previous passwords per item)
+CREATE TABLE IF NOT EXISTS item_password_history (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    password_encrypted BLOB NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_history_item ON item_password_history(item_id, changed_at DESC);
+
+-- Encrypted Custom Fields (Notion-like properties per item)
+CREATE TABLE IF NOT EXISTS item_custom_fields (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    field_type TEXT NOT NULL DEFAULT 'text' CHECK (field_type IN ('text', 'hidden', 'url', 'date')),
+    value_encrypted BLOB NOT NULL,
+    sort_order INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_custom_fields_item ON item_custom_fields(item_id, sort_order ASC);
 
 -- Tags
 CREATE TABLE IF NOT EXISTS tags (
@@ -105,6 +130,8 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('default_password_numbers', 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('default_password_symbols', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('default_password_exclude_ambiguous', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('trash_auto_purge_days', '30');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '3');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('clipboardAutoClearSeconds', '45');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('globalShortcuts', '');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '4');
 
 

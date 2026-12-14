@@ -145,15 +145,21 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
 |----------|----------|-------------|
 | **Auth** | `auth:init`, `auth:unlock`, `auth:lock`, `auth:change-password`, `auth:check` | `authHandlers.ts` |
 | **Folders** | `folder:getTree`, `folder:create`, `folder:update`, `folder:move`, `folder:delete`, `folder:restore` | `folderHandlers.ts` |
-| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll` | `itemHandlers.ts` |
+| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory` | `itemHandlers.ts` |
 | **Search** | `item:search`, `item:searchByTag` | `searchHandlers.ts` |
 | **Tags** | `tag:getAll`, `tag:create`, `tag:attach`, `tag:detach`, `tag:delete` | (via itemHandlers) |
 | **Files** | `file:getByItem`, `file:attach`, `file:download`, `file:delete` | `fileHandlers.ts` |
 | **Settings** | `settings:get`, `settings:set`, `settings:getAll` | `settingsHandlers.ts` |
 | **Trash** | `trash:get`, `trash:restore`, `trash:permanent-delete`, `trash:empty`, `trash:purge` | (via itemHandlers) |
-| **Health** | `health:analyze` | `healthHandlers.ts` |
+| **Health** | `health:analyze`, `health:checkBreaches` | `healthHandlers.ts` |
+| **Clipboard** | `clipboard:copy`, `clipboard:clear`, `clipboard:status`, `clipboard:clearStatusListener` | `clipboardHandlers.ts` |
+| **Shortcuts** | `shortcut:getBindings`, `shortcut:updateBinding`, `shortcut:register`, `shortcut:unregister`, `shortcut:enabledState`, `shortcut:resetDefaults` | `shortcutHandlers.ts` |
 | **Window** | `window:minimize`, `window:maximize`, `window:close`, `window:isMaximized` | `index.ts` |
 | **Updates** | `update:check`, `update:download`, `update:quit-and-install` | `updateHandlers.ts` |
+
+Custom fields have no dedicated channels: they are carried in the
+`item:create` / `item:update` payloads and returned decrypted by
+`item:getById` / `item:getAll`.
 
 ### Push Events (`ipcRenderer.on` / `webContents.send`)
 
@@ -166,8 +172,13 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
 | `update:download-progress` | Main → Renderer | Download progress % |
 | `update:downloaded` | Main → Renderer | Ready to install |
 | `update:error` | Main → Renderer | Update failure |
+| `health:breachProgress` | Main → Renderer | HIBP breach-check progress (`{ completed, total }` unique prefixes) |
+| `clipboard:onStatusChange` | Main → Renderer | Secure-clipboard auto-clear countdown status |
+| `shortcut:action` | Main → Renderer | Global shortcut triggered (action name) |
 
 ## Database Schema
+
+Current schema version: **v4** (tracked in `settings.schema_version`).
 
 ```
 folders ───────────┐
@@ -182,11 +193,29 @@ items ─────────────┐
   folder_id (FK) ──┘
   title, username
   password_encrypted (BLOB)
+  password_updated_at (v4: last password change; backfilled from
+    updated_at during the v3 → v4 migration; drives password-age audit)
   url
   notes_encrypted (BLOB)
   emoji, cover_image
   is_favorite, sort_order
   created_at, updated_at
+  (OTP columns from v2/v3: otp_secret encrypted, otp_period,
+   otp_digits, otp_algorithm)
+
+item_password_history (v4) ──┐
+  id (PK)                   │
+  item_id (FK CASCADE) ─────┘── items
+  password_encrypted (BLOB, AES-256-GCM; max 20 entries per item)
+  changed_at
+
+item_custom_fields (v4) ─────┐
+  id (PK)                    │
+  item_id (FK CASCADE) ──────┘── items
+  label
+  field_type ('text' | 'hidden' | 'url' | 'date')
+  value_encrypted (BLOB, AES-256-GCM)
+  sort_order, created_at, updated_at
 
 tags
   id (PK), name (UNIQUE), color
@@ -212,6 +241,7 @@ trash
 
 settings
   key (PK), value
+  (v4 seeds `clipboardAutoClearSeconds=45` and `globalShortcuts=''`)
 
 auth_metadata (stored as auth.json, not in DB)
   salt, kdf_algorithm, kdf_iterations, verificationHash, createdAt

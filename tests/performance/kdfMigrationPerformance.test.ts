@@ -31,23 +31,20 @@ import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { IPC_CHANNELS } from '@shared/ipcChannels';
-import {
-  registerAuthHandlers,
-  clearKeys,
-  getMasterKey,
-} from '@main/ipc/authHandlers';
+import { registerAuthHandlers, clearKeys, getMasterKey } from '@main/ipc/authHandlers';
 import { registerVaultHandlers } from '@main/ipc/vaultHandlers';
 import { registerItemHandlers } from '@main/ipc/itemHandlers';
 import { registerFolderHandlers } from '@main/ipc/folderHandlers';
-import { closeDatabase, initializeSqlJs, getActiveVaultId, getDatabase } from '@main/database/connection';
+import {
+  closeDatabase,
+  initializeSqlJs,
+  getActiveVaultId,
+  getDatabase,
+} from '@main/database/connection';
 import { invalidateRegistryCache } from '@main/file-system/vaultRegistry';
 import { readVaultAuthMetadata } from '@main/file-system/vaultAuthStorage';
 import { deriveKeyPBKDF2, KEY_BYTES } from '@main/crypto/keyDerivation';
-import {
-  PBKDF2Engine,
-  Argon2idEngine,
-  type KdfParams,
-} from '@main/crypto/kdfEngine';
+import { PBKDF2Engine, Argon2idEngine, type KdfParams } from '@main/crypto/kdfEngine';
 import { encryptString } from '@main/crypto/encryption';
 import { initArgon2idEngine } from '@main/crypto/argon2id';
 import { ItemRepository } from '@main/database/repositories/ItemRepository';
@@ -73,10 +70,7 @@ vi.mock('electron', () => ({
     getAppPath: () => process.cwd(),
   },
   ipcMain: {
-    handle: (
-      channel: string,
-      handler: (_event: unknown, ...args: unknown[]) => unknown,
-    ) => {
+    handle: (channel: string, handler: (_event: unknown, ...args: unknown[]) => unknown) => {
       ipcHandlers.set(channel, handler);
     },
     on: vi.fn(),
@@ -146,10 +140,10 @@ function teardownTestData(): void {
 }
 
 async function createVault(name: string): Promise<{ vaultId: string; databasePath: string }> {
-  const result = await invokeIpc<IpcResult<VaultCreateResult>>(
-    IPC_CHANNELS.VAULT_CREATE,
-    { name, masterPassword: MASTER_PASSWORD },
-  );
+  const result = await invokeIpc<IpcResult<VaultCreateResult>>(IPC_CHANNELS.VAULT_CREATE, {
+    name,
+    masterPassword: MASTER_PASSWORD,
+  });
   expect(result.success).toBe(true);
   return { vaultId: result.data!.id, databasePath: result.data!.databasePath };
 }
@@ -362,10 +356,7 @@ describe('5.5.2 — Migration benchmark: 1,000 items end-to-end', () => {
       for (let i = 0; i < count; i++) {
         const id = `perf-item-${i.toString().padStart(5, '0')}`;
         const password = encryptString(`Password-${i}-secret!`, masterKey!);
-        const notes = encryptString(
-          `Notes for item ${i}: ${'lorem ipsum '.repeat(8)}`,
-          masterKey!,
-        );
+        const notes = encryptString(`Notes for item ${i}: ${'lorem ipsum '.repeat(8)}`, masterKey!);
         stmt.run([
           id,
           folderId,
@@ -404,9 +395,7 @@ describe('5.5.2 — Migration benchmark: 1,000 items end-to-end', () => {
     const beforeFileSize = statSync(databasePath).size;
 
     const migrateStart = Date.now();
-    const result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-      IPC_CHANNELS.AUTH_MIGRATE_KDF,
-    );
+    const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
     const migrateDuration = elapsed(migrateStart);
 
     expect(result.success).toBe(true);
@@ -450,9 +439,7 @@ describe('5.5.2 — Migration benchmark: 1,000 items end-to-end', () => {
     }, 5);
 
     try {
-      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(result.success).toBe(true);
     } finally {
       clearInterval(sampler);
@@ -494,9 +481,7 @@ describe('5.5.2 — Migration benchmark: 1,000 items end-to-end', () => {
     // The in-memory master key must still allow reading items through
     // the standard IPC surface. This is the read-back the migration
     // handler is supposed to keep working without an extra unlock.
-    const listResult = await invokeIpc<IpcResult<Array<{ id: string }>>>(
-      IPC_CHANNELS.ITEM_GET_ALL,
-    );
+    const listResult = await invokeIpc<IpcResult<Array<{ id: string }>>>(IPC_CHANNELS.ITEM_GET_ALL);
     expect(listResult.success).toBe(true);
     expect(listResult.data?.length).toBe(10);
 
@@ -587,9 +572,7 @@ describe('5.5.3 — Migration with large attachments (no OOM)', () => {
     const migrateStart = Date.now();
     let migrateResult: IpcResult<MigrateKdfResult> | undefined;
     try {
-      migrateResult = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      migrateResult = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
     } finally {
       clearInterval(sampler);
     }
@@ -637,9 +620,7 @@ describe('5.5.3 — Migration with large attachments (no OOM)', () => {
     expect(existsSync(expectedFiles)).toBe(true);
     const beforeAttachmentSize = statSync(expectedFiles).size;
 
-    const result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-      IPC_CHANNELS.AUTH_MIGRATE_KDF,
-    );
+    const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
     expect(result.success).toBe(true);
 
     // The attachment file must still exist and its size must be
@@ -682,11 +663,7 @@ describe('5.5.3 — Migration with large attachments (no OOM)', () => {
       );
     }
 
-    const databasePath = join(
-      testDataDir,
-      'vaults',
-      `vault-${vaultId}.db`,
-    );
+    const databasePath = join(testDataDir, 'vaults', `vault-${vaultId}.db`);
     const databaseSize = statSync(databasePath).size;
 
     const baselineHeap = process.memoryUsage().heapUsed;
@@ -697,9 +674,7 @@ describe('5.5.3 — Migration with large attachments (no OOM)', () => {
     }, 5);
 
     try {
-      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(result.success).toBe(true);
     } finally {
       clearInterval(sampler);
@@ -752,9 +727,7 @@ describe('5.5.3 — Migration with large attachments (no OOM)', () => {
 
     let result: IpcResult<MigrateKdfResult> | undefined;
     try {
-      result = await invokeIpc<IpcResult<MigrateKdfResult>>(
-        IPC_CHANNELS.AUTH_MIGRATE_KDF,
-      );
+      result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
     } finally {
       clearInterval(sampler);
     }

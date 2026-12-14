@@ -208,6 +208,63 @@
           "minimum": 0,
           "description": "Unix timestamp in milliseconds when the item was last updated."
         },
+        "passwordUpdatedAt": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Unix timestamp in milliseconds when the password was last changed, or null if no password is set. Absent in older v1 exports."
+        },
+        "passwordHistory": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["passwordEncrypted", "changedAt"],
+            "additionalProperties": false,
+            "properties": {
+              "passwordEncrypted": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Base64-encoded AES-256-GCM encrypted previous password blob."
+              },
+              "changedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Unix timestamp in milliseconds when this password stopped being current."
+              }
+            }
+          },
+          "description": "Encrypted previous passwords for this item (newest first). Absent in older v1 exports."
+        },
+        "customFields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "fieldType", "valueEncrypted", "sortOrder"],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "description": "Display label for the custom field (plaintext metadata)."
+              },
+              "fieldType": {
+                "type": "string",
+                "enum": ["text", "hidden", "url", "date"],
+                "description": "Custom field type."
+              },
+              "valueEncrypted": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Base64-encoded AES-256-GCM encrypted field value blob."
+              },
+              "sortOrder": {
+                "type": "integer",
+                "description": "Display sort order of the field within the item."
+              }
+            }
+          },
+          "description": "Encrypted custom fields for this item (in display order). Absent in older v1 exports."
+        },
         "isFavorite": {
           "type": "boolean",
           "description": "Whether this item is marked as a favorite."

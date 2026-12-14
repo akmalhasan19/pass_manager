@@ -106,12 +106,69 @@ export function validateShortcut(shortcut: string): ShortcutValidation {
 
   // Valid key names
   const validKeys = new Set([
-    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-    'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-    'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
-    'Backspace', 'Delete', 'Enter', 'Escape', 'Home', 'End', 'Insert',
-    'PageUp', 'PageDown', 'Space', 'Tab', 'Up', 'Down', 'Left', 'Right',
+    'A',
+    'B',
+    'C',
+    'D',
+    'E',
+    'F',
+    'G',
+    'H',
+    'I',
+    'J',
+    'K',
+    'L',
+    'M',
+    'N',
+    'O',
+    'P',
+    'Q',
+    'R',
+    'S',
+    'T',
+    'U',
+    'V',
+    'W',
+    'X',
+    'Y',
+    'Z',
+    '0',
+    '1',
+    '2',
+    '3',
+    '4',
+    '5',
+    '6',
+    '7',
+    '8',
+    '9',
+    'F1',
+    'F2',
+    'F3',
+    'F4',
+    'F5',
+    'F6',
+    'F7',
+    'F8',
+    'F9',
+    'F10',
+    'F11',
+    'F12',
+    'Backspace',
+    'Delete',
+    'Enter',
+    'Escape',
+    'Home',
+    'End',
+    'Insert',
+    'PageUp',
+    'PageDown',
+    'Space',
+    'Tab',
+    'Up',
+    'Down',
+    'Left',
+    'Right',
   ]);
 
   if (!validKeys.has(lastPart)) {
@@ -224,6 +281,51 @@ export function updateShortcutBinding(
  */
 export function getShortcutBindings(): ShortcutMap {
   return { ...state.currentBindings };
+}
+
+/**
+ * Apply a partial set of bindings (e.g. loaded from persisted settings).
+ * Entries with unknown actions, invalid accelerators, or an accelerator
+ * already bound to another action are skipped. Does not (un)register
+ * OS-level shortcuts; call `registerShortcuts` afterwards when needed.
+ *
+ * @returns The resulting bindings.
+ */
+export function setShortcutBindings(bindings: Partial<ShortcutMap>): ShortcutMap {
+  for (const [action, accelerator] of Object.entries(bindings)) {
+    if (!(action in DEFAULT_SHORTCUTS)) {
+      continue;
+    }
+    if (typeof accelerator !== 'string') {
+      continue;
+    }
+    if (!validateShortcut(accelerator).valid) {
+      continue;
+    }
+    const typedAction = action as ShortcutAction;
+    const conflict = (Object.entries(state.currentBindings) as [ShortcutAction, string][]).some(
+      ([other, bound]) => other !== typedAction && bound === accelerator,
+    );
+    if (conflict) {
+      continue;
+    }
+    state.currentBindings[typedAction] = accelerator;
+  }
+  return getShortcutBindings();
+}
+
+/**
+ * Restore all bindings to the platform defaults.
+ * Re-registers OS-level shortcuts when they are currently active.
+ *
+ * @returns The resulting (default) bindings.
+ */
+export function resetShortcutBindings(): ShortcutMap {
+  state.currentBindings = { ...DEFAULT_SHORTCUTS };
+  if (state.registered && state.handler) {
+    registerShortcuts(state.handler);
+  }
+  return getShortcutBindings();
 }
 
 /**

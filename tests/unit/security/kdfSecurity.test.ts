@@ -175,10 +175,7 @@ describe('5.4.1 — Salt is cryptographically random for every migration', () =>
         getAppPath: () => process.cwd(),
       },
       ipcMain: {
-        handle: (
-          channel: string,
-          handler: (_event: unknown, ...args: unknown[]) => unknown,
-        ) => {
+        handle: (channel: string, handler: (_event: unknown, ...args: unknown[]) => unknown) => {
           ipcHandlers.set(channel, handler);
         },
         on: vi.fn(),
@@ -200,19 +197,15 @@ describe('5.4.1 — Salt is cryptographically random for every migration', () =>
 
     const ipcHandlers = new Map<string, (_event: unknown, ...args: unknown[]) => unknown>();
     try {
-      const { registerAuthHandlers, clearKeys, lockCurrentVault } = await import(
-        '../../../src/main/ipc/authHandlers'
-      );
+      const { registerAuthHandlers, clearKeys, lockCurrentVault } =
+        await import('../../../src/main/ipc/authHandlers');
       const { registerVaultHandlers } = await import('../../../src/main/ipc/vaultHandlers');
-      const { closeDatabase, initializeSqlJs, getActiveVaultId } = await import(
-        '../../../src/main/database/connection'
-      );
-      const { invalidateRegistryCache } = await import(
-        '../../../src/main/file-system/vaultRegistry'
-      );
-      const { readVaultAuthMetadata } = await import(
-        '../../../src/main/file-system/vaultAuthStorage'
-      );
+      const { closeDatabase, initializeSqlJs, getActiveVaultId } =
+        await import('../../../src/main/database/connection');
+      const { invalidateRegistryCache } =
+        await import('../../../src/main/file-system/vaultRegistry');
+      const { readVaultAuthMetadata } =
+        await import('../../../src/main/file-system/vaultAuthStorage');
       const { IPC_CHANNELS } = await import('../../../src/shared/ipcChannels');
       const { initArgon2idEngine } = await import('../../../src/main/crypto/argon2id');
 
@@ -222,10 +215,10 @@ describe('5.4.1 — Salt is cryptographically random for every migration', () =>
       await initArgon2idEngine();
 
       const masterPassword = 'Migration-Salt-Test-P@ssword!';
-      const createResult = (await ipcHandlers.get(IPC_CHANNELS.VAULT_CREATE)!(
-        null,
-        { name: 'Salt Rotation Vault', masterPassword },
-      )) as { success: boolean; data?: { id: string } };
+      const createResult = (await ipcHandlers.get(IPC_CHANNELS.VAULT_CREATE)!(null, {
+        name: 'Salt Rotation Vault',
+        masterPassword,
+      })) as { success: boolean; data?: { id: string } };
       expect(createResult.success).toBe(true);
       const vaultId = createResult.data!.id;
 
@@ -274,7 +267,9 @@ describe('5.4.1 — Salt is cryptographically random for every migration', () =>
       vi.resetModules();
       clearDirectory(testDataDir);
     }
-  });
+    // Two real Argon2id migrations exceed the default 5s test timeout when
+    // the full suite runs test files in parallel under CPU load.
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -330,9 +325,8 @@ describe('5.4.2 — Argon2id and PBKDF2 produce distinct keys for the same input
     // Use the keyDerivation façade so we exercise the same code path the
     // migration handler uses, then assert that the verification hash
     // produced by PBKDF2 and Argon2id differ.
-    const { deriveMasterKey, hashKeyForVerification } = await import(
-      '../../../src/main/crypto/keyDerivation'
-    );
+    const { deriveMasterKey, hashKeyForVerification } =
+      await import('../../../src/main/crypto/keyDerivation');
 
     const salt = randomBytes(32);
     const password = 'verify-distinct-derivation-key';

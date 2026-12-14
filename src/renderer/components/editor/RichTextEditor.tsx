@@ -7,7 +7,11 @@ import LinkExtension from '@tiptap/extension-link';
 import CodeBlock from '@tiptap/extension-code-block';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
-import { sanitizeRichText, sanitizeRichTextForPaste, MAX_RICH_TEXT_LENGTH } from '../../../shared/sanitizeRichText';
+import {
+  sanitizeRichText,
+  sanitizeRichTextForPaste,
+  MAX_RICH_TEXT_LENGTH,
+} from '../../../shared/sanitizeRichText';
 import MarkdownToolbar from './MarkdownToolbar';
 import SlashCommandMenu from './SlashCommandMenu';
 import type { Command } from './SlashCommandMenu';
@@ -112,9 +116,7 @@ export default function RichTextEditor({
           preventDefault: () => void;
         };
 
-        const isCtrlShiftV =
-          (evt.ctrlKey || evt.metaKey) && evt.shiftKey &&
-          !evt.altKey;
+        const isCtrlShiftV = (evt.ctrlKey || evt.metaKey) && evt.shiftKey && !evt.altKey;
         const shouldPastePlain = isCtrlShiftV || pasteModeRef.current === 'plain';
 
         if (shouldPastePlain) {
@@ -170,7 +172,8 @@ export default function RichTextEditor({
               break;
             }
             const grAttrs = Array.from(node.attributes).some(
-              (a) => /^data-gr-/i.test(a.name) || /^data-lt-/i.test(a.name) || /^gramm$/i.test(a.name),
+              (a) =>
+                /^data-gr-/i.test(a.name) || /^data-lt-/i.test(a.name) || /^gramm$/i.test(a.name),
             );
             if (grAttrs) {
               needsCleanup = true;
@@ -186,7 +189,18 @@ export default function RichTextEditor({
         editor.commands.setContent(sanitized);
       }
     });
-    observer.observe(editorEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-gr-cs-loaded', 'data-new-gr-cs-loaded', 'data-gr-id', 'data-lt-tmp-id', 'gramm'] });
+    observer.observe(editorEl, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        'data-gr-cs-loaded',
+        'data-new-gr-cs-loaded',
+        'data-gr-id',
+        'data-lt-tmp-id',
+        'gramm',
+      ],
+    });
     return () => observer.disconnect();
   }, [editor, editable]);
 
@@ -199,9 +213,10 @@ export default function RichTextEditor({
     if (content && currentSanitized === content) return;
 
     try {
-      const truncated = content && content.length > MAX_RICH_TEXT_LENGTH
-        ? content.slice(0, MAX_RICH_TEXT_LENGTH)
-        : content;
+      const truncated =
+        content && content.length > MAX_RICH_TEXT_LENGTH
+          ? content.slice(0, MAX_RICH_TEXT_LENGTH)
+          : content;
       const sanitizedContent = truncated ? sanitizeRichText(truncated) : '';
       if (sanitizedContent) {
         editor.commands.setContent(sanitizedContent);

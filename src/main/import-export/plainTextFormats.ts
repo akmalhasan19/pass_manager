@@ -1,8 +1,4 @@
-import type {
-  PlainTextExportItem,
-  PlainTextExportItemRich,
-  CsvColumn,
-} from '@shared/types';
+import type { PlainTextExportItem, PlainTextExportItemRich, CsvColumn } from '@shared/types';
 import { CSV_COLUMNS } from '@shared/types';
 
 export function escapeCsvField(field: string): string {
@@ -12,10 +8,7 @@ export function escapeCsvField(field: string): string {
 
   const str = String(field);
   const needsQuoting =
-    str.includes(',') ||
-    str.includes('"') ||
-    str.includes('\n') ||
-    str.includes('\r');
+    str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r');
 
   if (!needsQuoting) {
     return str;
@@ -186,9 +179,9 @@ export function csvToItems(csv: string): PlainTextExportItem[] {
     const title = fields[columnMap.get('title')!] ?? '';
     const username = fields[columnMap.get('username')!] ?? '';
     const password = fields[columnMap.get('password')!] ?? '';
-    const url = columnMap.has('url') ? fields[columnMap.get('url')!] ?? '' : '';
-    const notes = columnMap.has('notes') ? fields[columnMap.get('notes')!] ?? '' : '';
-    const tagsStr = columnMap.has('tags') ? fields[columnMap.get('tags')!] ?? '' : '';
+    const url = columnMap.has('url') ? (fields[columnMap.get('url')!] ?? '') : '';
+    const notes = columnMap.has('notes') ? (fields[columnMap.get('notes')!] ?? '') : '';
+    const tagsStr = columnMap.has('tags') ? (fields[columnMap.get('tags')!] ?? '') : '';
     const tags = tagsStr
       .split(';')
       .map((t) => t.trim())
@@ -200,10 +193,7 @@ export function csvToItems(csv: string): PlainTextExportItem[] {
   return items;
 }
 
-export function itemsToJsonPlain(
-  items: PlainTextExportItemRich[],
-  pretty: boolean = true,
-): string {
+export function itemsToJsonPlain(items: PlainTextExportItemRich[], pretty: boolean = true): string {
   return pretty ? JSON.stringify(items, null, 2) : JSON.stringify(items);
 }
 

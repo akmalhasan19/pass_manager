@@ -1,10 +1,6 @@
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { secureClear } from '../../shared/secureMemory';
-import {
-  deriveKeyArgon2id as argon2idDerive,
-  initArgon2idEngine,
-  isArgon2idAvailable,
-} from './argon2id';
+import { deriveKeyArgon2id as argon2idDerive } from './argon2id';
 import {
   PBKDF2Engine,
   Argon2idEngine,
@@ -23,7 +19,12 @@ export const DEFAULT_PBKDF2_ITERATIONS = 600000;
 export const PBKDF2_DIGEST = 'sha512';
 
 export { KDFEngine, Argon2idEngine, PBKDF2Engine, KdfAlgorithm };
-export type { KeyDerivationResult, KeyDerivationResultWithFallback, KdfEngineParams as KdfParams, Argon2idParams };
+export type {
+  KeyDerivationResult,
+  KeyDerivationResultWithFallback,
+  KdfEngineParams as KdfParams,
+  Argon2idParams,
+};
 
 export function generateSalt(length: number = SALT_BYTES): Buffer {
   return randomBytes(length);
@@ -121,6 +122,7 @@ function getEngineForParams(params: KdfEngineParams): KDFEngine {
       return new Argon2idEngine();
     default: {
       const _exhaustive: never = params;
+      void _exhaustive;
       throw new Error(`Unknown KDF algorithm: ${(params as { algorithm: string }).algorithm}`);
     }
   }

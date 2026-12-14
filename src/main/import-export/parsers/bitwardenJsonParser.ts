@@ -8,7 +8,7 @@ import {
   ImportParseError,
   type Importer,
 } from '../importer';
-import type { ImportFormat, ImportPayload } from '../../../shared/types';
+import type { CustomFieldInput, ImportFormat, ImportPayload } from '../../../shared/types';
 
 interface BitwardenUri {
   match?: number | null;
@@ -72,15 +72,24 @@ function extractUrl(item: BitwardenItem): string {
   return '';
 }
 
-function extractCustomFields(item: BitwardenItem): string[] {
+/**
+ * Maps Bitwarden `fields[]` to structured custom fields instead of folding
+ * them into notes: type 1 (hidden/text in Bitwarden) becomes `'hidden'`,
+ * every other type becomes `'text'`.
+ */
+function extractCustomFields(item: BitwardenItem): CustomFieldInput[] {
   if (!item.fields || item.fields.length === 0) return [];
-  const parts: string[] = [];
+  const customFields: CustomFieldInput[] = [];
   for (const field of item.fields) {
-    if (field.name && field.value) {
-      parts.push(`${field.name}: ${field.value}`);
-    }
+    if (!field.name) continue;
+    customFields.push({
+      label: field.name,
+      fieldType: field.type === 1 ? 'hidden' : 'text',
+      value: typeof field.value === 'string' ? field.value : '',
+      sortOrder: customFields.length,
+    });
   }
-  return parts;
+  return customFields;
 }
 
 function extractTotpNote(item: BitwardenItem): string | null {
@@ -95,11 +104,8 @@ function buildNotes(item: BitwardenItem): string | null {
     parts.push(item.notes);
   }
 
-  const customParts = extractCustomFields(item);
-  if (customParts.length > 0) {
-    parts.push('--- Custom Fields ---');
-    parts.push(...customParts);
-  }
+  // Custom fields are mapped to structured ImportItem.customFields in the
+  // parse loop, not folded into notes.
 
   const totpNote = extractTotpNote(item);
   if (totpNote) {
@@ -139,9 +145,7 @@ export class BitwardenJsonImporter implements Importer {
     }
 
     if (!Array.isArray(parsed.items)) {
-      throw new ImportFormatError(
-        'Not a valid Bitwarden JSON file. Missing "items" array.',
-      );
+      throw new ImportFormatError('Not a valid Bitwarden JSON file. Missing "items" array.');
     }
 
     const payload = createImportPayload();
@@ -172,14 +176,14 @@ export class BitwardenJsonImporter implements Importer {
 
       if (bwItem.deletedDate) continue;
 
-      const folderId = bwItem.folderId
-        ? folderMap.get(bwItem.folderId) || ''
-        : '';
+      const folderId = bwItem.folderId ? folderMap.get(bwItem.folderId) || '' : '';
 
       const itemId = bwItem.id || nanoid();
 
       const createdAt = parseTimestamp(bwItem.creationDate);
       const updatedAt = parseTimestamp(bwItem.revisionDate);
+
+      const customFields = extractCustomFields(bwItem);
 
       payload.items.push(
         createImportItem({
@@ -197,6 +201,7 @@ export class BitwardenJsonImporter implements Importer {
           isFavorite: bwItem.favorite === true,
           sortOrder: 0,
           tagIds: [],
+          ...(customFields.length > 0 ? { customFields } : {}),
         }),
       );
     }

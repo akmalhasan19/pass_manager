@@ -11,7 +11,15 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync } from 'node:fs';
+import {
+  writeFileSync,
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  statSync,
+  readFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import * as v8 from 'node:v8';
 import { randomBytes } from 'node:crypto';
@@ -39,7 +47,10 @@ function generateProbe(): string {
  * without loading the probe back into the test process heap.
  */
 function writeProbeToFile(probe: string): string {
-  const path = join(TEST_DATA_DIR, `regression-probe-${Date.now()}-${randomBytes(4).toString('hex')}.txt`);
+  const path = join(
+    TEST_DATA_DIR,
+    `regression-probe-${Date.now()}-${randomBytes(4).toString('hex')}.txt`,
+  );
   writeFileSync(path, probe, 'utf-8');
   return path;
 }

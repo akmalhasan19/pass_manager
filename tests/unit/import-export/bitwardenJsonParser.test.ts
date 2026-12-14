@@ -117,18 +117,24 @@ describe('BitwardenJsonImporter', () => {
       expect(portal!.notes).toContain('JBSWY3DPEHPK3PXP');
     });
 
-    it('should append custom fields to notes', () => {
+    it('should map custom fields to structured customFields instead of notes', () => {
       const portal = payload.items.find((i) => i.title === 'Company Portal');
       expect(portal).toBeDefined();
-      expect(portal!.notes).toContain('Employee ID');
-      expect(portal!.notes).toContain('EMP-001234');
+      // Bitwarden field type 1 maps to 'hidden'.
+      expect(portal!.customFields).toEqual([
+        { label: 'Employee ID', fieldType: 'hidden', value: 'EMP-001234', sortOrder: 0 },
+      ]);
+      expect(portal!.notes).not.toContain('Employee ID');
     });
 
     it('should handle items with custom fields but no original notes', () => {
       const wifi = payload.items.find((i) => i.title === 'Wi-Fi Password');
       expect(wifi).toBeDefined();
-      expect(wifi!.notes).toContain('SSID');
-      expect(wifi!.notes).toContain('MyHomeNetwork');
+      // Bitwarden non-hidden field types map to 'text'; notes stay null.
+      expect(wifi!.customFields).toEqual([
+        { label: 'SSID', fieldType: 'text', value: 'MyHomeNetwork', sortOrder: 0 },
+      ]);
+      expect(wifi!.notes).toBeNull();
     });
 
     it('should parse timestamps for items', () => {
@@ -149,14 +155,15 @@ describe('BitwardenJsonImporter', () => {
       expect(oldAccount).toBeUndefined();
     });
 
-    it('should not have empty notes on items with custom fields or TOTP', () => {
+    it('should keep TOTP in notes while custom fields stay structured', () => {
       const portal = payload.items.find((i) => i.title === 'Company Portal');
       expect(portal).toBeDefined();
       expect(portal!.notes).toBeTruthy();
 
       const wifi = payload.items.find((i) => i.title === 'Wi-Fi Password');
       expect(wifi).toBeDefined();
-      expect(wifi!.notes).toBeTruthy();
+      expect(wifi!.notes).toBeNull();
+      expect(wifi!.customFields).toHaveLength(1);
     });
 
     it('should have null notes on items with no notes, fields, or TOTP', () => {
@@ -211,17 +218,13 @@ describe('BitwardenJsonImporter', () => {
     it('should throw ImportFormatError for encrypted Bitwarden JSON', () => {
       const encryptedJson = JSON.stringify({ encrypted: true, items: [] });
       expect(() => importer.parse(encryptedJson)).toThrow(ImportFormatError);
-      expect(() => importer.parse(encryptedJson)).toThrow(
-        'encrypted Bitwarden JSON',
-      );
+      expect(() => importer.parse(encryptedJson)).toThrow('encrypted Bitwarden JSON');
     });
 
     it('should throw ImportFormatError for JSON without items array', () => {
       const badJson = JSON.stringify({ encrypted: false });
       expect(() => importer.parse(badJson)).toThrow(ImportFormatError);
-      expect(() => importer.parse(badJson)).toThrow(
-        'Missing "items" array',
-      );
+      expect(() => importer.parse(badJson)).toThrow('Missing "items" array');
     });
 
     it('should throw ImportFormatError for non-object root', () => {
@@ -237,9 +240,7 @@ describe('BitwardenJsonImporter', () => {
     it('should throw ImportFormatError for empty items array', () => {
       const emptyJson = JSON.stringify({ encrypted: false, items: [] });
       expect(() => importer.parse(emptyJson)).toThrow(ImportFormatError);
-      expect(() => importer.parse(emptyJson)).toThrow(
-        'No importable data found',
-      );
+      expect(() => importer.parse(emptyJson)).toThrow('No importable data found');
     });
 
     it('should handle empty string', () => {

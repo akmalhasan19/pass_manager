@@ -2,6 +2,7 @@ import {
   Folder,
   Item,
   ItemDecrypted,
+  CustomFieldInput,
   TotpConfig,
   Tag,
   Attachment,
@@ -9,6 +10,8 @@ import {
   AppSettings,
   SearchResultItem,
   HealthReport,
+  PasswordHistoryEntryDecrypted,
+  BreachCheckReport,
   ImportFormat,
   ImportDialogResult,
   ImportPayload,
@@ -23,26 +26,44 @@ export type IpcResult<T> = { success: boolean; data: T; error?: string };
 
 export interface ElectronAuthAPI {
   init(masterPassword: string, vaultId?: string): Promise<IpcResult<void> & { vaultId?: string }>;
-  unlock(masterPassword: string, vaultId?: string): Promise<IpcResult<void> & { vaultId?: string; needsMigration?: boolean; argon2idUnavailable?: boolean }>;
+  unlock(
+    masterPassword: string,
+    vaultId?: string,
+  ): Promise<
+    IpcResult<void> & { vaultId?: string; needsMigration?: boolean; argon2idUnavailable?: boolean }
+  >;
   lock(): Promise<IpcResult<void>>;
-  changePassword(oldPassword: string, newPassword: string, vaultId?: string): Promise<IpcResult<void>>;
+  changePassword(
+    oldPassword: string,
+    newPassword: string,
+    vaultId?: string,
+  ): Promise<IpcResult<void>>;
   check(): Promise<{ initialized: boolean; vaultId?: string | null; vaultName?: string | null }>;
-  migrateKdf(): Promise<IpcResult<void> & {
-    fallbackOccurred?: boolean;
-    fallbackReason?: string;
-    fallbackToPbkdf2?: boolean;
-    /** True if the pre-migration backup file is still on disk after a failure. */
-    backupAvailable?: boolean;
-    /** Absolute path of the pre-migration backup file (if available). */
-    backupPath?: string;
-    /** Absolute path of the live vault file (if available). */
-    vaultPath?: string;
-    /** Human-readable manual-recovery instructions for the user. */
-    manualRecoveryInstructions?: string;
-    /** Stage of the migration pipeline that failed (for diagnostics). */
-    failureStage?: string;
-  }>;
-  getKdfStatus(): Promise<IpcResult<{ vaultId: string | null; kdfAlgorithm: 'pbkdf2' | 'argon2id' | null; argon2idAvailable: boolean; needsMigration: boolean }>>;
+  migrateKdf(): Promise<
+    IpcResult<void> & {
+      fallbackOccurred?: boolean;
+      fallbackReason?: string;
+      fallbackToPbkdf2?: boolean;
+      /** True if the pre-migration backup file is still on disk after a failure. */
+      backupAvailable?: boolean;
+      /** Absolute path of the pre-migration backup file (if available). */
+      backupPath?: string;
+      /** Absolute path of the live vault file (if available). */
+      vaultPath?: string;
+      /** Human-readable manual-recovery instructions for the user. */
+      manualRecoveryInstructions?: string;
+      /** Stage of the migration pipeline that failed (for diagnostics). */
+      failureStage?: string;
+    }
+  >;
+  getKdfStatus(): Promise<
+    IpcResult<{
+      vaultId: string | null;
+      kdfAlgorithm: 'pbkdf2' | 'argon2id' | null;
+      argon2idAvailable: boolean;
+      needsMigration: boolean;
+    }>
+  >;
   // SECURITY: Remove all IPC listeners to prevent lingering references on lock
   cleanupListeners(): void;
 }
@@ -74,6 +95,7 @@ export interface ElectronItemsAPI {
       emoji?: string | null;
       coverImage?: string | null;
       otpConfig?: TotpConfig | null;
+      customFields?: CustomFieldInput[];
     },
   ): Promise<IpcResult<ItemDecrypted>>;
   update(
@@ -89,6 +111,7 @@ export interface ElectronItemsAPI {
       isFavorite?: boolean;
       sortOrder?: number;
       otpConfig?: TotpConfig | null;
+      customFields?: CustomFieldInput[];
     },
   ): Promise<IpcResult<ItemDecrypted | null>>;
   delete(id: string): Promise<IpcResult<void>>;
@@ -96,6 +119,9 @@ export interface ElectronItemsAPI {
   toggleFavorite(id: string): Promise<IpcResult<ItemDecrypted | null>>;
   search(query: string): Promise<IpcResult<Item[]>>;
   searchByTag(tagId: string): Promise<IpcResult<Item[]>>;
+  getPasswordHistory(itemId: string): Promise<IpcResult<PasswordHistoryEntryDecrypted[]>>;
+  restorePasswordHistory(itemId: string, historyId: string): Promise<IpcResult<ItemDecrypted>>;
+  clearPasswordHistory(itemId: string): Promise<IpcResult<void>>;
 }
 
 export interface ElectronTagsAPI {
@@ -109,7 +135,9 @@ export interface ElectronTagsAPI {
 export interface ElectronFilesAPI {
   getByItem(itemId: string): Promise<IpcResult<Attachment[]>>;
   attach(itemId: string, filePath: string): Promise<IpcResult<Attachment>>;
-  download(attachmentId: string): Promise<IpcResult<{ filePath: string; fileName: string; mimeType: string }>>;
+  download(
+    attachmentId: string,
+  ): Promise<IpcResult<{ filePath: string; fileName: string; mimeType: string }>>;
   delete(attachmentId: string): Promise<IpcResult<Attachment | null>>;
 }
 
@@ -151,6 +179,7 @@ export interface ElectronShortcutsAPI {
   enabledState(locked: boolean): Promise<{ success: boolean }>;
   onAction(callback: (action: { action: string }) => void): void;
   removeActionListener(): void;
+  resetDefaults(): Promise<{ success: boolean }>;
 }
 
 export interface ElectronWindowAPI {
@@ -176,13 +205,18 @@ export interface ElectronImportAPI {
 }
 
 export interface ElectronExportAPI {
-  exportData(format: 'encrypted-json' | 'json-plain' | 'csv'): Promise<IpcResult<{ filePath: string }>>;
+  exportData(
+    format: 'encrypted-json' | 'json-plain' | 'csv',
+  ): Promise<IpcResult<{ filePath: string }>>;
   onProgress(callback: (progress: { percent: number; phase: string }) => void): void;
   removeProgressListener(): void;
 }
 
 export interface ElectronHealthAPI {
   analyze(oldDays?: number): Promise<IpcResult<HealthReport>>;
+  checkBreaches(): Promise<IpcResult<BreachCheckReport>>;
+  onBreachProgress(callback: (progress: { completed: number; total: number }) => void): void;
+  removeBreachProgressListener(): void;
 }
 
 export interface ElectronOtpAPI {
@@ -203,16 +237,21 @@ export interface ElectronOtpAPI {
    * No network request is made — the check is purely heuristic.
    * Returns an object indicating whether concerning drift was detected.
    */
-  checkTimeSync(): Promise<IpcResult<{
-    driftDetected: boolean;
-    driftMs: number;
-    period: number;
-  }>>;
+  checkTimeSync(): Promise<
+    IpcResult<{
+      driftDetected: boolean;
+      driftMs: number;
+      period: number;
+    }>
+  >;
 }
 
 export interface ElectronQuickPickerAPI {
   search(query: string): Promise<{ success: boolean; data: unknown[] }>;
-  action(itemId: string, action: string): Promise<{
+  action(
+    itemId: string,
+    action: string,
+  ): Promise<{
     success: boolean;
     data?: {
       action: string;
@@ -257,28 +296,59 @@ export interface ElectronVaultsAPI {
   }): Promise<IpcResult<VaultRegistryEntry>>;
   select(vaultId: string, masterPassword: string): Promise<IpcResult<{ vaultId: string }>>;
   rename(vaultId: string, name: string): Promise<IpcResult<VaultRegistryEntry>>;
-  delete(vaultId: string, deleteDatabaseFile?: boolean, deleteAttachments?: boolean): Promise<IpcResult<VaultRegistryEntry>>;
+  delete(
+    vaultId: string,
+    deleteDatabaseFile?: boolean,
+    deleteAttachments?: boolean,
+  ): Promise<IpcResult<VaultRegistryEntry>>;
   setDefault(vaultId: string): Promise<IpcResult<VaultRegistryEntry>>;
   revealLocation(vaultId: string): Promise<IpcResult<void>>;
   getActive(): Promise<IpcResult<{ vaultId: string | null; vault: VaultRegistryEntry | null }>>;
   openFileDialog(): Promise<IpcResult<{ filePath: string; fileName: string }>>;
-  importExisting(params: { filePath: string; name: string }): Promise<IpcResult<VaultRegistryEntry>>;
+  importExisting(params: {
+    filePath: string;
+    name: string;
+  }): Promise<IpcResult<VaultRegistryEntry>>;
   backupFileDialog(vaultId: string): Promise<IpcResult<{ filePath: string }>>;
   backup(params: { vaultId: string; filePath: string }): Promise<IpcResult<void>>;
   restoreFileDialog(): Promise<IpcResult<{ filePath: string; vaultName: string }>>;
-  restore(params: { filePath: string; name: string }): Promise<IpcResult<{ vaultId: string; vaultName: string }>>;
+  restore(params: {
+    filePath: string;
+    name: string;
+  }): Promise<IpcResult<{ vaultId: string; vaultName: string }>>;
 }
 
 export interface ElectronClipboardAPI {
-  copy(text: string, options: unknown): Promise<{ success: boolean; clearAfterSeconds?: number; message?: string; error?: string }>;
-  status(): Promise<{ success: boolean; data: { hasAutoClear: boolean; clearInSeconds: number | null; message: string | null; type: string | null } }>;
-  onStatusChange(callback: (status: { hasAutoClear: boolean; clearInSeconds: number | null; message: string | null; type: string | null }) => void): void;
+  copy(
+    text: string,
+    options: unknown,
+  ): Promise<{ success: boolean; clearAfterSeconds?: number; message?: string; error?: string }>;
+  clear(): Promise<{ success: boolean }>;
+  status(): Promise<{
+    success: boolean;
+    data: {
+      hasAutoClear: boolean;
+      clearInSeconds: number | null;
+      message: string | null;
+      type: string | null;
+    };
+  }>;
+  onStatusChange(
+    callback: (status: {
+      hasAutoClear: boolean;
+      clearInSeconds: number | null;
+      message: string | null;
+      type: string | null;
+    }) => void,
+  ): void;
   clearStatusListener(): void;
 }
 
 export interface ElectronExtensionAPI {
   getStatus(): Promise<{ success: boolean; data: unknown; error?: string }>;
-  installHost(allowedExtensionIds?: string[]): Promise<{ success: boolean; data: unknown; error?: string }>;
+  installHost(
+    allowedExtensionIds?: string[],
+  ): Promise<{ success: boolean; data: unknown; error?: string }>;
   uninstallHost(): Promise<{ success: boolean; data: unknown; error?: string }>;
   openStore(browser: 'chrome' | 'firefox' | 'edge'): Promise<{ success: boolean; error?: string }>;
 }

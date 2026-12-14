@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { GenericCsvImporter, createGenericCsvImporter } from '../../../src/main/import-export/parsers/genericCsvParser';
+import {
+  GenericCsvImporter,
+  createGenericCsvImporter,
+} from '../../../src/main/import-export/parsers/genericCsvParser';
 import { ImportFormatError } from '../../../src/main/import-export/importer';
 import type { CsvColumnMapping } from '../../../src/shared/types';
 
@@ -103,12 +106,10 @@ describe('GenericCsvImporter', () => {
   describe('setColumnMapping validation', () => {
     it('should throw ImportFormatError for missing required mapping', () => {
       const importer = new GenericCsvImporter();
-      expect(() =>
-        importer.setColumnMapping({ url: 'Website' }),
-      ).toThrow(ImportFormatError);
-      expect(() =>
-        importer.setColumnMapping({ url: 'Website' }),
-      ).toThrow('Missing required column mappings');
+      expect(() => importer.setColumnMapping({ url: 'Website' })).toThrow(ImportFormatError);
+      expect(() => importer.setColumnMapping({ url: 'Website' })).toThrow(
+        'Missing required column mappings',
+      );
     });
 
     it('should throw ImportFormatError for duplicate column mapping', () => {
@@ -132,9 +133,7 @@ describe('GenericCsvImporter', () => {
     it('should throw ImportFormatError when parsing without mapping', () => {
       const importer = new GenericCsvImporter();
       expect(() => importer.parse('a,b,c\n1,2,3')).toThrow(ImportFormatError);
-      expect(() => importer.parse('a,b,c\n1,2,3')).toThrow(
-        'Column mapping not set',
-      );
+      expect(() => importer.parse('a,b,c\n1,2,3')).toThrow('Column mapping not set');
     });
 
     it('should throw ImportFormatError when mapped column not found in CSV', () => {
@@ -144,9 +143,7 @@ describe('GenericCsvImporter', () => {
         username: 'Username',
         password: 'Password',
       });
-      expect(() => importer.parse('Name,Login,Pass\nx,y,z')).toThrow(
-        ImportFormatError,
-      );
+      expect(() => importer.parse('Name,Login,Pass\nx,y,z')).toThrow(ImportFormatError);
       expect(() => importer.parse('Name,Login,Pass\nx,y,z')).toThrow(
         'not found in the file header',
       );
@@ -197,9 +194,7 @@ describe('GenericCsvImporter', () => {
         username: 'u',
         password: 'p',
       });
-      expect(() => importer.parse('t,u,p\n,,\n , , ')).toThrow(
-        ImportFormatError,
-      );
+      expect(() => importer.parse('t,u,p\n,,\n , , ')).toThrow(ImportFormatError);
     });
 
     it('should skip rows with no data', () => {
