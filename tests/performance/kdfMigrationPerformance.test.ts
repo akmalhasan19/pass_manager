@@ -145,7 +145,65 @@ async function createVault(name: string): Promise<{ vaultId: string; databasePat
     masterPassword: MASTER_PASSWORD,
   });
   expect(result.success).toBe(true);
-  return { vaultId: result.data!.id, databasePath: result.data!.databasePath };
+  const vaultId = result.data!.id;
+  // Fase 1: VAULT_CREATE yields an Argon2id slot; downgrade to a PBKDF2 slot
+  // wrapping the same DEK so AUTH_MIGRATE_KDF can be benchmarked.
+  await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+  await relockAndUnlock(vaultId);
+  return { vaultId, databasePath: result.data!.databasePath };
+}
+
+async function downgradeVaultToPbkdf2Slot(vaultId: string, masterPassword: string): Promise<void> {
+  const { unwrapDek, wrapDek } = await import('@main/crypto/envelopeCrypto');
+  const { writeVaultAuthMetadata } = await import('@main/file-system/vaultAuthStorage');
+  const { generateSalt: genSalt, deriveMasterKey: deriveKey } =
+    await import('@main/crypto/keyDerivation');
+  const current = readVaultAuthMetadata(vaultId);
+  const slot = current.masterKeySlot;
+  if (!slot) throw new Error('expected v3 masterKeySlot');
+  const oldKek = await deriveKey(masterPassword, Buffer.from(slot.salt, 'base64'), slot.kdfParams);
+  let dek: Buffer;
+  try {
+    dek = unwrapDek(slot.wrappedDek, oldKek, `dek:v1:${vaultId}:master`);
+  } finally {
+    oldKek.fill(0);
+  }
+  const salt = genSalt();
+  const kek = await deriveKey(masterPassword, salt, { algorithm: 'pbkdf2', iterations: 1000 });
+  try {
+    const newSlot = {
+      wrappedDek: wrapDek(dek, kek, `dek:v1:${vaultId}:master`),
+      salt: salt.toString('base64'),
+      kdfAlgorithm: 'pbkdf2' as const,
+      kdfParams: { algorithm: 'pbkdf2' as const, iterations: 1000 },
+      createdAt: Date.now(),
+    };
+    writeVaultAuthMetadata(vaultId, {
+      ...current,
+      salt,
+      kdfAlgorithm: 'pbkdf2',
+      kdfIterations: 1000,
+      kdfMemory: null,
+      kdfParallelism: null,
+      kdfParams: newSlot.kdfParams,
+      masterKeySlot: newSlot,
+      migratedAt: undefined,
+    });
+  } finally {
+    kek.fill(0);
+    dek.fill(0);
+  }
+}
+
+async function relockAndUnlock(vaultId: string): Promise<void> {
+  const { lockCurrentVault } = await import('@main/ipc/authHandlers');
+  lockCurrentVault();
+  closeDatabase();
+  const result = await invokeIpc<IpcResult>(IPC_CHANNELS.AUTH_UNLOCK, {
+    masterPassword: MASTER_PASSWORD,
+    vaultId,
+  });
+  expect(result.success).toBe(true);
 }
 
 function createFolder(folderName: string): string {

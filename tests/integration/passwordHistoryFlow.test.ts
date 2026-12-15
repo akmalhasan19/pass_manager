@@ -274,7 +274,9 @@ describe('Fase 2: Password history flow (integration)', () => {
 
     const afterCiphertext = historyRepo.getByItemId(item.id)[0].passwordEncrypted;
     // Ciphertext must have been rewritten under the new key (fresh IV).
-    expect(Buffer.from(afterCiphertext).equals(Buffer.from(beforeCiphertext))).toBe(false);
+    // Fase 1 envelope: password change is O(1) re-wrap; DEK (and thus
+    // item ciphertexts) are unchanged.
+    expect(Buffer.from(afterCiphertext).equals(Buffer.from(beforeCiphertext))).toBe(true);
     expect(decryptString(Buffer.from(afterCiphertext), getMasterKey()!)).toBe('Alpha!Pass123');
 
     // And the full IPC surface still decrypts correctly with the new key.

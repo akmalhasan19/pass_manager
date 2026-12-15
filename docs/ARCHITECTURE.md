@@ -245,7 +245,59 @@ settings
 
 auth_metadata (stored as auth.json, not in DB)
   salt, kdf_algorithm, kdf_iterations, verificationHash, createdAt
+  v3 adds: kdfVersion, kdfParams, migratedAt, masterKeySlot (wrapped DEK),
+  recoveryKeySlot (optional), vaultFormatVersion (1 = legacy plaintext, 2 = SPDB)
 ```
+
+## Vault Hardening Components
+
+### Envelope Crypto (`src/main/crypto/envelopeCrypto.ts`)
+
+DEK wrap/unwrap (AES-256-GCM, vault-bound AAD), HKDF-SHA256 DB subkey
+derivation (`db-subkey-v1`), and KEK derivation helpers shared by the
+master and recovery slots. Session key state lives in
+`src/main/ipc/authHandlers.ts` (`activeDek`, wiped on lock).
+
+### SPDB Envelope (`src/main/database/connection.ts`)
+
+Whole-file AES-256-GCM envelope around the exported SQLite blob
+(`SPDB` magic, version byte, IV, tag). Open/save paths branch on the
+magic header: SPDB → decrypt with the derived DB subkey; legacy SQLite
+→ plaintext import with transparent upgrade on next save. Writes are
+atomic (temp + fsync + rename). A pre-write **conflict guard**
+(SHA-256 + mtime tracking) refuses to overwrite externally modified
+files and pushes `VAULT_CONFLICT_DETECTED` to the renderer.
+
+### Auto-Backup (`src/main/services/autoBackupService.ts`, `src/main/ipc/backupHandlers.ts`)
+
+Bundles raw encrypted `.db` + `auth.json` + `attachments/*.enc` into
+`.spmv` v2 snapshots (JSON + SHA-256 checksums) under
+`{backupDir}/{vaultId}/backup-{timestamp}-{trigger}.spmv`. Hooks:
+scheduled policy at lock (`lockCurrentVault`), `pre_import` before
+`IMPORT_COMMIT`, `pre_conflict` from conflict resolution, and manual
+via `BACKUP_CREATE_NOW`. Restore lives in `VAULT_RESTORE`
+(`src/main/ipc/vaultHandlers.ts`); `src/main/ipc/fileHandlers.ts`
+resolves attachment paths against the current vault directory with a
+basename fallback for restored vaults.
+
+### In-Memory Search Index (`src/main/services/searchIndexService.ts`)
+
+Main-process `Map<itemId, IndexedItemDoc>` built on unlock (chunked
+via `setImmediate` beyond 2,000 items), maintained incrementally on
+item/tag CRUD and import, wiped on lock. `ITEM_SEARCH`
+(`src/main/ipc/searchHandlers.ts`) and Quick Picker `fuzzySearch`
+(`src/main/quickPicker/quickPickerManager.ts`) consume
+`querySearchIndex()` (multi-token, field-weighted scoring, snippets)
+respecting the `searchIncludeNotes` / `searchIncludeCustomFields`
+settings, with repository search as fallback for pre-index states.
+
+### New IPC Surface
+
+| Channel | Purpose |
+|---|---|
+| `backup:list-snapshots` / `backup:create-now` / `backup:delete-snapshot` / `backup:select-directory` | Snapshot management |
+| `vault:restore-file-dialog`, `vault:resolve-conflict` | Restore picker; sync-conflict resolution (`reload_disk` / `save_as_copy` / `overwrite_disk`) |
+| Push: `vault:conflict-detected` | DB changed on disk externally; carries `VaultConflictInfo` |
 
 ## Build Pipeline
 

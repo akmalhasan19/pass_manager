@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { AppSettings } from '../../shared/types';
-import { CLIPBOARD_DEFAULTS } from '../../shared/constants';
+import { AUTO_BACKUP_DEFAULTS, CLIPBOARD_DEFAULTS } from '../../shared/constants';
 
 const DEFAULT_SETTINGS: AppSettings = {
   autoLockTime: 300000,
@@ -19,6 +19,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   extensionSetupDismissed: false,
   clipboardAutoClearSeconds: CLIPBOARD_DEFAULTS.AUTO_CLEAR_SECONDS,
   globalShortcuts: '',
+  autoBackupEnabled: AUTO_BACKUP_DEFAULTS.ENABLED,
+  autoBackupFrequency: AUTO_BACKUP_DEFAULTS.FREQUENCY,
+  autoBackupMaxSnapshots: AUTO_BACKUP_DEFAULTS.MAX_SNAPSHOTS,
+  autoBackupDir: '',
+  searchIncludeNotes: true,
+  searchIncludeCustomFields: true,
 };
 
 type SettingKey = keyof AppSettings;
@@ -56,6 +62,23 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
             target[key] = Number(value);
           } else {
             target[key] = value;
+          }
+          if (key === 'autoBackupFrequency') {
+            const frequency = String(target[key]);
+            target[key] = (AUTO_BACKUP_DEFAULTS.VALID_FREQUENCIES as readonly string[]).includes(
+              frequency,
+            )
+              ? frequency
+              : AUTO_BACKUP_DEFAULTS.FREQUENCY;
+          }
+          if (key === 'autoBackupMaxSnapshots') {
+            const parsed = Number(target[key]);
+            target[key] = Number.isFinite(parsed)
+              ? Math.min(
+                  AUTO_BACKUP_DEFAULTS.MAX_SNAPSHOTS_LIMIT,
+                  Math.max(AUTO_BACKUP_DEFAULTS.MIN_SNAPSHOTS, Math.trunc(parsed)),
+                )
+              : AUTO_BACKUP_DEFAULTS.MAX_SNAPSHOTS;
           }
         }
       }

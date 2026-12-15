@@ -1,12 +1,23 @@
 import React, { useState, useCallback, useEffect, useId } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useAuthStore } from '../../stores/authStore';
-import { APP_NAME, APP_VERSION, CLIPBOARD_DEFAULTS } from '../../../shared/constants';
+import {
+  APP_NAME,
+  APP_VERSION,
+  CLIPBOARD_DEFAULTS,
+  AUTO_BACKUP_DEFAULTS,
+} from '../../../shared/constants';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useExtensionStatus } from '../../hooks/useExtensionStatus';
 import ImportDialog from '../import-export/ImportDialog';
 import ExportDialog from '../import-export/ExportDialog';
 import ShortcutRecorder from '../settings/ShortcutRecorder';
+import RecoveryKitModal from '../security/RecoveryKitModal';
+import type {
+  GeneratedRecoveryKit,
+  RecoveryKitInfo,
+  AutoBackupSnapshotInfo,
+} from '../../../shared/types';
 
 const AUTO_LOCK_OPTIONS = [
   { value: 60000, labelKey: 'settings.autoLock.1min' },
@@ -35,10 +46,20 @@ export default function SettingsView(): React.ReactElement {
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
   const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [recoveryInfo, setRecoveryInfo] = useState<RecoveryKitInfo | null>(null);
+  const [recoveryPassword, setRecoveryPassword] = useState('');
+  const [recoveryError, setRecoveryError] = useState('');
+  const [isGeneratingRecovery, setIsGeneratingRecovery] = useState(false);
+  const [showRecoveryKitModal, setShowRecoveryKitModal] = useState(false);
+  const [generatedKit, setGeneratedKit] = useState<GeneratedRecoveryKit | null>(null);
+  const recoveryErrorId = useId();
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [installingHost, setInstallingHost] = useState(false);
   const [shortcutBindings, setShortcutBindings] = useState<Record<string, string> | null>(null);
+  const [snapshots, setSnapshots] = useState<AutoBackupSnapshotInfo[]>([]);
+  const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
+  const [snapshotError, setSnapshotError] = useState('');
   const passwordErrorId = useId();
 
   useEffect(() => {
@@ -52,6 +73,7 @@ export default function SettingsView(): React.ReactElement {
       setOldPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setRecoveryPassword('');
     };
   }, []);
 
@@ -95,6 +117,49 @@ export default function SettingsView(): React.ReactElement {
     }
   }, [oldPassword, newPassword, confirmPassword, changePassword, t]);
 
+  const loadRecoveryStatus = useCallback(async () => {
+    try {
+      const result = await window.electron.auth.getRecoveryStatus();
+      if (result.success && result.data) {
+        setRecoveryInfo(result.data);
+      }
+    } catch {
+      // Non-fatal: keep last known status (or null).
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'security') {
+      void loadRecoveryStatus();
+    }
+  }, [activeSection, loadRecoveryStatus]);
+
+  const handleGenerateRecoveryKey = useCallback(async () => {
+    setRecoveryError('');
+    if (!recoveryPassword) {
+      setRecoveryError(t('auth.error.currentPasswordRequired'));
+      return;
+    }
+    setIsGeneratingRecovery(true);
+    try {
+      const result = await window.electron.auth.generateRecoveryKey(recoveryPassword);
+      setRecoveryPassword('');
+      if (!result.success || !result.data) {
+        setRecoveryError(result.error || t('recoveryKit.settings.generateFailed'));
+        return;
+      }
+      setGeneratedKit(result.data);
+      setShowRecoveryKitModal(true);
+    } catch (err) {
+      setRecoveryPassword('');
+      setRecoveryError(
+        err instanceof Error ? err.message : t('recoveryKit.settings.generateFailed'),
+      );
+    } finally {
+      setIsGeneratingRecovery(false);
+    }
+  }, [recoveryPassword, t]);
+
   const handleExportBackup = useCallback(async () => {
     setShowExportDialog(true);
   }, []);
@@ -112,6 +177,91 @@ export default function SettingsView(): React.ReactElement {
       }
     }
   }, [t]);
+
+  const loadSnapshots = useCallback(async () => {
+    try {
+      const result = await window.electron.backup.listSnapshots();
+      if (result.success && result.data) {
+        setSnapshots(result.data);
+      }
+    } catch {
+      // Keep previously loaded snapshots on failure.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'data') {
+      void loadSnapshots();
+    }
+  }, [activeSection, loadSnapshots]);
+
+  const handleCreateSnapshot = useCallback(async () => {
+    setSnapshotError('');
+    setIsCreatingSnapshot(true);
+    try {
+      const result = await window.electron.backup.createNow();
+      if (!result.success) {
+        setSnapshotError(result.error || t('settings.autoBackup.backupFailed'));
+        return;
+      }
+      await loadSnapshots();
+    } catch {
+      setSnapshotError(t('settings.autoBackup.backupFailed'));
+    } finally {
+      setIsCreatingSnapshot(false);
+    }
+  }, [loadSnapshots, t]);
+
+  const handleSelectBackupFolder = useCallback(async () => {
+    try {
+      const result = await window.electron.backup.selectDirectory();
+      if (result.success && result.data?.directoryPath) {
+        await updateSetting('autoBackupDir', result.data.directoryPath);
+        await loadSnapshots();
+      }
+    } catch {
+      setSnapshotError(t('settings.autoBackup.backupFailed'));
+    }
+  }, [loadSnapshots, t, updateSetting]);
+
+  const handleDeleteSnapshot = useCallback(
+    async (filePath: string) => {
+      if (!confirm(t('settings.autoBackup.deleteConfirm'))) return;
+      setSnapshotError('');
+      try {
+        const result = await window.electron.backup.deleteSnapshot(filePath);
+        if (!result.success) {
+          setSnapshotError(result.error || t('settings.autoBackup.deleteFailed'));
+          return;
+        }
+        await loadSnapshots();
+      } catch {
+        setSnapshotError(t('settings.autoBackup.deleteFailed'));
+      }
+    },
+    [loadSnapshots, t],
+  );
+
+  const handleRestoreSnapshot = useCallback(
+    async (snapshot: AutoBackupSnapshotInfo) => {
+      const defaultName = `${activeVaultName ?? 'Vault'} (${new Date(snapshot.createdAt).toLocaleDateString()})`;
+      const name = prompt(t('settings.autoBackup.restorePrompt'), defaultName);
+      if (!name || !name.trim()) return;
+      setSnapshotError('');
+      try {
+        const result = await window.electron.vaults.restore({
+          filePath: snapshot.filePath,
+          name: name.trim(),
+        });
+        if (!result.success) {
+          setSnapshotError(result.error || t('settings.autoBackup.restoreFailed'));
+        }
+      } catch {
+        setSnapshotError(t('settings.autoBackup.restoreFailed'));
+      }
+    },
+    [activeVaultName, t],
+  );
 
   const loadShortcutBindings = useCallback(async () => {
     try {
@@ -332,6 +482,35 @@ export default function SettingsView(): React.ReactElement {
                   ))}
                 </div>
               </div>
+
+              {/* Deep search toggles */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('settings.search.heading')}
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={settings.searchIncludeNotes}
+                    onChange={(e) => updateSetting('searchIncludeNotes', e.target.checked)}
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.search.includeNotes')}
+                </label>
+                <p className="text-xs text-surface-400">{t('settings.search.includeNotesHint')}</p>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={settings.searchIncludeCustomFields}
+                    onChange={(e) => updateSetting('searchIncludeCustomFields', e.target.checked)}
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.search.includeCustomFields')}
+                </label>
+                <p className="text-xs text-surface-400">
+                  {t('settings.search.includeCustomFieldsHint')}
+                </p>
+              </div>
             </section>
           )}
 
@@ -425,6 +604,64 @@ export default function SettingsView(): React.ReactElement {
                 <p className="text-xs text-surface-400 dark:text-surface-500">
                   {t('settings.security.reencryptNote')}
                 </p>
+              </div>
+
+              {/* Emergency Recovery Kit */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('recoveryKit.settings.heading')}
+                </label>
+                <p className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('recoveryKit.settings.description')}
+                </p>
+                {recoveryInfo?.hasRecoveryKey ? (
+                  <div className="space-y-1 text-xs text-surface-500 dark:text-surface-400">
+                    <p>
+                      {t('recoveryKit.settings.keyHint', {
+                        keyHint: recoveryInfo.keyHint ?? '',
+                      })}
+                    </p>
+                    {recoveryInfo.createdAt !== null && (
+                      <p>
+                        {t('recoveryKit.settings.createdAt', {
+                          date: new Date(recoveryInfo.createdAt).toLocaleString(),
+                        })}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-surface-400 dark:text-surface-500">
+                    {t('recoveryKit.settings.none')}
+                  </p>
+                )}
+                <div className="space-y-3 rounded-lg border border-surface-200 bg-white p-4 dark:border-surface-700 dark:bg-surface-850">
+                  <input
+                    className="notion-input h-9"
+                    type="password"
+                    placeholder={t('settings.security.currentPassword')}
+                    value={recoveryPassword}
+                    onChange={(e) => setRecoveryPassword(e.target.value)}
+                    aria-invalid={!!recoveryError || undefined}
+                    aria-describedby={recoveryError ? recoveryErrorId : undefined}
+                    autoComplete="off"
+                  />
+                  {recoveryError && (
+                    <p id={recoveryErrorId} role="alert" className="text-xs text-danger-500">
+                      {recoveryError}
+                    </p>
+                  )}
+                  <button
+                    className="notion-button-primary h-9 text-sm"
+                    onClick={handleGenerateRecoveryKey}
+                    disabled={isGeneratingRecovery || !recoveryPassword}
+                  >
+                    {isGeneratingRecovery
+                      ? t('recoveryKit.settings.generating')
+                      : recoveryInfo?.hasRecoveryKey
+                        ? t('recoveryKit.settings.rotate')
+                        : t('recoveryKit.settings.generate')}
+                  </button>
+                </div>
               </div>
 
               {/* Trash auto-purge */}
@@ -856,6 +1093,141 @@ export default function SettingsView(): React.ReactElement {
                     {t('settings.data.purgeButton')}
                   </button>
                 </div>
+
+                {/* Auto-Backup */}
+                <div className="rounded-lg border border-surface-200 p-4 dark:border-surface-700">
+                  <h3 className="mb-1 text-sm font-medium text-surface-800 dark:text-surface-200">
+                    {t('settings.autoBackup.heading')}
+                  </h3>
+                  <p className="mb-3 text-xs text-surface-400">
+                    {t('settings.autoBackup.description')}
+                  </p>
+
+                  <label className="mb-3 flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                    <input
+                      type="checkbox"
+                      checked={settings.autoBackupEnabled}
+                      onChange={(e) => updateSetting('autoBackupEnabled', e.target.checked)}
+                      className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                    />
+                    {t('settings.autoBackup.enabled')}
+                  </label>
+
+                  <div className="mb-3 grid grid-cols-2 gap-3">
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.autoBackup.frequency')}
+                      <select
+                        value={settings.autoBackupFrequency}
+                        onChange={(e) => updateSetting('autoBackupFrequency', e.target.value)}
+                        className="notion-input mt-1 h-9 w-full text-sm"
+                      >
+                        <option value="on_lock">
+                          {t('settings.autoBackup.frequency.on_lock')}
+                        </option>
+                        <option value="daily">{t('settings.autoBackup.frequency.daily')}</option>
+                        <option value="weekly">{t('settings.autoBackup.frequency.weekly')}</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.autoBackup.maxSnapshots')}
+                      <input
+                        type="number"
+                        min={AUTO_BACKUP_DEFAULTS.MIN_SNAPSHOTS}
+                        max={AUTO_BACKUP_DEFAULTS.MAX_SNAPSHOTS_LIMIT}
+                        value={settings.autoBackupMaxSnapshots}
+                        onChange={(e) => {
+                          const parsed = Number.parseInt(e.target.value, 10);
+                          if (Number.isFinite(parsed)) {
+                            updateSetting('autoBackupMaxSnapshots', parsed);
+                          }
+                        }}
+                        className="notion-input mt-1 h-9 w-full text-sm"
+                      />
+                    </label>
+                  </div>
+                  <p className="mb-3 text-xs text-surface-400">
+                    {t('settings.autoBackup.maxSnapshotsHint')}
+                  </p>
+
+                  <div className="mb-3 flex items-center gap-2">
+                    <span className="text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.autoBackup.folder')}:
+                    </span>
+                    <span className="truncate text-xs text-surface-700 dark:text-surface-300">
+                      {settings.autoBackupDir || t('settings.autoBackup.folderDefault')}
+                    </span>
+                    <button
+                      type="button"
+                      className="notion-button-ghost h-8 shrink-0 text-xs"
+                      onClick={handleSelectBackupFolder}
+                    >
+                      {t('settings.autoBackup.selectFolder')}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="notion-button h-8 text-xs disabled:opacity-50"
+                    disabled={isCreatingSnapshot}
+                    onClick={handleCreateSnapshot}
+                  >
+                    {isCreatingSnapshot
+                      ? t('settings.autoBackup.backingUp')
+                      : t('settings.autoBackup.backupNow')}
+                  </button>
+
+                  {snapshotError && (
+                    <p className="mt-2 text-xs text-danger-500" role="alert">
+                      {snapshotError}
+                    </p>
+                  )}
+
+                  <h4 className="mb-2 mt-4 text-xs font-medium text-surface-800 dark:text-surface-200">
+                    {t('settings.autoBackup.snapshots')}
+                  </h4>
+                  {snapshots.length === 0 ? (
+                    <p className="text-xs text-surface-400">
+                      {t('settings.autoBackup.noSnapshots')}
+                    </p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {snapshots.map((snapshot) => (
+                        <li
+                          key={snapshot.filePath}
+                          className="flex items-center gap-2 rounded-md border border-surface-200 px-3 py-2 dark:border-surface-700"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-medium text-surface-800 dark:text-surface-200">
+                              {snapshot.fileName}
+                            </p>
+                            <p className="text-[11px] text-surface-400">
+                              {new Date(snapshot.createdAt).toLocaleString()} ·{' '}
+                              {t(`settings.autoBackup.trigger.${snapshot.trigger}`)} ·{' '}
+                              {(snapshot.sizeBytes / 1024).toFixed(1)} KB ·{' '}
+                              {t('settings.autoBackup.attachmentsCount', {
+                                count: snapshot.attachmentCount,
+                              })}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            className="notion-button-ghost h-7 shrink-0 text-xs"
+                            onClick={() => handleRestoreSnapshot(snapshot)}
+                          >
+                            {t('settings.autoBackup.restore')}
+                          </button>
+                          <button
+                            type="button"
+                            className="notion-button-danger h-7 shrink-0 text-xs"
+                            onClick={() => handleDeleteSnapshot(snapshot.filePath)}
+                          >
+                            {t('settings.autoBackup.deleteSnapshot')}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
             </section>
           )}
@@ -934,6 +1306,17 @@ export default function SettingsView(): React.ReactElement {
         </div>
       </div>
 
+      <RecoveryKitModal
+        isOpen={showRecoveryKitModal}
+        kit={generatedKit}
+        onClose={() => {
+          setShowRecoveryKitModal(false);
+          setGeneratedKit(null);
+        }}
+        onSaved={() => {
+          void loadRecoveryStatus();
+        }}
+      />
       <ImportDialog
         isOpen={showImportDialog}
         onClose={() => setShowImportDialog(false)}

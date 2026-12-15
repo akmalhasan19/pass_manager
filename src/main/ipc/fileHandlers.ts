@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { app } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import { FileAttachmentRepository } from '../database/repositories/FileAttachmentRepository';
@@ -67,6 +67,32 @@ function getTempDir(): string {
     mkdirSync(dir, { recursive: true });
   }
   return dir;
+}
+
+/**
+ * Resolves the on-disk path of an attachment's encrypted file.
+ *
+ * Restoring a vault backup (or moving the vault) can leave the absolute
+ * `storagePath` stored in the database pointing at the old location.
+ * Resolution order:
+ *   1. The stored absolute path, when it exists and is inside the current
+ *      vault's attachments directory.
+ *   2. Fallback: `join(getAttachmentsDir(vaultId), basename(storagePath))`
+ *      when the old absolute path is not found (basename keeps the lookup
+ *      safely inside the vault directory).
+ *
+ * Returns `null` when neither location exists.
+ */
+export function resolveAttachmentStoragePath(vaultId: string, storagePath: string): string | null {
+  const attachmentsDir = getAttachmentsDir(vaultId);
+  if (existsSync(storagePath) && storagePath.startsWith(attachmentsDir)) {
+    return storagePath;
+  }
+  const fallbackPath = join(attachmentsDir, basename(storagePath));
+  if (existsSync(fallbackPath)) {
+    return fallbackPath;
+  }
+  return null;
 }
 
 function encryptFileData(plaintext: Buffer, key: Buffer): Buffer {
@@ -204,24 +230,18 @@ export function registerFileHandlers(): void {
           return { success: false, error: 'Attachment not found.' };
         }
 
-        // Validate storage path is within vault-scoped attachments directory
+        // Validate storage path for traversal, then resolve against the
+        // current vault directory (with basename fallback for restores).
         if (containsPathTraversal(attachment.storagePath)) {
           return { success: false, error: 'Invalid attachment storage path.' };
         }
 
-        const attachmentsDir = getAttachmentsDir(vaultId);
-        if (!attachment.storagePath.startsWith(attachmentsDir)) {
-          return {
-            success: false,
-            error: 'Attachment storage path is outside the allowed directory.',
-          };
-        }
-
-        if (!existsSync(attachment.storagePath)) {
+        const resolvedStoragePath = resolveAttachmentStoragePath(vaultId, attachment.storagePath);
+        if (!resolvedStoragePath) {
           return { success: false, error: 'Encrypted file not found on disk.' };
         }
 
-        const encryptedBlob = readFileSync(attachment.storagePath);
+        const encryptedBlob = readFileSync(resolvedStoragePath);
         const decrypted = decryptFileData(encryptedBlob, key);
 
         // SECURITY: Wipe encrypted data after decryption
@@ -271,22 +291,16 @@ export function registerFileHandlers(): void {
           return { success: false, error: 'Attachment not found.' };
         }
 
-        // Validate storage path is within vault-scoped attachments directory
+        // Validate storage path for traversal, then resolve against the
+        // current vault directory (with basename fallback for restores).
         if (containsPathTraversal(attachment.storagePath)) {
           return { success: false, error: 'Invalid attachment storage path.' };
         }
 
-        const attachmentsDir = getAttachmentsDir(vaultId);
-        if (!attachment.storagePath.startsWith(attachmentsDir)) {
-          return {
-            success: false,
-            error: 'Attachment storage path is outside the allowed directory.',
-          };
-        }
-
-        if (existsSync(attachment.storagePath)) {
+        const resolvedStoragePath = resolveAttachmentStoragePath(vaultId, attachment.storagePath);
+        if (resolvedStoragePath) {
           try {
-            unlinkSync(attachment.storagePath);
+            unlinkSync(resolvedStoragePath);
           } catch {
             // File may have already been deleted
           }

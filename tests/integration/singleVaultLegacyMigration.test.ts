@@ -249,10 +249,10 @@ describe('Sub-Task 6.1: Single-Vault Legacy Migration', () => {
       expect(preStatus.isCandidate).toBe(true);
       expect(preStatus.hasKdfAlgorithmField).toBe(false);
 
-      // Unlock the vault — should succeed and flag needsMigration
+      // Unlock the vault — Fase 1 upgrades legacy to v3 Argon2id on unlock
       const result = await unlockVault(vault.id, MASTER_PASSWORD);
       expect(result.success).toBe(true);
-      expect(result.needsMigration).toBe(true);
+      expect(result.needsMigration).toBe(false);
       expect(result.vaultId).toBe(vault.id);
 
       // Verify the vault file exists (schema migration ran successfully)
@@ -271,7 +271,8 @@ describe('Sub-Task 6.1: Single-Vault Legacy Migration', () => {
 
       const result = await unlockVault(vault.id, MASTER_PASSWORD);
       expect(result.success).toBe(true);
-      expect(result.needsMigration).toBe(true);
+      // Fase 1: PBKDF2 legacy upgraded immediately on unlock.
+      expect(result.needsMigration).toBe(false);
     });
 
     it('does not flag needsMigration for an Argon2id vault', async () => {

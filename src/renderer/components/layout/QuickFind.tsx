@@ -3,7 +3,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useFolderStore } from '../../stores/folderStore';
 import { useItemStore } from '../../stores/itemStore';
 import Modal from '../ui/Modal';
-import type { Folder, Item, Tag } from '../../../shared/types';
+import type { Folder, Item, Tag, SearchMatchSource } from '../../../shared/types';
 
 interface SearchResult {
   type: 'folder' | 'item' | 'tag';
@@ -12,6 +12,9 @@ interface SearchResult {
   subtitle: string;
   emoji: string | null;
   data: Folder | Item | Tag;
+  matchedIn?: SearchMatchSource;
+  matchedFieldLabel?: string;
+  matchSnippet?: string;
 }
 
 function fuzzyMatch(text: string, query: string): boolean {
@@ -55,6 +58,41 @@ function highlightFuzzy(text: string, query: string): React.ReactNode {
     parts.push(text.slice(lastIndex));
   }
   return parts;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Highlights every query token occurrence (substring, case-insensitive). */
+function highlightTokens(text: string, query: string): React.ReactNode {
+  const tokens = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return text;
+  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = text.split(pattern);
+  return parts.map((part, index) =>
+    tokens.includes(part.toLowerCase()) ? (
+      <span
+        key={index}
+        className="rounded bg-yellow-200 px-0.5 text-surface-900 dark:bg-yellow-800 dark:text-surface-100"
+      >
+        {part}
+      </span>
+    ) : (
+      <React.Fragment key={index}>{part}</React.Fragment>
+    ),
+  );
+}
+
+/** Badge label for deep-search match sources (notes / tag / custom field). */
+function matchBadge(result: SearchResult): string | null {
+  if (result.matchedIn === 'notes') return '📝 Notes';
+  if (result.matchedIn === 'tag') return result.matchSnippet || '🏷️ Tag';
+  if (result.matchedIn === 'customField') return `🧩 ${result.matchedFieldLabel ?? 'Custom Field'}`;
+  return null;
 }
 
 function flattenFolders(folders: Folder[]): Folder[] {
@@ -127,17 +165,32 @@ export default function QuickFind(): React.ReactElement {
           }
         }
 
-        // Search items via IPC
+        // Search items via IPC (deep search: notes/custom fields/tags
+        // included, with match source + snippet from the main process)
         try {
           const itemsResult = await window.electron.items.search(searchQuery);
-          for (const item of itemsResult.data) {
+          const ipcItems = (itemsResult.data ?? []) as Array<{
+            id: string;
+            title: string;
+            subtitle?: string;
+            username?: string;
+            url?: string;
+            emoji: string | null;
+            matchedIn?: SearchMatchSource;
+            matchedFieldLabel?: string;
+            matchSnippet?: string;
+          }>;
+          for (const item of ipcItems) {
             searchResults.push({
               type: 'item',
               id: item.id,
               title: item.title,
-              subtitle: item.username || item.url || 'Password',
+              subtitle: item.subtitle || item.username || item.url || 'Password',
               emoji: item.emoji,
-              data: item,
+              data: item as unknown as Item,
+              matchedIn: item.matchedIn,
+              matchedFieldLabel: item.matchedFieldLabel,
+              matchSnippet: item.matchSnippet,
             });
           }
         } catch {
@@ -386,7 +439,18 @@ export default function QuickFind(): React.ReactElement {
                       <p className="truncate text-xs text-surface-500 dark:text-surface-400">
                         {highlightFuzzy(result.subtitle, query)}
                       </p>
+                      {(result.matchedIn === 'notes' || result.matchedIn === 'customField') &&
+                        result.matchSnippet && (
+                          <p className="truncate text-xs text-surface-400 dark:text-surface-500">
+                            {highlightTokens(result.matchSnippet, query)}
+                          </p>
+                        )}
                     </div>
+                    {matchBadge(result) && (
+                      <span className="shrink-0 rounded-full bg-surface-100 px-2 py-0.5 text-[10px] font-medium text-surface-600 dark:bg-surface-700 dark:text-surface-300">
+                        {matchBadge(result)}
+                      </span>
+                    )}
                   </button>
                 );
               })}

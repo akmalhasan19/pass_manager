@@ -34,8 +34,40 @@ export const VAULT_REGISTRY_VERSION = 1;
  *  v1: Flat-format KDF params (kdfIterations, kdfMemory, kdfParallelism).
  *      Absence of this field implies legacy pre-v1 format (same layout).
  *  v2: Adds migratedAt timestamp for Argon2id migration audit trail.
+ *  v3: Envelope Encryption (wrappedDek + optional recoveryKeySlot + vaultFormatVersion).
  */
-export const KDF_VERSION = 2;
+export const KDF_VERSION = 3;
+
+/** Full-DB Encryption binary envelope constants (Fitur 1) */
+export const DB_ENVELOPE = {
+  MAGIC: 'SPDB',
+  VERSION: 1,
+  HEADER_BYTES: 34, // 4B magic + 1B version + 1B flags + 12B iv + 16B authTag
+  SQLITE_MAGIC: 'SQLite format 3\0',
+} as const;
+
+/** Recovery Key format (Fitur 2) */
+export const RECOVERY_KEY_CONFIG = {
+  KEY_BYTES: 32, // 256-bit entropy
+  GROUP_SIZE: 4, // Formatted as XXXX-XXXX-... (Crockford Base32)
+} as const;
+
+/** Scheduled Auto-Backup defaults (Fitur 3) */
+export const AUTO_BACKUP_DEFAULTS = {
+  ENABLED: true,
+  FREQUENCY: 'daily' as const, // 'on_lock' | 'daily' | 'weekly'
+  MAX_SNAPSHOTS: 7,
+  MIN_SNAPSHOTS: 1,
+  MAX_SNAPSHOTS_LIMIT: 50,
+  VALID_FREQUENCIES: ['on_lock', 'daily', 'weekly'] as const,
+} as const;
+
+/** In-Memory Search Index limits (Fitur 4) */
+export const SEARCH_INDEX_LIMITS = {
+  MAX_NOTE_INDEX_CHARS: 50_000,
+  MAX_SNIPPET_LENGTH: 120,
+  MAX_RESULTS: 30,
+} as const;
 
 /** RFC 6238 OTP default values */
 export const OTP_DEFAULTS = {

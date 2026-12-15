@@ -26,11 +26,23 @@ import { PasswordHistoryRepository } from '../database/repositories/PasswordHist
 import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
 import { CUSTOM_FIELD_LIMITS, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
 import { isCustomFieldType, sanitizeCustomFieldLabel } from '../../shared/validation';
-import { isDatabaseOpen, getDatabase, getActiveVaultId } from '../database/connection';
+import {
+  isDatabaseOpen,
+  getDatabase,
+  getActiveVaultId,
+  saveDatabase,
+} from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { getVaultById } from '../file-system/vaultRegistry';
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
+import { DatabaseConflictError } from '../../shared/types';
+import { logger } from '../../shared/logger';
+import {
+  getAutoBackupSettingsFromDb,
+  maybeRunScheduledBackup,
+} from '../services/autoBackupService';
+import { buildSearchIndex } from '../services/searchIndexService';
 
 const itemRepo = new ItemRepository();
 const historyRepo = new PasswordHistoryRepository();
@@ -306,6 +318,23 @@ export function registerImportHandlers(): void {
         let importedCount = 0;
         const replacedCount = 0;
 
+        // Pre-import safety snapshot: flush pending changes to disk, then
+        // bundle a `.spmv` v2 rollback point before mutating anything.
+        // A sync-conflict error aborts the import (the conflict dialog
+        // takes over); other snapshot failures are non-fatal.
+        try {
+          saveDatabase();
+          maybeRunScheduledBackup(ctx.vaultId, getAutoBackupSettingsFromDb(), 'pre_import');
+        } catch (backupError) {
+          if (backupError instanceof DatabaseConflictError) {
+            throw backupError;
+          }
+          logger.warn('Pre-import snapshot failed; continuing with import', {
+            vaultId: ctx.vaultId,
+            cause: backupError instanceof Error ? backupError.message : String(backupError),
+          });
+        }
+
         db.run('BEGIN TRANSACTION');
 
         try {
@@ -388,6 +417,19 @@ export function registerImportHandlers(): void {
           }
 
           db.run('COMMIT');
+
+          // Rebuild the in-memory search index so imported items (notes,
+          // custom fields, tags) are searchable immediately. Best-effort:
+          // a failed rebuild must not fail the committed import.
+          try {
+            saveDatabase();
+            await buildSearchIndex(key);
+          } catch (indexError) {
+            logger.warn('Failed to rebuild search index after import', {
+              vaultId: ctx.vaultId,
+              cause: indexError instanceof Error ? indexError.message : String(indexError),
+            });
+          }
 
           return {
             success: true,

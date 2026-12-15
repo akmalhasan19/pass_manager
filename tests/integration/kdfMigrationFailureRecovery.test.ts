@@ -54,6 +54,10 @@ vi.mock('node:fs', async () => {
     mkdirSync: mock.mkdirSync,
     readFileSync: mock.readFileSync,
     writeFileSync: mock.writeFileSync,
+    openSync: mock.openSync,
+    writeSync: mock.writeSync,
+    fsyncSync: mock.fsyncSync,
+    closeSync: mock.closeSync,
     renameSync: mock.renameSync,
     unlinkSync: mock.unlinkSync,
     rmSync: mock.rmSync,
@@ -209,7 +213,71 @@ async function createVaultWithItems(
     created.push(result.data!);
   }
 
+  // Fase 1: VAULT_CREATE yields Argon2id slot; downgrade to a PBKDF2 slot
+  // wrapping the same DEK so AUTH_MIGRATE_KDF re-wrap path can be exercised.
+  await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+  lockCurrentVault();
+  closeDatabase();
+  const relockResult = await invokeIpc<IpcResult>(IPC_CHANNELS.AUTH_UNLOCK, {
+    masterPassword: MASTER_PASSWORD,
+    vaultId,
+  });
+  expect(relockResult.success).toBe(true);
+
   return { vaultId, databasePath, items: created };
+}
+
+async function downgradeVaultToPbkdf2Slot(vaultId: string, masterPassword: string): Promise<void> {
+  const { unwrapDek, wrapDek } = await import('@main/crypto/envelopeCrypto');
+  const { readVaultAuthMetadata: readAuth, writeVaultAuthMetadata: writeAuth } =
+    await import('@main/file-system/vaultAuthStorage');
+  const { generateSalt: genSalt, deriveMasterKey: deriveKey } =
+    await import('@main/crypto/keyDerivation');
+  const current = readAuth(vaultId);
+  const slot = current.masterKeySlot;
+  if (!slot) throw new Error('expected v3 masterKeySlot');
+  const oldKek = await deriveKey(masterPassword, Buffer.from(slot.salt, 'base64'), slot.kdfParams);
+  let dek: Buffer;
+  try {
+    dek = unwrapDek(slot.wrappedDek, oldKek, `dek:v1:${vaultId}:master`);
+  } finally {
+    oldKek.fill(0);
+  }
+  const salt = genSalt();
+  const kek = await deriveKey(masterPassword, salt, { algorithm: 'pbkdf2', iterations: 1000 });
+  try {
+    const newSlot = {
+      wrappedDek: wrapDek(dek, kek, `dek:v1:${vaultId}:master`),
+      salt: salt.toString('base64'),
+      kdfAlgorithm: 'pbkdf2' as const,
+      kdfParams: { algorithm: 'pbkdf2' as const, iterations: 1000 },
+      createdAt: Date.now(),
+    };
+    writeAuth(vaultId, {
+      ...current,
+      salt,
+      kdfAlgorithm: 'pbkdf2',
+      kdfIterations: 1000,
+      kdfMemory: null,
+      kdfParallelism: null,
+      kdfParams: newSlot.kdfParams,
+      masterKeySlot: newSlot,
+      migratedAt: undefined,
+    });
+  } finally {
+    kek.fill(0);
+    dek.fill(0);
+  }
+}
+
+async function relockAndUnlock(vaultId: string, masterPassword: string): Promise<void> {
+  lockCurrentVault();
+  closeDatabase();
+  const result = await invokeIpc<IpcResult>(IPC_CHANNELS.AUTH_UNLOCK, {
+    masterPassword,
+    vaultId,
+  });
+  expect(result.success).toBe(true);
 }
 
 beforeAll(async () => {

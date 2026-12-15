@@ -19,6 +19,11 @@ import {
   CsvHeaderResult,
   DuplicateReport,
   DuplicateResolutionMap,
+  GeneratedRecoveryKit,
+  RecoveryKitInfo,
+  AutoBackupSnapshotInfo,
+  VaultConflictInfo,
+  VaultConflictResolution,
   VaultRegistryEntry,
 } from '../shared/types';
 
@@ -64,6 +69,13 @@ export interface ElectronAuthAPI {
       needsMigration: boolean;
     }>
   >;
+  getRecoveryStatus(vaultId?: string): Promise<IpcResult<RecoveryKitInfo>>;
+  generateRecoveryKey(masterPassword: string): Promise<IpcResult<GeneratedRecoveryKit>>;
+  recoverWithKey(params: {
+    vaultId: string;
+    recoveryKey: string;
+    newMasterPassword: string;
+  }): Promise<IpcResult<GeneratedRecoveryKit> & { vaultId?: string }>;
   // SECURITY: Remove all IPC listeners to prevent lingering references on lock
   cleanupListeners(): void;
 }
@@ -316,6 +328,19 @@ export interface ElectronVaultsAPI {
     filePath: string;
     name: string;
   }): Promise<IpcResult<{ vaultId: string; vaultName: string }>>;
+  onConflictDetected(callback: (info: VaultConflictInfo) => void): void;
+  removeConflictDetectedListener(): void;
+  resolveConflict(params: {
+    vaultId: string;
+    resolution: VaultConflictResolution;
+  }): Promise<IpcResult<void>>;
+}
+
+export interface ElectronBackupAPI {
+  listSnapshots(vaultId?: string): Promise<IpcResult<AutoBackupSnapshotInfo[]>>;
+  createNow(vaultId?: string): Promise<IpcResult<AutoBackupSnapshotInfo>>;
+  deleteSnapshot(filePath: string): Promise<IpcResult<void>>;
+  selectDirectory(): Promise<IpcResult<{ directoryPath: string } | null>>;
 }
 
 export interface ElectronClipboardAPI {
@@ -355,6 +380,7 @@ export interface ElectronExtensionAPI {
 
 export interface ElectronAPI {
   auth: ElectronAuthAPI;
+  backup: ElectronBackupAPI;
   import: ElectronImportAPI;
   export: ElectronExportAPI;
   vaults: ElectronVaultsAPI;

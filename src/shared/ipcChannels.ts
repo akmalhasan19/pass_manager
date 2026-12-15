@@ -6,6 +6,9 @@ export const IPC_CHANNELS = {
   AUTH_CHECK: 'auth:check',
   AUTH_MIGRATE_KDF: 'auth:migrateKdf',
   AUTH_GET_KDF_STATUS: 'auth:getKdfStatus',
+  AUTH_GET_RECOVERY_STATUS: 'auth:getRecoveryStatus',
+  AUTH_GENERATE_RECOVERY_KEY: 'auth:generateRecoveryKey',
+  AUTH_RECOVER_WITH_KEY: 'auth:recoverWithKey',
   AUTH_LOCKED: 'auth:locked',
 
   VAULT_LIST: 'vault:list',
@@ -25,6 +28,13 @@ export const IPC_CHANNELS = {
   VAULT_RECOVER: 'vault:recover',
   VAULT_CHECK_FILES: 'vault:checkFiles',
   VAULT_REMOVE_MISSING: 'vault:removeMissing',
+  VAULT_CONFLICT_DETECTED: 'vault:conflictDetected',
+  VAULT_RESOLVE_CONFLICT: 'vault:resolveConflict',
+
+  BACKUP_LIST_SNAPSHOTS: 'backup:listSnapshots',
+  BACKUP_CREATE_NOW: 'backup:createNow',
+  BACKUP_DELETE_SNAPSHOT: 'backup:deleteSnapshot',
+  BACKUP_SELECT_DIRECTORY: 'backup:selectDirectory',
 
   FOLDER_GET_TREE: 'folder:getTree',
   FOLDER_CREATE: 'folder:create',

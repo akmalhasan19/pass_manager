@@ -13,7 +13,19 @@
  * verification hash. They must NEVER contain the derived key itself.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, rmSync } from 'node:fs';
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  unlinkSync,
+  rmSync,
+  openSync,
+  writeSync,
+  fsyncSync,
+  closeSync,
+  renameSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
 import type { AuthMetadata } from '../../shared/types';
@@ -56,6 +68,51 @@ export function getVaultAuthPath(vaultId: string): string {
 export function vaultAuthFileExists(vaultId: string): boolean {
   const authPath = getVaultAuthPath(vaultId);
   return existsSync(authPath);
+}
+
+function isValidBase64(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  const decoded = Buffer.from(value, 'base64');
+  return decoded.length > 0 && decoded.toString('base64') === value;
+}
+
+function validateWrappedKeySlot(slot: unknown, fieldName: string): string | null {
+  if (typeof slot !== 'object' || slot === null) {
+    return `Auth metadata is corrupt: ${fieldName} is not an object.`;
+  }
+  const record = slot as Record<string, unknown>;
+  if (!isValidBase64(record.wrappedDek)) {
+    return `Auth metadata is corrupt: ${fieldName}.wrappedDek is missing or invalid base64.`;
+  }
+  if (!isValidBase64(record.salt)) {
+    return `Auth metadata is corrupt: ${fieldName}.salt is missing or invalid base64.`;
+  }
+  if (record.kdfAlgorithm !== 'pbkdf2' && record.kdfAlgorithm !== 'argon2id') {
+    return `Auth metadata is corrupt: ${fieldName}.kdfAlgorithm is unsupported.`;
+  }
+  const params = record.kdfParams as Record<string, unknown> | undefined;
+  if (typeof params !== 'object' || params === null || params.algorithm !== record.kdfAlgorithm) {
+    return `Auth metadata is corrupt: ${fieldName}.kdfParams is missing or mismatched.`;
+  }
+  if (record.kdfAlgorithm === 'pbkdf2') {
+    if (typeof params.iterations !== 'number' || params.iterations < 1) {
+      return `Auth metadata is corrupt: ${fieldName}.kdfParams has invalid PBKDF2 iterations count.`;
+    }
+  } else {
+    if (typeof params.memoryCost !== 'number' || params.memoryCost < 1) {
+      return `Auth metadata is corrupt: ${fieldName}.kdfParams has invalid Argon2id memory cost.`;
+    }
+    if (typeof params.timeCost !== 'number' || params.timeCost < 1) {
+      return `Auth metadata is corrupt: ${fieldName}.kdfParams has invalid Argon2id time cost.`;
+    }
+    if (typeof params.parallelism !== 'number' || params.parallelism < 1) {
+      return `Auth metadata is corrupt: ${fieldName}.kdfParams has invalid Argon2id parallelism.`;
+    }
+  }
+  if (typeof record.createdAt !== 'number' || record.createdAt < 0) {
+    return `Auth metadata is corrupt: ${fieldName}.createdAt is missing or invalid.`;
+  }
+  return null;
 }
 
 /**
@@ -123,6 +180,36 @@ export function validateAuthMetadata(metadata: Record<string, unknown>): string 
     }
   }
 
+  // v3 (Envelope Encryption): validate key slots when present.
+  // Legacy v1/v2 files simply omit these fields and stay valid.
+  if (metadata.masterKeySlot !== undefined) {
+    const slotError = validateWrappedKeySlot(metadata.masterKeySlot, 'masterKeySlot');
+    if (slotError) return slotError;
+  }
+  if (metadata.recoveryKeySlot !== undefined && metadata.recoveryKeySlot !== null) {
+    const slotError = validateWrappedKeySlot(metadata.recoveryKeySlot, 'recoveryKeySlot');
+    if (slotError) return slotError;
+    const recoverySlot = metadata.recoveryKeySlot as Record<string, unknown>;
+    if (typeof recoverySlot.keyHint !== 'string' || recoverySlot.keyHint.length === 0) {
+      return 'Auth metadata is corrupt: recoveryKeySlot.keyHint is missing or invalid.';
+    }
+  }
+  if (
+    metadata.vaultFormatVersion !== undefined &&
+    metadata.vaultFormatVersion !== 1 &&
+    metadata.vaultFormatVersion !== 2
+  ) {
+    return 'Auth metadata is corrupt: unsupported vaultFormatVersion.';
+  }
+  if (
+    metadata.restoredFromVaultId !== undefined &&
+    (typeof metadata.restoredFromVaultId !== 'string' ||
+      metadata.restoredFromVaultId.length === 0 ||
+      metadata.restoredFromVaultId.length > 64)
+  ) {
+    return 'Auth metadata is corrupt: invalid restoredFromVaultId.';
+  }
+
   return null;
 }
 
@@ -155,7 +242,7 @@ export function readVaultAuthMetadata(vaultId: string): AuthMetadata {
   return {
     ...parsed,
     salt: Buffer.from(parsed.salt as string, 'base64'),
-  };
+  } as AuthMetadata;
 }
 
 /**
@@ -163,6 +250,14 @@ export function readVaultAuthMetadata(vaultId: string): AuthMetadata {
  *
  * The salt is serialized as base64 in the JSON file.
  * This overwrites any existing auth metadata for the vault.
+ *
+ * v3: also carries `masterKeySlot`, `recoveryKeySlot`, and
+ * `vaultFormatVersion` through unchanged (backward-compatible with
+ * v1/v2 files that omit them).
+ *
+ * Atomic write: serialize to a temp file in the same directory,
+ * fsync it, then rename over the target so `auth.json` is never
+ * left partially written.
  */
 export function writeVaultAuthMetadata(vaultId: string, metadata: AuthMetadata): void {
   const authPath = getVaultAuthPath(vaultId);
@@ -171,12 +266,40 @@ export function writeVaultAuthMetadata(vaultId: string, metadata: AuthMetadata):
     mkdirSync(dir, { recursive: true });
   }
 
-  const obj = {
+  const obj: Record<string, unknown> = {
     ...metadata,
     salt: metadata.salt.toString('base64'),
   };
+  if (metadata.masterKeySlot === undefined) delete obj.masterKeySlot;
+  if (metadata.recoveryKeySlot === undefined) delete obj.recoveryKeySlot;
+  if (metadata.vaultFormatVersion === undefined) delete obj.vaultFormatVersion;
+  if (metadata.restoredFromVaultId === undefined) delete obj.restoredFromVaultId;
 
-  writeFileSync(authPath, JSON.stringify(obj, null, 2), 'utf-8');
+  const payload = JSON.stringify(obj, null, 2);
+  const tempPath = `${authPath}.tmp.${process.pid}.${Date.now()}`;
+  let fd: number | null = null;
+  try {
+    fd = openSync(tempPath, 'w');
+    writeSync(fd, payload, 0, 'utf-8');
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    renameSync(tempPath, authPath);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+    try {
+      if (existsSync(tempPath)) unlinkSync(tempPath);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw error;
+  }
   logger.info('Vault auth metadata written', { vaultId });
 }
 

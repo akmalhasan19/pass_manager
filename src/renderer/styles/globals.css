@@ -311,3 +311,32 @@
     transform: scale(1);
   }
 }
+
+.recovery-kit-print-only {
+  display: none;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .recovery-kit-print-only,
+  .recovery-kit-print-only * {
+    visibility: visible;
+  }
+  .recovery-kit-print-only {
+    display: block !important;
+    position: absolute;
+    inset: 0;
+    padding: 2rem;
+    color: #000;
+    background: #fff;
+  }
+  .recovery-kit-print-key {
+    font-family: monospace;
+    font-size: 1.25rem;
+    letter-spacing: 0.08em;
+    word-break: break-all;
+    margin: 1rem 0;
+  }
+}

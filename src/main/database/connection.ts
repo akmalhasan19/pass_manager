@@ -1,16 +1,36 @@
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  unlinkSync,
+  openSync,
+  closeSync,
+  fsyncSync,
+  renameSync,
+  copyFileSync,
+  statSync,
+} from 'node:fs';
 import { join, dirname } from 'node:path';
-import { app } from 'electron';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { app, BrowserWindow } from 'electron';
 import {
   DatabaseError,
   DatabaseNotOpenError,
   DatabaseNoActiveVaultError,
   DatabaseCorruptedError,
+  DatabaseConflictError,
   DatabaseIOError,
   DatabaseNotInitializedError,
+  type VaultConflictInfo,
 } from '../../shared/types';
+import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import { resolveVaultDatabasePath } from '../file-system/storageManager';
+import { getVaultById } from '../file-system/vaultRegistry';
+import { DB_ENVELOPE } from '../../shared/constants';
+import { secureClear } from '../../shared/secureMemory';
+import { deriveDbSubkey } from '../crypto/envelopeCrypto';
 
 const SQL_INIT_ERRORS = {
   WASM_NOT_FOUND: 'SQL.js WASM binary not found',
@@ -29,6 +49,247 @@ let dbPath: string | null = null;
 let activeVaultId: string | null = null;
 let SQL: Awaited<ReturnType<typeof initSqlJs>> | null = null;
 const LEGACY_SINGLE_VAULT_ID = 'legacy-single-vault';
+
+/** Derived DB subkey (from DEK) for the open vault. Null for legacy plaintext vaults. */
+let activeDbKey: Buffer | null = null;
+/** True when the on-disk file is legacy plaintext SQLite and must be upgraded to SPDB on next save. */
+let needsFullDbEncryptionUpgrade = false;
+
+/**
+ * Cloud-drive sync conflict tracking. After a successful open/save these
+ * describe the `.db` file as last seen by this process. `saveDatabase()`
+ * compares the on-disk file against them before writing and refuses to
+ * overwrite external changes (see `assertNoExternalConflict`).
+ */
+let lastKnownFileHash: string | null = null;
+let lastKnownMtimeMs: number | null = null;
+let lastKnownSavedAt: number | null = null;
+
+const SPDB_IV_BYTES = 12;
+const SPDB_TAG_BYTES = 16;
+const SPDB_FLAGS = 0;
+
+/**
+ * True while the open vault's on-disk file is legacy plaintext SQLite that
+ * has not yet been re-saved as SPDB. Set in `openDatabaseForVault()` and
+ * cleared by the first successful `saveDatabase()` (state only; the actual
+ * upgrade happens because `activeDbKey` is set whenever a DEK is supplied).
+ */
+export function needsFullDbEncryptionUpgradeNow(): boolean {
+  return needsFullDbEncryptionUpgrade;
+}
+
+function spdbAad(vaultId: string): Buffer {
+  return Buffer.from(`SPDB:v1:${vaultId}`, 'utf-8');
+}
+
+function isSpdbBuffer(buffer: Buffer): boolean {
+  return buffer.length >= 4 && buffer.subarray(0, 4).toString('utf-8') === DB_ENVELOPE.MAGIC;
+}
+
+function isLegacySqliteBuffer(buffer: Buffer): boolean {
+  const magic = Buffer.from(DB_ENVELOPE.SQLITE_MAGIC, 'utf-8');
+  return buffer.length >= magic.length && buffer.subarray(0, magic.length).equals(magic);
+}
+
+function assertDbKey(dbKey: Buffer): void {
+  if (!Buffer.isBuffer(dbKey) || dbKey.length !== 32) {
+    throw new DatabaseError('Database key must be 32 bytes.', 'DB_INVALID_KEY', {});
+  }
+}
+
+/**
+ * Encrypts a raw SQLite blob into the SPDB v1 envelope:
+ * `[4B "SPDB"][1B version=1][1B flags=0][12B IV][16B AuthTag][NB Ciphertext]` with AAD `SPDB:v1:{vaultId}`.
+ */
+export function encryptDatabaseBlob(rawSqlite: Buffer, dbKey: Buffer, vaultId: string): Buffer {
+  assertDbKey(dbKey);
+  const iv = randomBytes(SPDB_IV_BYTES);
+  const cipher = createCipheriv('aes-256-gcm', dbKey, iv);
+  cipher.setAAD(spdbAad(vaultId));
+  const ciphertext = Buffer.concat([cipher.update(rawSqlite), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  if (tag.length !== SPDB_TAG_BYTES) {
+    throw new DatabaseError('Unexpected AES-GCM auth tag length.', 'DB_INVALID_TAG', { vaultId });
+  }
+  const header = Buffer.alloc(DB_ENVELOPE.HEADER_BYTES);
+  header.write(DB_ENVELOPE.MAGIC, 0, 'utf-8');
+  header.writeUInt8(DB_ENVELOPE.VERSION, 4);
+  header.writeUInt8(SPDB_FLAGS, 5);
+  iv.copy(header, 6);
+  tag.copy(header, 6 + SPDB_IV_BYTES);
+  return Buffer.concat([header, ciphertext]);
+}
+
+/**
+ * Decrypts an SPDB v1 envelope back into the raw SQLite blob.
+ * Throws when the magic/version is wrong or authentication fails (wrong key or vaultId).
+ */
+export function decryptDatabaseBlob(spdbBuffer: Buffer, dbKey: Buffer, vaultId: string): Buffer {
+  assertDbKey(dbKey);
+  if (!isSpdbBuffer(spdbBuffer) || spdbBuffer.length < DB_ENVELOPE.HEADER_BYTES) {
+    throw new DatabaseError('Invalid SPDB database header.', 'DB_INVALID_HEADER', { vaultId });
+  }
+  const version = spdbBuffer.readUInt8(4);
+  if (version !== DB_ENVELOPE.VERSION) {
+    throw new DatabaseError(
+      `Unsupported SPDB database version: ${version}.`,
+      'DB_UNSUPPORTED_VERSION',
+      { vaultId },
+    );
+  }
+  const iv = spdbBuffer.subarray(6, 6 + SPDB_IV_BYTES);
+  const tag = spdbBuffer.subarray(6 + SPDB_IV_BYTES, DB_ENVELOPE.HEADER_BYTES);
+  const ciphertext = spdbBuffer.subarray(DB_ENVELOPE.HEADER_BYTES);
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', dbKey, iv);
+    decipher.setAAD(spdbAad(vaultId));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch (cause) {
+    throw new DatabaseError(
+      'Failed to decrypt database: authentication failed.',
+      'DB_DECRYPT_ERROR',
+      {
+        vaultId,
+        cause: cause instanceof Error ? cause.message : String(cause),
+      },
+    );
+  }
+}
+
+/**
+ * Writes a file atomically: temp file in the same directory -> fsync -> rename,
+ * with a copy+unlink fallback for cross-device mounts and temp cleanup in `finally`.
+ */
+export function atomicWriteFile(targetPath: string, data: Buffer): void {
+  const dir = dirname(targetPath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const tempPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+  let fd: number | null = null;
+  try {
+    fd = openSync(tempPath, 'w');
+    writeFileSync(fd, data);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    try {
+      renameSync(tempPath, targetPath);
+    } catch {
+      copyFileSync(tempPath, targetPath);
+      unlinkSync(tempPath);
+    }
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+      fd = null;
+    }
+    try {
+      if (existsSync(tempPath)) {
+        unlinkSync(tempPath);
+      }
+    } catch {}
+  }
+}
+
+function wipeActiveDbKey(): void {
+  secureClear(activeDbKey);
+  activeDbKey = null;
+  needsFullDbEncryptionUpgrade = false;
+  resetKnownFileState();
+}
+
+function sha256Hex(data: Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function resetKnownFileState(): void {
+  lastKnownFileHash = null;
+  lastKnownMtimeMs = null;
+  lastKnownSavedAt = null;
+}
+
+/**
+ * Records the SHA-256 + mtime of the database file as just written/read,
+ * so the next save can detect external (e.g. cloud-sync) modifications.
+ */
+function recordKnownFileState(data: Buffer, path: string): void {
+  lastKnownFileHash = sha256Hex(data);
+  try {
+    lastKnownMtimeMs = statSync(path).mtimeMs;
+  } catch {
+    lastKnownMtimeMs = null;
+  }
+  lastKnownSavedAt = Date.now();
+}
+
+function getVaultNameSafe(vaultId: string): string {
+  try {
+    return getVaultById(vaultId)?.name ?? vaultId;
+  } catch {
+    return vaultId;
+  }
+}
+
+function notifyConflictDetected(info: VaultConflictInfo): void {
+  try {
+    for (const win of BrowserWindow?.getAllWindows?.() ?? []) {
+      win?.webContents?.send(IPC_CHANNELS.VAULT_CONFLICT_DETECTED, info);
+    }
+  } catch {
+    // Renderer notification is best-effort; the thrown error governs flow.
+  }
+}
+
+/**
+ * Pre-write conflict guard for `saveDatabase()`.
+ *
+ * If the database file's mtime changed since this process last saw it and
+ * its SHA-256 no longer matches `lastKnownFileHash`, another process (for
+ * example a cloud-drive sync client) modified the file. The write is
+ * refused: a `VAULT_CONFLICT_DETECTED` event is pushed to the renderer
+ * and a `DatabaseConflictError` is thrown so no silent overwrite occurs.
+ */
+function assertNoExternalConflict(path: string, vaultId: string): void {
+  if (lastKnownFileHash === null) {
+    return;
+  }
+  if (!existsSync(path)) {
+    return;
+  }
+  let diskMtimeMs: number;
+  try {
+    diskMtimeMs = statSync(path).mtimeMs;
+  } catch {
+    return;
+  }
+  if (lastKnownMtimeMs !== null && diskMtimeMs === lastKnownMtimeMs) {
+    return;
+  }
+  let diskHash: string;
+  try {
+    diskHash = sha256Hex(readFileSync(path));
+  } catch {
+    return;
+  }
+  if (diskHash === lastKnownFileHash) {
+    return;
+  }
+
+  const conflictInfo: VaultConflictInfo = {
+    vaultId,
+    vaultName: getVaultNameSafe(vaultId),
+    databasePath: path,
+    localLastSavedAt: lastKnownSavedAt ?? 0,
+    diskModifiedAt: diskMtimeMs,
+  };
+  notifyConflictDetected(conflictInfo);
+  throw new DatabaseConflictError(conflictInfo);
+}
 
 /**
  * Initializes the sql.js WASM module. Must be called before any database operations.
@@ -94,13 +355,17 @@ export function createDatabase(): SqlJsDatabase {
  * @throws {DatabaseIOError} If the file cannot be read (permission, not found)
  * @throws {DatabaseCorruptedError} If the file exists but cannot be parsed as SQLite
  */
-function openDatabaseAtPath(path: string, vaultId: string): SqlJsDatabase {
+function openDatabaseAtPath(path: string, vaultId: string, dek?: Buffer): SqlJsDatabase {
   if (!SQL) {
     throw new DatabaseNotInitializedError();
   }
 
   if (db) {
     if (activeVaultId === vaultId && dbPath === path) {
+      if (dek) {
+        secureClear(activeDbKey);
+        activeDbKey = deriveDbSubkey(dek);
+      }
       return db;
     }
 
@@ -111,8 +376,14 @@ function openDatabaseAtPath(path: string, vaultId: string): SqlJsDatabase {
       db = null;
       dbPath = null;
       activeVaultId = null;
+      wipeActiveDbKey();
     }
   }
+
+  wipeActiveDbKey();
+
+  let openedFileHash: string | null = null;
+  let openedFileMtimeMs: number | null = null;
 
   if (existsSync(path)) {
     let fileBuffer: Buffer;
@@ -130,21 +401,76 @@ function openDatabaseAtPath(path: string, vaultId: string): SqlJsDatabase {
       throw new DatabaseIOError('read', path, cause);
     }
 
+    // Capture the on-disk identity before the buffer is decrypted/cleared,
+    // so later saves can detect external (cloud-sync) modifications.
+    openedFileHash = sha256Hex(fileBuffer);
+    try {
+      openedFileMtimeMs = statSync(path).mtimeMs;
+    } catch {
+      openedFileMtimeMs = null;
+    }
+
     if (fileBuffer.length === 0) {
       db = new SQL.Database();
-    } else {
+    } else if (isSpdbBuffer(fileBuffer)) {
+      if (!dek) {
+        secureClear(fileBuffer);
+        throw new DatabaseError(
+          'Database is encrypted (SPDB) and requires the vault DEK to open.',
+          'DB_DEK_REQUIRED',
+          { vaultId },
+        );
+      }
+      const dbKey = deriveDbSubkey(dek);
       try {
-        db = new SQL.Database(fileBuffer);
+        const rawSqlite = decryptDatabaseBlob(fileBuffer, dbKey, vaultId);
+        try {
+          // sql.js retains the passed buffer, so hand it a copy and wipe
+          // the decrypted plaintext immediately.
+          db = new SQL.Database(new Uint8Array(rawSqlite));
+        } catch (cause) {
+          secureClear(rawSqlite);
+          throw new DatabaseCorruptedError(path, cause);
+        }
+        secureClear(rawSqlite);
+      } finally {
+        secureClear(dbKey);
+        secureClear(fileBuffer);
+      }
+      activeDbKey = deriveDbSubkey(dek);
+    } else if (isLegacySqliteBuffer(fileBuffer)) {
+      needsFullDbEncryptionUpgrade = true;
+      if (dek) {
+        activeDbKey = deriveDbSubkey(dek);
+      }
+      try {
+        // sql.js retains a reference to the passed buffer, so hand it a copy
+        // and wipe the original on-disk buffer immediately.
+        db = new SQL.Database(new Uint8Array(fileBuffer));
       } catch (cause) {
+        secureClear(fileBuffer);
+        wipeActiveDbKey();
         throw new DatabaseCorruptedError(path, cause);
       }
+      secureClear(fileBuffer);
+    } else {
+      secureClear(fileBuffer);
+      throw new DatabaseCorruptedError(path, new Error('Unrecognized database header'));
     }
   } else {
     db = new SQL.Database();
+    if (dek) {
+      activeDbKey = deriveDbSubkey(dek);
+    }
   }
 
   dbPath = path;
   activeVaultId = vaultId;
+  if (openedFileHash !== null) {
+    lastKnownFileHash = openedFileHash;
+    lastKnownMtimeMs = openedFileMtimeMs;
+    lastKnownSavedAt = openedFileMtimeMs ?? Date.now();
+  }
   return db;
 }
 
@@ -152,9 +478,9 @@ export function openDatabase(filePath?: string): SqlJsDatabase {
   return openDatabaseAtPath(filePath ?? getDbPath(), LEGACY_SINGLE_VAULT_ID);
 }
 
-export function openDatabaseForVault(vaultId: string): SqlJsDatabase {
+export function openDatabaseForVault(vaultId: string, dek?: Buffer): SqlJsDatabase {
   const path = resolveVaultDatabasePath(vaultId);
-  return openDatabaseAtPath(path, vaultId);
+  return openDatabaseAtPath(path, vaultId, dek);
 }
 
 function assertActiveDatabaseOpen(): asserts db is SqlJsDatabase {
@@ -171,44 +497,70 @@ function assertActiveDatabaseOpen(): asserts db is SqlJsDatabase {
  * Saves the in-memory database to disk by exporting the SQLite binary and writing it.
  * Must be called periodically to persist changes, and before closing the database.
  *
+ * Unless `forceOverwrite` is set, a pre-write conflict guard refuses to
+ * overwrite a database file that another process (e.g. a cloud-drive sync
+ * client) changed on disk since this process last saw it: a
+ * `VAULT_CONFLICT_DETECTED` event is pushed to the renderer and a
+ * `DatabaseConflictError` is thrown instead of writing.
+ *
+ * @param options - `{ forceOverwrite: true }` skips the conflict guard (used
+ *   by explicit conflict resolution).
  * @throws {DatabaseNotOpenError} If no database is open or dbPath is not set
+ * @throws {DatabaseConflictError} If the on-disk file changed externally
  * @throws {DatabaseError} If the database cannot be exported
  * @throws {DatabaseIOError} If the file cannot be written (permission, disk full, locked)
  */
-export function saveDatabase(): void {
+export function saveDatabase(options?: { forceOverwrite?: boolean }): void {
   assertActiveDatabaseOpen();
 
   const path = dbPath;
+  const vaultId = activeVaultId;
 
-  let data: Buffer;
+  if (options?.forceOverwrite !== true) {
+    assertNoExternalConflict(path, vaultId);
+  }
+
+  let rawSqlite: Buffer;
   try {
     const exported = db.export();
-    data = Buffer.from(exported);
+    rawSqlite = Buffer.from(exported);
   } catch (cause) {
     throw new DatabaseError('Failed to export database', 'DB_EXPORT_ERROR', {
       cause: cause instanceof Error ? cause.message : String(cause),
     });
   }
 
-  const dir = dirname(path);
+  let spdbBuffer: Buffer | null = null;
   try {
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
+    const data = activeDbKey ? encryptDatabaseBlob(rawSqlite, activeDbKey, vaultId) : rawSqlite;
+    spdbBuffer = activeDbKey ? data : null;
+    const dir = dirname(path);
+    try {
+      if (!existsSync(dir)) {
+        mkdirSync(dir, { recursive: true });
+      }
+      atomicWriteFile(path, data);
+    } catch (cause) {
+      if (cause instanceof Error) {
+        if ((cause as NodeJS.ErrnoException).code === 'EACCES') {
+          throw new DatabaseIOError('write', path, DB_FILE_ERRORS.PERMISSION_DENIED);
+        }
+        if ((cause as NodeJS.ErrnoException).code === 'ENOSPC') {
+          throw new DatabaseIOError('write', path, DB_FILE_ERRORS.DISK_FULL);
+        }
+        if ((cause as NodeJS.ErrnoException).code === 'EBUSY') {
+          throw new DatabaseIOError('write', path, DB_FILE_ERRORS.LOCKED);
+        }
+      }
+      throw new DatabaseIOError('write', path, cause);
     }
-    writeFileSync(path, data);
-  } catch (cause) {
-    if (cause instanceof Error) {
-      if ((cause as NodeJS.ErrnoException).code === 'EACCES') {
-        throw new DatabaseIOError('write', path, DB_FILE_ERRORS.PERMISSION_DENIED);
-      }
-      if ((cause as NodeJS.ErrnoException).code === 'ENOSPC') {
-        throw new DatabaseIOError('write', path, DB_FILE_ERRORS.DISK_FULL);
-      }
-      if ((cause as NodeJS.ErrnoException).code === 'EBUSY') {
-        throw new DatabaseIOError('write', path, DB_FILE_ERRORS.LOCKED);
-      }
-    }
-    throw new DatabaseIOError('write', path, cause);
+    // Record the just-written file identity (hash computed from `data`
+    // before the finally block wipes the plaintext/ciphertext buffers).
+    recordKnownFileState(data, path);
+    needsFullDbEncryptionUpgrade = false;
+  } finally {
+    secureClear(rawSqlite);
+    secureClear(spdbBuffer);
   }
 }
 
@@ -220,14 +572,20 @@ export function saveDatabase(): void {
  * @throws {DatabaseError} If the database handle cannot be closed
  */
 export function closeDatabase(): void {
-  if (!db) return;
+  if (!db) {
+    wipeActiveDbKey();
+    return;
+  }
   try {
     saveDatabase();
   } catch (cause) {
-    db.close();
+    try {
+      db.close();
+    } catch {}
     db = null;
     dbPath = null;
     activeVaultId = null;
+    wipeActiveDbKey();
     throw cause;
   }
   try {
@@ -236,6 +594,7 @@ export function closeDatabase(): void {
     db = null;
     dbPath = null;
     activeVaultId = null;
+    wipeActiveDbKey();
     throw new DatabaseError('Failed to close database', 'DB_CLOSE_ERROR', {
       cause: cause instanceof Error ? cause.message : String(cause),
     });
@@ -243,6 +602,56 @@ export function closeDatabase(): void {
   db = null;
   dbPath = null;
   activeVaultId = null;
+  wipeActiveDbKey();
+}
+
+/**
+ * Exports the in-memory database as encrypted bytes (SPDB when a DB key is
+ * active, raw SQLite for legacy plaintext vaults) WITHOUT writing to the
+ * vault's database path. Used by sync-conflict resolution to preserve the
+ * local in-memory state (as a snapshot or a `.conflict-*.db` copy) before
+ * reloading the on-disk version. The plaintext export is wiped internally;
+ * the returned bytes are the at-rest representation.
+ */
+export function exportEncryptedDatabaseBytes(): Buffer {
+  assertActiveDatabaseOpen();
+  let rawSqlite: Buffer;
+  try {
+    rawSqlite = Buffer.from(db.export());
+  } catch (cause) {
+    throw new DatabaseError('Failed to export database', 'DB_EXPORT_ERROR', {
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+  }
+  try {
+    return activeDbKey ? encryptDatabaseBlob(rawSqlite, activeDbKey, activeVaultId) : rawSqlite;
+  } finally {
+    if (activeDbKey) {
+      secureClear(rawSqlite);
+    }
+  }
+}
+
+/**
+ * Closes the database handle WITHOUT saving first, discarding in-memory
+ * state. Used by sync-conflict resolution (`reload_disk` / `save_as_copy`)
+ * to reload the on-disk file instead of overwriting it. Key material and
+ * conflict tracking state are wiped/reset exactly like `closeDatabase()`.
+ */
+export function closeDatabaseWithoutSave(): void {
+  if (!db) {
+    wipeActiveDbKey();
+    return;
+  }
+  try {
+    db.close();
+  } catch {
+    // Best-effort: handle state is reset below regardless.
+  }
+  db = null;
+  dbPath = null;
+  activeVaultId = null;
+  wipeActiveDbKey();
 }
 
 /**
@@ -326,6 +735,7 @@ export function tryRepairDatabase(path: string): boolean {
       db = null;
       dbPath = null;
       activeVaultId = null;
+      wipeActiveDbKey();
     }
     openDatabase(path);
     runMany([
@@ -342,6 +752,7 @@ export function tryRepairDatabase(path: string): boolean {
       db = null;
       dbPath = null;
       activeVaultId = null;
+      wipeActiveDbKey();
     }
     try {
       unlinkSync(path);
@@ -367,4 +778,5 @@ export async function destroyDatabase(path?: string): Promise<void> {
   }
   dbPath = null;
   activeVaultId = null;
+  wipeActiveDbKey();
 }

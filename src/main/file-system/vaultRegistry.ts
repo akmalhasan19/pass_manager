@@ -1,4 +1,4 @@
-﻿import {
+import {
   readFileSync,
   writeFileSync,
   existsSync,
@@ -6,12 +6,15 @@
   readdirSync,
   copyFileSync,
   statSync,
+  openSync,
+  readSync,
+  closeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app } from 'electron';
 import type { VaultRegistryEntry, VaultRegistryFile, VaultFileStatus } from '../../shared/types';
 import { VaultRegistryError } from '../../shared/types';
-import { VAULT_REGISTRY_VERSION } from '../../shared/constants';
+import { VAULT_REGISTRY_VERSION, DB_ENVELOPE } from '../../shared/constants';
 import { validateVaultName, normalizeForComparison } from '../../shared/validation';
 import { sanitizeForField } from '../../shared/sanitize';
 import { logger } from '../../shared/logger';
@@ -593,6 +596,31 @@ export function checkVaultFileStatus(vaultId: string): VaultFileStatus {
   try {
     const stat = statSync(entry.databasePath);
     if (stat.size === 0) return 'corrupted';
+  } catch {
+    return 'missing';
+  }
+
+  // Both the legacy plaintext SQLite header and the SPDB v1 envelope
+  // header mark a valid vault database file.
+  try {
+    const header = Buffer.alloc(16);
+    const fd = openSync(entry.databasePath, 'r');
+    try {
+      const bytesRead = readSync(fd, header, 0, header.length, 0);
+      const head = header.subarray(0, bytesRead);
+      const sqliteMagic = Buffer.from(DB_ENVELOPE.SQLITE_MAGIC, 'utf-8');
+      const spdbMagic = Buffer.from(DB_ENVELOPE.MAGIC, 'utf-8');
+      const isSqlite =
+        head.length >= sqliteMagic.length &&
+        head.subarray(0, sqliteMagic.length).equals(sqliteMagic);
+      const isSpdb =
+        head.length >= spdbMagic.length && head.subarray(0, spdbMagic.length).equals(spdbMagic);
+      if (!isSqlite && !isSpdb) {
+        return 'corrupted';
+      }
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return 'missing';
   }

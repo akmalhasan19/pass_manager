@@ -132,6 +132,12 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('default_password_exclude_am
 INSERT OR IGNORE INTO settings (key, value) VALUES ('trash_auto_purge_days', '30');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('clipboardAutoClearSeconds', '45');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('globalShortcuts', '');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '4');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupEnabled', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupFrequency', 'daily');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupMaxSnapshots', '7');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupDir', '');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeNotes', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeCustomFields', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '5');
 
 

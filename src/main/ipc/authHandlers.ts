@@ -1,8 +1,8 @@
 import { ipcMain } from 'electron';
-import { existsSync, unlinkSync, writeFileSync, renameSync, copyFileSync } from 'node:fs';
+import { existsSync, unlinkSync, copyFileSync, readFileSync } from 'node:fs';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { secureClear, secureClearString } from '../../shared/secureMemory';
-import type { AuthMetadata } from '../../shared/types';
+import { secureClear } from '../../shared/secureMemory';
+import type { AuthMetadata, RecoveryKeySlot, WrappedKeySlot } from '../../shared/types';
 import { KDF_VERSION } from '../../shared/constants';
 import {
   generateSalt,
@@ -13,14 +13,23 @@ import {
   DEFAULT_PBKDF2_ITERATIONS,
 } from '../crypto/keyDerivation';
 import { DEFAULT_ARGON2ID_PARAMS, isArgon2idAvailable } from '../crypto/argon2id';
-import { decryptString, encryptString } from '../crypto/encryption';
+import {
+  generateVaultDek,
+  wrapDek,
+  unwrapDek,
+  generateFormattedRecoveryKey,
+  parseFormattedRecoveryKey,
+  deriveDbSubkey,
+} from '../crypto/envelopeCrypto';
 import {
   initializeSqlJs,
   openDatabaseForVault,
   closeDatabase,
   saveDatabase,
-  getDatabase,
   isDatabaseOpen,
+  atomicWriteFile,
+  encryptDatabaseBlob,
+  decryptDatabaseBlob,
 } from '../database/connection';
 import { migrateVaultDatabase, getAuthPath } from '../database/migrations';
 import {
@@ -38,6 +47,27 @@ import { listVaults, getVaultById } from '../file-system/vaultRegistry';
 import { evaluateStrength } from '../crypto/passwordGenerator';
 import { logger } from '../../shared/logger';
 import { clearClipboardOnLock } from '../services/clipboardService';
+import {
+  getAutoBackupSettingsFromDb,
+  maybeRunScheduledBackup,
+} from '../services/autoBackupService';
+import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
+
+/**
+ * Kicks off the in-memory search index build after a successful unlock.
+ * Fire-and-forget: search failures must never block unlocking, and the
+ * underlying vault data remains searchable via repository fallback.
+ */
+function scheduleSearchIndexBuild(): void {
+  if (!activeDek) {
+    return;
+  }
+  void buildSearchIndex(activeDek).catch((error) => {
+    logger.warn('Failed to build search index', {
+      cause: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
 
 /**
  * Per-vault session state.
@@ -47,8 +77,9 @@ import { clearClipboardOnLock } from '../services/clipboardService';
  * all fields are securely wiped and nulled.
  */
 let activeVaultId: string | null = null;
-let masterKey: Buffer | null = null;
+let activeDek: Buffer | null = null;
 let currentSalt: Buffer | null = null;
+let sessionMasterPassword: string | null = null;
 let currentKdfAlgorithm: 'pbkdf2' | 'argon2id' = 'pbkdf2';
 let currentKdfIterations: number = DEFAULT_PBKDF2_ITERATIONS;
 
@@ -87,7 +118,7 @@ function buildManualRecoveryInstructions(vaultPath: string, backupPath: string):
 }
 
 export function getMasterKey(): Buffer | null {
-  return masterKey;
+  return activeDek;
 }
 
 export function getCurrentSalt(): Buffer | null {
@@ -109,217 +140,149 @@ export function getActiveAuthVaultId(): string | null {
   return activeVaultId;
 }
 
+function masterSlotAad(vaultId: string): string {
+  return `dek:v1:${vaultId}:master`;
+}
+
+function recoverySlotAad(vaultId: string): string {
+  return `dek:v1:${vaultId}:recovery`;
+}
+
+/**
+ * Builds a recovery key slot from a raw recovery key.
+ *
+ * SECURITY: the KEK is Argon2id(rawRecoveryKeyBytes, salt) via
+ * `deriveMasterKeyWithFallback()` (Argon2id -> PBKDF2 fallback). The
+ * raw key buffer and the KEK are wiped here; the caller keeps ownership
+ * of the raw key bytes and must wipe them too.
+ */
+async function createRecoveryKeySlot(
+  dek: Buffer,
+  rawRecoveryKey: Buffer,
+  keyHint: string,
+  vaultId: string,
+): Promise<RecoveryKeySlot> {
+  const salt = generateSalt();
+  const derived = await deriveMasterKeyWithFallback(
+    rawRecoveryKey.toString('base64'),
+    salt,
+    DEFAULT_ARGON2ID_PARAMS,
+  );
+  let kek: Buffer | null = derived.key;
+  try {
+    const effectiveParams = derived.fallbackOccurred
+      ? { algorithm: 'pbkdf2' as const, iterations: DEFAULT_PBKDF2_ITERATIONS }
+      : DEFAULT_ARGON2ID_PARAMS;
+    return {
+      wrappedDek: wrapDek(dek, kek, recoverySlotAad(vaultId)),
+      salt: salt.toString('base64'),
+      kdfAlgorithm: effectiveParams.algorithm,
+      kdfParams: effectiveParams,
+      createdAt: Date.now(),
+      keyHint,
+    };
+  } finally {
+    secureClear(kek);
+    kek = null;
+  }
+}
+
+async function deriveKekFromRecoverySlot(
+  rawRecoveryKey: Buffer,
+  slot: RecoveryKeySlot,
+): Promise<Buffer> {
+  const salt = Buffer.from(slot.salt, 'base64');
+  return deriveMasterKey(rawRecoveryKey.toString('base64'), salt, slot.kdfParams);
+}
+
+function flatFieldsFromParams(params: WrappedKeySlot['kdfParams']): {
+  kdfAlgorithm: 'pbkdf2' | 'argon2id';
+  kdfIterations: number;
+  kdfMemory: number | null;
+  kdfParallelism: number | null;
+} {
+  if (params.algorithm === 'argon2id') {
+    return {
+      kdfAlgorithm: 'argon2id',
+      kdfIterations: params.timeCost,
+      kdfMemory: params.memoryCost,
+      kdfParallelism: params.parallelism,
+    };
+  }
+  return {
+    kdfAlgorithm: 'pbkdf2',
+    kdfIterations: params.iterations,
+    kdfMemory: null,
+    kdfParallelism: null,
+  };
+}
+
+function effectiveKdfParamsFromMetadata(
+  authMetadata: AuthMetadata,
+): { algorithm: 'pbkdf2'; iterations: number } | WrappedKeySlot['kdfParams'] | null {
+  if (authMetadata.kdfVersion && authMetadata.kdfVersion >= 1 && authMetadata.kdfParams) {
+    return authMetadata.kdfParams;
+  }
+  const detected = authMetadata.kdfAlgorithm ?? 'pbkdf2';
+  if (detected === 'argon2id') {
+    return {
+      algorithm: 'argon2id',
+      memoryCost: authMetadata.kdfMemory ?? 65536,
+      timeCost: 3,
+      parallelism: authMetadata.kdfParallelism ?? 4,
+    };
+  }
+  if (typeof authMetadata.kdfIterations !== 'number' || authMetadata.kdfIterations < 1) {
+    return null;
+  }
+  return { algorithm: 'pbkdf2', iterations: authMetadata.kdfIterations };
+}
+
+export async function createMasterKeySlot(
+  dek: Buffer,
+  masterPassword: string,
+  vaultId: string,
+): Promise<WrappedKeySlot> {
+  const salt = generateSalt();
+  const derived = await deriveMasterKeyWithFallback(masterPassword, salt, DEFAULT_ARGON2ID_PARAMS);
+  let kek: Buffer | null = derived.key;
+  try {
+    const effectiveParams = derived.fallbackOccurred
+      ? { algorithm: 'pbkdf2' as const, iterations: DEFAULT_PBKDF2_ITERATIONS }
+      : DEFAULT_ARGON2ID_PARAMS;
+    return {
+      wrappedDek: wrapDek(dek, kek, masterSlotAad(vaultId)),
+      salt: salt.toString('base64'),
+      kdfAlgorithm: effectiveParams.algorithm,
+      kdfParams: effectiveParams,
+      createdAt: Date.now(),
+    };
+  } finally {
+    secureClear(kek);
+    kek = null;
+  }
+}
+
+async function deriveKekFromMasterSlot(
+  masterPassword: string,
+  slot: WrappedKeySlot,
+): Promise<Buffer> {
+  const salt = Buffer.from(slot.salt, 'base64');
+  return deriveMasterKey(masterPassword, salt, slot.kdfParams);
+}
+
 /**
  * Securely wipes all in-memory key material and resets session state.
  */
 export function clearKeys(): void {
-  secureClear(masterKey);
+  secureClear(activeDek);
   secureClear(currentSalt);
-  masterKey = null;
+  activeDek = null;
   currentSalt = null;
+  sessionMasterPassword = null;
   activeVaultId = null;
   currentKdfAlgorithm = 'pbkdf2';
   currentKdfIterations = DEFAULT_PBKDF2_ITERATIONS;
-}
-
-/**
- * Re-encrypts all vault data with a new key.
- *
- * This function:
- * 1. Iterates through all encrypted columns in items, password history, custom fields, and trash tables
- * 2. Decrypts each value with the old key
- * 3. Re-encrypts with the new key
- * 4. Writes the updated database to a temp file
- * 5. Atomically renames the temp file to replace the original
- * 6. Always cleans up the temp file before returning, even on failure
- *
- * SECURITY: Both keys must be valid 32-byte buffers. The old key is used
- * for decryption and the new key for re-encryption. Intermediate plaintext
- * is securely wiped after each re-encryption operation.
- *
- * The function never leaves a `.tmp.*` file behind on disk. If the
- * atomic rename succeeds, the temp file is consumed by the rename. If
- * it fails, the fallback copy/delete path removes the temp file, and
- * the `finally` block handles the worst-case where both the rename and
- * the fallback throw (e.g., disk full, permissions revoked mid-write).
- */
-function reEncryptVaultData(oldKey: Buffer, newKey: Buffer, vaultId: string): void {
-  const db = getDatabase();
-
-  // Re-encrypt items: password_encrypted, notes_encrypted, otp_secret
-  const itemStmt = db.prepare(
-    'SELECT id, password_encrypted, notes_encrypted, otp_secret FROM items',
-  );
-  const updateItemStmt = db.prepare(
-    'UPDATE items SET password_encrypted = ?, notes_encrypted = ?, otp_secret = ? WHERE id = ?',
-  );
-
-  while (itemStmt.step()) {
-    const row = itemStmt.getAsObject() as {
-      id: string;
-      password_encrypted: Uint8Array | null;
-      notes_encrypted: Uint8Array | null;
-      otp_secret: Uint8Array | null;
-    };
-
-    let newPasswordEnc: Uint8Array | null = null;
-    let newNotesEnc: Uint8Array | null = null;
-    let newOtpSecretEnc: Uint8Array | null = null;
-
-    if (row.password_encrypted) {
-      const encryptedBuf = Buffer.from(row.password_encrypted);
-      const decrypted = decryptString(encryptedBuf, oldKey);
-      newPasswordEnc = encryptString(decrypted, newKey);
-      secureClearString(decrypted);
-      secureClear(encryptedBuf);
-    }
-
-    if (row.notes_encrypted) {
-      const encryptedBuf = Buffer.from(row.notes_encrypted);
-      const decrypted = decryptString(encryptedBuf, oldKey);
-      newNotesEnc = encryptString(decrypted, newKey);
-      secureClearString(decrypted);
-      secureClear(encryptedBuf);
-    }
-
-    if (row.otp_secret) {
-      const encryptedBuf = Buffer.from(row.otp_secret);
-      const decrypted = decryptString(encryptedBuf, oldKey);
-      newOtpSecretEnc = encryptString(decrypted, newKey);
-      secureClearString(decrypted);
-      secureClear(encryptedBuf);
-    }
-
-    updateItemStmt.bind([newPasswordEnc, newNotesEnc, newOtpSecretEnc, row.id]);
-    updateItemStmt.step();
-    updateItemStmt.reset();
-  }
-  itemStmt.free();
-  updateItemStmt.free();
-
-  // Re-encrypt password history: password_encrypted
-  const historyStmt = db.prepare('SELECT id, password_encrypted FROM item_password_history');
-  const updateHistoryStmt = db.prepare(
-    'UPDATE item_password_history SET password_encrypted = ? WHERE id = ?',
-  );
-
-  while (historyStmt.step()) {
-    const row = historyStmt.getAsObject() as {
-      id: string;
-      password_encrypted: Uint8Array | null;
-    };
-
-    let newHistoryEnc: Uint8Array | null = null;
-
-    if (row.password_encrypted) {
-      const encryptedBuf = Buffer.from(row.password_encrypted);
-      const decrypted = decryptString(encryptedBuf, oldKey);
-      newHistoryEnc = encryptString(decrypted, newKey);
-      secureClearString(decrypted);
-      secureClear(encryptedBuf);
-    }
-
-    updateHistoryStmt.bind([newHistoryEnc, row.id]);
-    updateHistoryStmt.step();
-    updateHistoryStmt.reset();
-  }
-  historyStmt.free();
-  updateHistoryStmt.free();
-
-  // Re-encrypt custom fields: value_encrypted
-  const customFieldStmt = db.prepare('SELECT id, value_encrypted FROM item_custom_fields');
-  const updateCustomFieldStmt = db.prepare(
-    'UPDATE item_custom_fields SET value_encrypted = ? WHERE id = ?',
-  );
-
-  while (customFieldStmt.step()) {
-    const row = customFieldStmt.getAsObject() as {
-      id: string;
-      value_encrypted: Uint8Array | null;
-    };
-
-    let newValueEnc: Uint8Array | null = null;
-
-    if (row.value_encrypted) {
-      const encryptedBuf = Buffer.from(row.value_encrypted);
-      const decrypted = decryptString(encryptedBuf, oldKey);
-      newValueEnc = encryptString(decrypted, newKey);
-      secureClearString(decrypted);
-      secureClear(encryptedBuf);
-    }
-
-    updateCustomFieldStmt.bind([newValueEnc, row.id]);
-    updateCustomFieldStmt.step();
-    updateCustomFieldStmt.reset();
-  }
-  customFieldStmt.free();
-  updateCustomFieldStmt.free();
-
-  // Re-encrypt trash: data_encrypted
-  const trashStmt = db.prepare('SELECT id, data_encrypted FROM trash');
-  const updateTrashStmt = db.prepare('UPDATE trash SET data_encrypted = ? WHERE id = ?');
-
-  while (trashStmt.step()) {
-    const row = trashStmt.getAsObject() as {
-      id: string;
-      data_encrypted: Uint8Array | null;
-    };
-
-    let newDataEnc: Uint8Array | null = null;
-
-    if (row.data_encrypted) {
-      const encryptedBuf = Buffer.from(row.data_encrypted);
-      const decrypted = decryptString(encryptedBuf, oldKey);
-      newDataEnc = encryptString(decrypted, newKey);
-      secureClearString(decrypted);
-      secureClear(encryptedBuf);
-    }
-
-    updateTrashStmt.bind([newDataEnc, row.id]);
-    updateTrashStmt.step();
-    updateTrashStmt.reset();
-  }
-  trashStmt.free();
-  updateTrashStmt.free();
-
-  // Atomic vault file replacement: export modified DB to temp file,
-  // then rename to overwrite the original. This ensures the vault file
-  // is never in a partially-written state.
-  const vaultPath = resolveVaultDatabasePath(vaultId);
-  const tempPath = `${vaultPath}.tmp.${Date.now()}`;
-
-  const exported = db.export();
-  const data = Buffer.from(exported);
-  writeFileSync(tempPath, data);
-
-  try {
-    try {
-      renameSync(tempPath, vaultPath);
-    } catch (renameError) {
-      // Fallback: if rename fails (e.g., cross-device), copy and delete
-      try {
-        writeFileSync(vaultPath, data);
-        unlinkSync(tempPath);
-      } catch (fallbackError) {
-        throw new Error(
-          `Failed to write re-encrypted vault: ${renameError instanceof Error ? renameError.message : String(renameError)}; fallback: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-        );
-      }
-    }
-  } finally {
-    // Defense-in-depth cleanup: if the temp file is still on disk for
-    // any reason (rename failed, fallback copy succeeded but unlink
-    // failed, etc.) remove it so we never leave a stale `.tmp.*` file
-    // in the vault directory.
-    try {
-      if (existsSync(tempPath)) {
-        unlinkSync(tempPath);
-      }
-    } catch {
-      // Best-effort cleanup; the migration handler logs the residual
-      // path and the operator can remove it manually.
-    }
-  }
 }
 
 /**
@@ -331,16 +294,106 @@ function reEncryptVaultData(oldKey: Buffer, newKey: Buffer, vaultId: string): vo
 export function lockCurrentVault(): string | null {
   const lockedVaultId = activeVaultId;
 
+  // Wipe the decrypted in-memory search index first, so no notes or
+  // custom-field plaintext survives even if the save below aborts on a
+  // sync conflict.
+  clearSearchIndex();
+
   clearClipboardOnLock();
 
   if (isDatabaseOpen()) {
     saveDatabase();
+    // Scheduled auto-backup (on_lock / daily / weekly) runs against the
+    // just-saved encrypted bytes before the database is closed.
+    if (lockedVaultId) {
+      try {
+        maybeRunScheduledBackup(lockedVaultId, getAutoBackupSettingsFromDb());
+      } catch (backupError) {
+        logger.warn('Scheduled auto-backup failed during lock', {
+          vaultId: lockedVaultId,
+          cause: backupError instanceof Error ? backupError.message : String(backupError),
+        });
+      }
+    }
     closeDatabase();
   }
 
   clearKeys();
 
   return lockedVaultId;
+}
+
+/**
+ * Re-binds a restored vault to its own vaultId.
+ *
+ * A restored `.spmv` vault arrives with its SPDB payload and key slots
+ * AAD-bound to the SOURCE vaultId (recorded as `restoredFromVaultId`).
+ * Once the DEK has been recovered (via the source AAD), this:
+ *   1. Re-encrypts the SPDB file under the new vaultId's DB subkey
+ *      (idempotent: an already-rebound file decrypts under the new
+ *      subkey, so an interrupted re-bind can simply be retried).
+ *   2. Creates a fresh masterKeySlot bound to the new vaultId.
+ *   3. Clears `restoredFromVaultId` and drops the source-bound recovery
+ *      slot — it cannot be re-wrapped without the Recovery Key; the
+ *      user regenerates one from Settings after first unlock.
+ *
+ * The rebound metadata is persisted before returning.
+ */
+async function rebindRestoredVaultAad(
+  vaultId: string,
+  sourceVaultId: string,
+  dek: Buffer,
+  passwordForSlot: string,
+  currentMetadata: AuthMetadata,
+): Promise<AuthMetadata> {
+  const dbPath = resolveVaultDatabasePath(vaultId);
+  if (existsSync(dbPath)) {
+    const fileBytes = readFileSync(dbPath);
+    if (fileBytes.subarray(0, 4).toString('utf-8') === 'SPDB') {
+      const sourceDbKey = deriveDbSubkey(dek, sourceVaultId);
+      const newDbKey = deriveDbSubkey(dek, vaultId);
+      let rawSqlite: Buffer | null = null;
+      try {
+        try {
+          rawSqlite = decryptDatabaseBlob(fileBytes, sourceDbKey, sourceVaultId);
+        } catch {
+          // Idempotency: a previous interrupted re-bind may have already
+          // re-encrypted the file under the new vaultId.
+          rawSqlite = decryptDatabaseBlob(fileBytes, newDbKey, vaultId);
+        }
+        atomicWriteFile(dbPath, encryptDatabaseBlob(rawSqlite, newDbKey, vaultId));
+      } finally {
+        secureClear(sourceDbKey);
+        secureClear(newDbKey);
+        if (rawSqlite) {
+          secureClear(rawSqlite);
+        }
+      }
+    }
+  }
+
+  const masterKeySlot = await createMasterKeySlot(dek, passwordForSlot, vaultId);
+  const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+  const rebound: AuthMetadata = {
+    ...currentMetadata,
+    salt: Buffer.from(masterKeySlot.salt, 'base64'),
+    ...flat,
+    kdfParams: masterKeySlot.kdfParams,
+    kdfVersion: KDF_VERSION,
+    masterKeySlot,
+    recoveryKeySlot: null,
+    restoredFromVaultId: undefined,
+  };
+  writeVaultAuthMetadata(vaultId, rebound);
+
+  if (currentMetadata.recoveryKeySlot) {
+    logger.warn(
+      'Restored vault Recovery Key slot dropped during re-bind; regenerate it from Settings',
+      { vaultId },
+    );
+  }
+  logger.info('Restored vault re-bound to its vaultId', { vaultId, sourceVaultId });
+  return rebound;
 }
 
 export interface UnlockVaultResult {
@@ -364,10 +417,15 @@ export async function unlockVault(
   vaultId: string,
   masterPassword: string,
 ): Promise<UnlockVaultResult> {
+  let dek: Buffer | null = null;
+  let sessionSalt: Buffer | null = null;
+  let sessionKdfAlgorithm: 'pbkdf2' | 'argon2id' = 'pbkdf2';
+  let sessionKdfIterations = DEFAULT_PBKDF2_ITERATIONS;
+  let needsMigration = false;
+
   try {
     await initializeSqlJs();
 
-    // Read per-vault auth metadata
     if (!vaultAuthFileExists(vaultId)) {
       return {
         success: false,
@@ -385,84 +443,133 @@ export async function unlockVault(
       };
     }
 
-    // Deteksi algoritma KDF: jika field kdfAlgorithm tidak ada, asumsikan PBKDF2 (format lama)
-    const detectedAlgorithm: 'pbkdf2' | 'argon2id' = authMetadata.kdfAlgorithm ?? 'pbkdf2';
+    if (authMetadata.masterKeySlot) {
+      const slot = authMetadata.masterKeySlot;
+      let kek: Buffer | null = null;
+      let rebindSourceVaultId: string | null = null;
+      try {
+        kek = await deriveKekFromMasterSlot(masterPassword, slot);
+        dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(vaultId));
+      } catch {
+        // Restored vault: the slot is AAD-bound to the SOURCE vaultId.
+        // Retry once with that AAD; success triggers a re-bind below.
+        const sourceVaultId = authMetadata.restoredFromVaultId;
+        if (!sourceVaultId || sourceVaultId === vaultId || !kek) {
+          secureClear(kek);
+          return { success: false, error: 'Invalid master password.' };
+        }
+        try {
+          dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(sourceVaultId));
+          rebindSourceVaultId = sourceVaultId;
+        } catch {
+          secureClear(kek);
+          return { success: false, error: 'Invalid master password.' };
+        }
+      } finally {
+        secureClear(kek);
+      }
+      sessionSalt = Buffer.from(slot.salt, 'base64');
+      sessionKdfAlgorithm = slot.kdfAlgorithm;
+      sessionKdfIterations =
+        slot.kdfParams.algorithm === 'pbkdf2' ? slot.kdfParams.iterations : slot.kdfParams.timeCost;
+      needsMigration = slot.kdfAlgorithm === 'pbkdf2';
 
-    // Sub-Task 6.1: Detect legacy single-file vault without kdfAlgorithm
-    // and mark it as a candidate for KDF migration BEFORE running any
-    // schema (format) migration. This ensures KDF migration awareness is
-    // available before other format changes and satisfies the requirement
-    // that Argon2id migration happens before or alongside other migrations.
-    const needsMigration = detectedAlgorithm === 'pbkdf2';
-
-    let kdfParams: import('../crypto/kdfEngine').KdfParams;
-    if (authMetadata.kdfVersion && authMetadata.kdfVersion >= 1 && authMetadata.kdfParams) {
-      kdfParams = authMetadata.kdfParams as import('../crypto/kdfEngine').KdfParams;
-    } else if (detectedAlgorithm === 'argon2id') {
-      kdfParams = {
-        algorithm: 'argon2id',
-        memoryCost: authMetadata.kdfMemory ?? 65536,
-        timeCost: 3,
-        parallelism: authMetadata.kdfParallelism ?? 4,
-      };
+      if (rebindSourceVaultId && dek) {
+        try {
+          const rebound = await rebindRestoredVaultAad(
+            vaultId,
+            rebindSourceVaultId,
+            dek,
+            masterPassword,
+            authMetadata,
+          );
+          sessionSalt = rebound.salt;
+          sessionKdfAlgorithm = rebound.kdfAlgorithm;
+          sessionKdfIterations = rebound.kdfIterations;
+        } catch (rebindError) {
+          secureClear(dek);
+          dek = null;
+          return {
+            success: false,
+            error: `Failed to finish restoring vault: ${rebindError instanceof Error ? rebindError.message : String(rebindError)}`,
+          };
+        }
+      }
     } else {
-      // Legacy PBKDF2 vault - validate iterations
-      const iterations = authMetadata.kdfIterations;
-      if (typeof iterations !== 'number' || iterations < 1) {
+      const kdfParams = effectiveKdfParamsFromMetadata(authMetadata);
+      if (!kdfParams) {
         return {
           success: false,
           error:
             'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
         };
       }
-      kdfParams = {
-        algorithm: 'pbkdf2',
-        iterations,
+      if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
+        return {
+          success: false,
+          error:
+            'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
+        };
+      }
+
+      const legacyKey = await deriveMasterKey(masterPassword, authMetadata.salt, kdfParams);
+      if (!verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash)) {
+        secureClear(legacyKey);
+        return { success: false, error: 'Invalid master password.' };
+      }
+
+      dek = legacyKey;
+      // Plan Sub-Task 1.3.3: promote legacyKey to initial DEK and write
+      // a new Argon2id masterKeySlot atomically (0 re-encryption).
+      const masterKeySlot = await createMasterKeySlot(dek, masterPassword, vaultId);
+      const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+      const upgradedMetadata: AuthMetadata = {
+        ...authMetadata,
+        salt: Buffer.from(masterKeySlot.salt, 'base64'),
+        ...flat,
+        verificationHash: authMetadata.verificationHash,
+        kdfParams: masterKeySlot.kdfParams,
+        kdfVersion: KDF_VERSION,
+        masterKeySlot,
+        recoveryKeySlot: authMetadata.recoveryKeySlot ?? null,
+        vaultFormatVersion: authMetadata.vaultFormatVersion ?? 1,
+        migratedAt: authMetadata.migratedAt ?? Date.now(),
       };
+      writeVaultAuthMetadata(vaultId, upgradedMetadata);
+      sessionSalt = upgradedMetadata.salt;
+      sessionKdfAlgorithm = flat.kdfAlgorithm;
+      sessionKdfIterations = flat.kdfIterations;
+      needsMigration = false;
     }
 
-    // Validate salt is a valid Buffer
-    if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
-      return {
-        success: false,
-        error:
-          'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
-      };
-    }
-
-    const key = await deriveMasterKey(masterPassword, authMetadata.salt, kdfParams);
-
-    if (!verifyKeyAgainstHash(key, authMetadata.verificationHash)) {
+    if (!dek) {
       return { success: false, error: 'Invalid master password.' };
     }
 
-    // Run per-vault migration before opening for use
     try {
-      migrateVaultDatabase(vaultId, key);
+      migrateVaultDatabase(vaultId, dek);
     } catch (migrationError) {
+      secureClear(dek);
+      dek = null;
       return {
         success: false,
         error: `Database migration failed: ${migrationError instanceof Error ? migrationError.message : String(migrationError)}`,
       };
     }
 
-    // Open the vault database for ongoing use
-    openDatabaseForVault(vaultId);
+    openDatabaseForVault(vaultId, dek);
 
-    // Set session state — metadata vault TIDAK diubah selama unlock.
-    // Modifikasi metadata hanya terjadi saat migrasi KDF (Task 3).
     activeVaultId = vaultId;
-    masterKey = key;
-    currentSalt = authMetadata.salt;
-    currentKdfAlgorithm = detectedAlgorithm;
-    // Resolve effective iterations dari kdfParams yang sudah dipakai,
-    // bukan dari raw metadata, untuk konsistensi antar format.
-    currentKdfIterations =
-      kdfParams.algorithm === 'pbkdf2' ? kdfParams.iterations : kdfParams.timeCost;
+    activeDek = dek;
+    dek = null;
+    currentSalt = sessionSalt;
+    sessionMasterPassword = masterPassword;
+    currentKdfAlgorithm = sessionKdfAlgorithm;
+    currentKdfIterations = sessionKdfIterations;
 
-    // Check if Argon2id is available for potential migration
+    scheduleSearchIndexBuild();
+
     const argon2idAvailable = isArgon2idAvailable();
-
     return {
       success: true,
       vaultId,
@@ -470,6 +577,7 @@ export async function unlockVault(
       argon2idUnavailable: needsMigration && !argon2idAvailable,
     };
   } catch (error) {
+    secureClear(dek);
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error during unlock',
@@ -581,25 +689,25 @@ export function registerAuthHandlers(): void {
         // Create the default vault in the registry
         const vault = createVaultMetadata({ name: 'Default Vault', isDefault: true });
 
-        // Derive key and create per-vault auth metadata
-        const salt = generateSalt();
-        let key: Buffer;
+        // Envelope Encryption: random DEK wrapped by an Argon2id KEK.
+        const dek = generateVaultDek();
+        let masterKeySlot: WrappedKeySlot;
         try {
-          key = await deriveMasterKey(masterPassword, salt, {
-            algorithm: 'pbkdf2',
-            iterations: DEFAULT_PBKDF2_ITERATIONS,
-          });
+          masterKeySlot = await createMasterKeySlot(dek, masterPassword, vault.id);
         } catch (error) {
+          secureClear(dek);
           return {
             success: false,
             error: `Failed to derive encryption key: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`,
           };
         }
+        const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
 
         // Run schema and migrations on the vault's own database file
         try {
-          migrateVaultDatabase(vault.id, key);
+          migrateVaultDatabase(vault.id, dek);
         } catch (migrationError) {
+          secureClear(dek);
           return {
             success: false,
             error: `Database migration failed for vault "${vault.name}": ${migrationError instanceof Error ? migrationError.message : String(migrationError)}`,
@@ -607,46 +715,40 @@ export function registerAuthHandlers(): void {
         }
 
         // Re-open the vault database for ongoing use
-        openDatabaseForVault(vault.id);
+        openDatabaseForVault(vault.id, dek);
 
         try {
-          const verificationHash = hashKeyForVerification(key);
-
           const authMetadata: AuthMetadata = {
-            salt,
-            kdfAlgorithm: 'pbkdf2',
-            kdfIterations: DEFAULT_PBKDF2_ITERATIONS,
-            kdfMemory: null,
-            kdfParallelism: null,
-            verificationHash,
+            salt: Buffer.from(masterKeySlot.salt, 'base64'),
+            ...flat,
+            verificationHash: hashKeyForVerification(dek),
             createdAt: Date.now(),
-            kdfParams: {
-              algorithm: 'pbkdf2',
-              iterations: DEFAULT_PBKDF2_ITERATIONS,
-            },
+            kdfParams: masterKeySlot.kdfParams,
             kdfVersion: KDF_VERSION,
+            masterKeySlot,
+            recoveryKeySlot: null,
+            vaultFormatVersion: 1,
           };
 
-          // Write per-vault auth metadata
           writeVaultAuthMetadata(vault.id, authMetadata);
 
-          // Set session state
           activeVaultId = vault.id;
-          masterKey = key;
-          currentSalt = salt;
-          currentKdfAlgorithm = 'pbkdf2';
-          currentKdfIterations = DEFAULT_PBKDF2_ITERATIONS;
+          activeDek = dek;
+          currentSalt = authMetadata.salt;
+          sessionMasterPassword = masterPassword;
+          currentKdfAlgorithm = flat.kdfAlgorithm;
+          currentKdfIterations = flat.kdfIterations;
+
+          scheduleSearchIndexBuild();
 
           return { success: true, vaultId: vault.id };
         } catch (innerError) {
-          secureClear(key);
+          secureClear(dek);
           throw innerError;
         }
       } catch (error) {
         const msg =
-          error instanceof Error
-            ? `${error.message}${error.context?.cause ? ` — ${error.context.cause}` : ''}`
-            : 'Unknown error during initialization';
+          error instanceof Error ? `${error.message}` : 'Unknown error during initialization';
         return { success: false, error: msg };
       }
     },
@@ -762,48 +864,58 @@ export function registerAuthHandlers(): void {
           };
         }
 
-        // Deteksi algoritma KDF: jika field kdfAlgorithm tidak ada, asumsikan PBKDF2 (format lama)
-        const detectedAlgorithm: 'pbkdf2' | 'argon2id' = authMetadata.kdfAlgorithm ?? 'pbkdf2';
+        if (!activeDek) {
+          return { success: false, error: 'No vault is currently unlocked.' };
+        }
 
-        let oldKdfParams: import('../crypto/kdfEngine').KdfParams;
-        if (authMetadata.kdfVersion && authMetadata.kdfVersion >= 1 && authMetadata.kdfParams) {
-          oldKdfParams = authMetadata.kdfParams as import('../crypto/kdfEngine').KdfParams;
-        } else if (detectedAlgorithm === 'argon2id') {
-          oldKdfParams = {
-            algorithm: 'argon2id',
-            memoryCost: authMetadata.kdfMemory ?? 65536,
-            timeCost: 3,
-            parallelism: authMetadata.kdfParallelism ?? 4,
-          };
+        let dekToWrap: Buffer;
+        if (authMetadata.masterKeySlot) {
+          let oldKek: Buffer | null = null;
+          try {
+            oldKek = await deriveKekFromMasterSlot(oldPassword, authMetadata.masterKeySlot);
+            dekToWrap = unwrapDek(
+              authMetadata.masterKeySlot.wrappedDek,
+              oldKek,
+              masterSlotAad(vaultId),
+            );
+          } catch {
+            return { success: false, error: 'Invalid current master password.' };
+          } finally {
+            secureClear(oldKek);
+          }
+          if (!dekToWrap.equals(activeDek)) {
+            secureClear(dekToWrap);
+            return { success: false, error: 'Invalid current master password.' };
+          }
+          secureClear(dekToWrap);
+          dekToWrap = activeDek;
         } else {
-          // Legacy PBKDF2 vault - validate iterations
-          const iterations = authMetadata.kdfIterations;
-          if (typeof iterations !== 'number' || iterations < 1) {
+          const oldKdfParams = effectiveKdfParamsFromMetadata(authMetadata);
+          if (!oldKdfParams) {
             return {
               success: false,
               error:
                 'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
             };
           }
-          oldKdfParams = {
-            algorithm: 'pbkdf2',
-            iterations,
-          };
-        }
-
-        // Validate salt is a valid Buffer
-        if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
-          return {
-            success: false,
-            error:
-              'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
-          };
-        }
-
-        const oldKey = await deriveMasterKey(oldPassword, authMetadata.salt, oldKdfParams);
-
-        if (!verifyKeyAgainstHash(oldKey, authMetadata.verificationHash)) {
-          return { success: false, error: 'Invalid current master password.' };
+          if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
+            return {
+              success: false,
+              error:
+                'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
+            };
+          }
+          const legacyKey = await deriveMasterKey(oldPassword, authMetadata.salt, oldKdfParams);
+          if (!verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash)) {
+            secureClear(legacyKey);
+            return { success: false, error: 'Invalid current master password.' };
+          }
+          if (!legacyKey.equals(activeDek)) {
+            secureClear(legacyKey);
+            return { success: false, error: 'Invalid current master password.' };
+          }
+          secureClear(legacyKey);
+          dekToWrap = activeDek;
         }
 
         const strength = evaluateStrength(newPassword);
@@ -814,170 +926,32 @@ export function registerAuthHandlers(): void {
           };
         }
 
-        const newSalt = generateSalt();
-        const newKey = await deriveMasterKey(newPassword, newSalt, {
-          algorithm: 'pbkdf2',
-          iterations: DEFAULT_PBKDF2_ITERATIONS,
-        });
+        const masterKeySlot = await createMasterKeySlot(dekToWrap, newPassword, vaultId);
+        const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+        const newAuthMetadata: AuthMetadata = {
+          ...authMetadata,
+          salt: Buffer.from(masterKeySlot.salt, 'base64'),
+          ...flat,
+          verificationHash: authMetadata.masterKeySlot
+            ? authMetadata.verificationHash
+            : hashKeyForVerification(dekToWrap),
+          createdAt: authMetadata.createdAt,
+          kdfParams: masterKeySlot.kdfParams,
+          kdfVersion: KDF_VERSION,
+          masterKeySlot,
+          recoveryKeySlot: authMetadata.recoveryKeySlot ?? null,
+          vaultFormatVersion: authMetadata.vaultFormatVersion ?? 1,
+        };
 
-        try {
-          const newVerificationHash = hashKeyForVerification(newKey);
+        writeVaultAuthMetadata(vaultId, newAuthMetadata);
+        saveDatabase();
 
-          const db = getDatabase();
-          if (!db) {
-            return { success: false, error: 'Database not available.' };
-          }
+        currentSalt = newAuthMetadata.salt;
+        sessionMasterPassword = newPassword;
+        currentKdfAlgorithm = flat.kdfAlgorithm;
+        currentKdfIterations = flat.kdfIterations;
 
-          const itemStmt = db.prepare('SELECT id, password_encrypted, notes_encrypted FROM items');
-          const updateStmt = db.prepare(
-            'UPDATE items SET password_encrypted = ?, notes_encrypted = ? WHERE id = ?',
-          );
-
-          let lastPasswordEnc: Uint8Array | null = null;
-          let lastNotesEnc: Uint8Array | null = null;
-
-          while (itemStmt.step()) {
-            const row = itemStmt.getAsObject() as {
-              id: string;
-              password_encrypted: Uint8Array | null;
-              notes_encrypted: Uint8Array | null;
-            };
-
-            let newPasswordEnc: Uint8Array | null = null;
-            let newNotesEnc: Uint8Array | null = null;
-
-            if (row.password_encrypted) {
-              const encryptedBuf = Buffer.from(row.password_encrypted);
-              let decrypted = decryptString(encryptedBuf, oldKey);
-              newPasswordEnc = encryptString(decrypted, newKey);
-              decrypted = secureClearString(decrypted);
-              secureClear(encryptedBuf);
-            }
-
-            if (row.notes_encrypted) {
-              const encryptedBuf = Buffer.from(row.notes_encrypted);
-              let decrypted = decryptString(encryptedBuf, oldKey);
-              newNotesEnc = encryptString(decrypted, newKey);
-              decrypted = secureClearString(decrypted);
-              secureClear(encryptedBuf);
-            }
-
-            if (lastPasswordEnc) secureClear(lastPasswordEnc as unknown as Buffer);
-            if (lastNotesEnc) secureClear(lastNotesEnc as unknown as Buffer);
-
-            updateStmt.bind([newPasswordEnc, newNotesEnc, row.id]);
-            updateStmt.step();
-            updateStmt.reset();
-
-            lastPasswordEnc = newPasswordEnc;
-            lastNotesEnc = newNotesEnc;
-          }
-
-          if (lastPasswordEnc) secureClear(lastPasswordEnc as unknown as Buffer);
-          if (lastNotesEnc) secureClear(lastNotesEnc as unknown as Buffer);
-
-          itemStmt.free();
-          updateStmt.free();
-
-          // Re-encrypt password history with the new key as well; otherwise
-          // archived passwords would become undecryptable after a master
-          // password change. This mirrors reEncryptVaultData().
-          const historyStmt = db.prepare(
-            'SELECT id, password_encrypted FROM item_password_history',
-          );
-          const updateHistoryStmt = db.prepare(
-            'UPDATE item_password_history SET password_encrypted = ? WHERE id = ?',
-          );
-
-          while (historyStmt.step()) {
-            const row = historyStmt.getAsObject() as {
-              id: string;
-              password_encrypted: Uint8Array | null;
-            };
-
-            let newHistoryEnc: Uint8Array | null = null;
-
-            if (row.password_encrypted) {
-              const encryptedBuf = Buffer.from(row.password_encrypted);
-              let decrypted = decryptString(encryptedBuf, oldKey);
-              newHistoryEnc = encryptString(decrypted, newKey);
-              decrypted = secureClearString(decrypted);
-              secureClear(encryptedBuf);
-            }
-
-            updateHistoryStmt.bind([newHistoryEnc, row.id]);
-            updateHistoryStmt.step();
-            updateHistoryStmt.reset();
-          }
-
-          historyStmt.free();
-          updateHistoryStmt.free();
-
-          // Re-encrypt custom fields with the new key as well; otherwise
-          // stored property values would become undecryptable after a
-          // master password change. This mirrors reEncryptVaultData().
-          const customFieldStmt = db.prepare('SELECT id, value_encrypted FROM item_custom_fields');
-          const updateCustomFieldStmt = db.prepare(
-            'UPDATE item_custom_fields SET value_encrypted = ? WHERE id = ?',
-          );
-
-          while (customFieldStmt.step()) {
-            const row = customFieldStmt.getAsObject() as {
-              id: string;
-              value_encrypted: Uint8Array | null;
-            };
-
-            let newValueEnc: Uint8Array | null = null;
-
-            if (row.value_encrypted) {
-              const encryptedBuf = Buffer.from(row.value_encrypted);
-              let decrypted = decryptString(encryptedBuf, oldKey);
-              newValueEnc = encryptString(decrypted, newKey);
-              decrypted = secureClearString(decrypted);
-              secureClear(encryptedBuf);
-            }
-
-            updateCustomFieldStmt.bind([newValueEnc, row.id]);
-            updateCustomFieldStmt.step();
-            updateCustomFieldStmt.reset();
-          }
-
-          customFieldStmt.free();
-          updateCustomFieldStmt.free();
-
-          const newAuthMetadata: AuthMetadata = {
-            salt: newSalt,
-            kdfAlgorithm: 'pbkdf2',
-            kdfIterations: DEFAULT_PBKDF2_ITERATIONS,
-            kdfMemory: null,
-            kdfParallelism: null,
-            verificationHash: newVerificationHash,
-            createdAt: Date.now(),
-            kdfParams: {
-              algorithm: 'pbkdf2',
-              iterations: DEFAULT_PBKDF2_ITERATIONS,
-            },
-            kdfVersion: KDF_VERSION,
-          };
-
-          // Write per-vault auth metadata (replaces old vault auth file)
-          writeVaultAuthMetadata(vaultId, newAuthMetadata);
-          saveDatabase();
-
-          // Update session state — metadata vault TIDAK diubah
-          // selama password change. Format KDF tetap sesuai vault.
-          masterKey = newKey;
-          currentSalt = newSalt;
-          currentKdfAlgorithm = 'pbkdf2';
-          currentKdfIterations = DEFAULT_PBKDF2_ITERATIONS;
-
-          secureClear(oldKey);
-
-          return { success: true };
-        } catch (innerError) {
-          secureClear(newKey);
-          throw innerError;
-        }
+        return { success: true };
       } catch (error) {
         return {
           success: false,
@@ -1061,11 +1035,6 @@ export function registerAuthHandlers(): void {
     let backupPath: string | null = null;
     let vaultPath: string | null = null;
 
-    /**
-     * Build the failure response, attaching recovery instructions when
-     * the backup is still on disk. The renderer surfaces this in a
-     * dedicated dialog so the user knows how to roll back manually.
-     */
     const buildFailureResult = (error: string, cause?: unknown, source?: string) => {
       const backupStillAvailable = backupPath !== null && existsSync(backupPath);
       const result: {
@@ -1085,6 +1054,7 @@ export function registerAuthHandlers(): void {
         backupPath: backupStillAvailable ? backupPath : undefined,
         vaultPath: vaultPath ?? undefined,
       };
+      if (result.vaultPath === null) delete result.vaultPath;
       if (cause !== undefined) {
         if (cause instanceof Error) {
           result.cause = cause.message;
@@ -1105,11 +1075,6 @@ export function registerAuthHandlers(): void {
       return result;
     };
 
-    /**
-     * Restore the vault from the backup file. This is best-effort: if
-     * the restore itself fails we still report the original error to
-     * the user and surface the backup path for manual recovery.
-     */
     const restoreFromBackup = (): { restored: boolean; reason?: string } => {
       if (!backupPath || !vaultPath) {
         return { restored: false, reason: 'no backup path' };
@@ -1141,34 +1106,12 @@ export function registerAuthHandlers(): void {
 
     try {
       const vaultId = activeVaultId;
-      const oldKey = masterKey;
+      const dek = activeDek;
 
-      if (!vaultId || !oldKey) {
+      if (!vaultId || !dek) {
         return buildFailureResult('No vault is currently unlocked.', undefined, 'preflight');
       }
 
-      // Guard: only migrate PBKDF2 vaults
-      if (currentKdfAlgorithm !== 'pbkdf2') {
-        return buildFailureResult(
-          'Vault is not using PBKDF2. Migration not needed.',
-          undefined,
-          'preflight',
-        );
-      }
-
-      // Check if Argon2id is available before attempting migration
-      if (!isArgon2idAvailable()) {
-        logger.info('Argon2id not available, migration skipped - vault remains on PBKDF2', {
-          vaultId,
-        });
-        return {
-          success: false,
-          error: 'ARGON2ID_UNAVAILABLE',
-          fallbackToPbkdf2: true,
-        };
-      }
-
-      // Read current auth metadata to verify it exists
       if (!vaultAuthFileExists(vaultId)) {
         return buildFailureResult(
           'Auth metadata not found for this vault.',
@@ -1177,11 +1120,6 @@ export function registerAuthHandlers(): void {
         );
       }
 
-      // Sub-Task 3.3: Create backup of the vault file before re-encryption.
-      // The backup uses suffix `.pre-argon2id-backup` so it can be identified
-      // and recovered if the migration fails or is interrupted. The backup
-      // is intentionally preserved on failure so the user (or a follow-up
-      // migration attempt) can recover from it.
       vaultPath = resolveVaultDatabasePath(vaultId);
       backupPath = `${vaultPath}${PRE_ARGON2ID_BACKUP_SUFFIX}`;
 
@@ -1205,22 +1143,66 @@ export function registerAuthHandlers(): void {
         );
       }
 
-      // Derive new key with Argon2id (with fallback tracking)
-      const newSalt = generateSalt();
-      let newKey: Buffer;
-      let fallbackOccurred = false;
+      let existingMetadata: AuthMetadata;
       try {
-        const result = await deriveMasterKeyWithFallback(
-          oldKey.toString('utf-8'),
+        existingMetadata = readVaultAuthMetadata(vaultId);
+      } catch (error) {
+        logger.error('Failed to read vault auth metadata during migration', {
+          vaultId,
+          vaultPath,
+          backupPath,
+          cause: error instanceof Error ? error.message : 'Unknown error',
+          stack: error instanceof Error ? error.stack : undefined,
+        });
+        return buildFailureResult(
+          `Failed to read vault authentication data: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          error,
+          'key-derivation',
+        );
+      }
+
+      const alreadyMigrated =
+        existingMetadata.masterKeySlot !== undefined &&
+        existingMetadata.masterKeySlot.kdfAlgorithm !== 'pbkdf2';
+      if (currentKdfAlgorithm !== 'pbkdf2' || alreadyMigrated) {
+        try {
+          unlinkSync(backupPath);
+        } catch {
+          // Best-effort cleanup
+        }
+        backupPath = null;
+        return buildFailureResult(
+          'Vault is not using PBKDF2. Migration not needed.',
+          undefined,
+          'preflight',
+        );
+      }
+
+      if (!sessionMasterPassword) {
+        return buildFailureResult(
+          'Master password is not available for migration.',
+          undefined,
+          'preflight',
+        );
+      }
+
+      let masterKeySlot: WrappedKeySlot;
+      let fallbackOccurred = false;
+      let newSalt: Buffer;
+      let derivedKey: Buffer;
+      try {
+        newSalt = generateSalt();
+        const derived = await deriveMasterKeyWithFallback(
+          sessionMasterPassword,
           newSalt,
           DEFAULT_ARGON2ID_PARAMS,
         );
-        newKey = result.key;
-        fallbackOccurred = result.fallbackOccurred;
+        fallbackOccurred = derived.fallbackOccurred;
+        derivedKey = derived.key;
         if (fallbackOccurred) {
           logger.info('Argon2id fell back to PBKDF2 during migration', {
             vaultId,
-            reason: result.fallbackReason,
+            reason: derived.fallbackReason,
           });
         }
       } catch (error) {
@@ -1231,7 +1213,6 @@ export function registerAuthHandlers(): void {
           cause: error instanceof Error ? error.message : 'Unknown error',
           stack: error instanceof Error ? error.stack : undefined,
         });
-        // Backup is preserved — the user can recover from it.
         return buildFailureResult(
           `Failed to derive Argon2id key: ${error instanceof Error ? error.message : 'Unknown error'}`,
           error,
@@ -1239,24 +1220,59 @@ export function registerAuthHandlers(): void {
         );
       }
 
-      // Re-encrypt all vault data with the new key.
-      // If this fails, the original vault file is untouched (atomic write via
-      // temp file + rename). The backup remains available for recovery.
       try {
-        reEncryptVaultData(oldKey, newKey, vaultId);
+        const effectiveParams = fallbackOccurred
+          ? { algorithm: 'pbkdf2' as const, iterations: DEFAULT_PBKDF2_ITERATIONS }
+          : DEFAULT_ARGON2ID_PARAMS;
+        masterKeySlot = {
+          wrappedDek: wrapDek(dek, derivedKey, masterSlotAad(vaultId)),
+          salt: newSalt.toString('base64'),
+          kdfAlgorithm: effectiveParams.algorithm,
+          kdfParams: effectiveParams,
+          createdAt: Date.now(),
+        };
       } catch (error) {
-        secureClear(newKey);
-        logger.error('Vault re-encryption failed during Argon2id migration', {
+        logger.error('re-encryption failed during migration (DEK re-wrap)', {
           vaultId,
           vaultPath,
           backupPath,
           cause: error instanceof Error ? error.message : 'Unknown error',
           stack: error instanceof Error ? error.stack : undefined,
         });
-        // Attempt to restore the original vault from backup in case the
-        // rename partially succeeded (e.g., cross-device fallback path).
-        // The helper logs the outcome; we just need to invoke it.
-        restoreFromBackup();
+        return buildFailureResult(
+          `Failed to re-encrypt vault data: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          error,
+          're-encrypt',
+        );
+      } finally {
+        secureClear(derivedKey);
+      }
+
+      const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+      const newAuthMetadata: AuthMetadata = {
+        ...existingMetadata,
+        salt: Buffer.from(masterKeySlot.salt, 'base64'),
+        ...flat,
+        verificationHash: hashKeyForVerification(dek),
+        createdAt: existingMetadata.createdAt,
+        migratedAt: Date.now(),
+        kdfParams: masterKeySlot.kdfParams,
+        kdfVersion: KDF_VERSION,
+        masterKeySlot,
+        recoveryKeySlot: existingMetadata.recoveryKeySlot ?? null,
+        vaultFormatVersion: existingMetadata.vaultFormatVersion ?? 1,
+      };
+
+      try {
+        writeVaultAuthMetadata(vaultId, newAuthMetadata);
+      } catch (error) {
+        logger.error('re-encryption failed during migration (writing auth metadata)', {
+          vaultId,
+          vaultPath,
+          backupPath,
+          cause: error instanceof Error ? error.message : 'Unknown error',
+          stack: error instanceof Error ? error.stack : undefined,
+        });
         return buildFailureResult(
           `Failed to re-encrypt vault data: ${error instanceof Error ? error.message : 'Unknown error'}`,
           error,
@@ -1264,33 +1280,10 @@ export function registerAuthHandlers(): void {
         );
       }
 
-      // Verify the new key produces the same verification hash pattern
-      const newVerificationHash = hashKeyForVerification(newKey);
-
-      // Build new auth metadata
-      const newAuthMetadata: AuthMetadata = {
-        salt: newSalt,
-        kdfAlgorithm: 'argon2id',
-        kdfIterations: DEFAULT_ARGON2ID_PARAMS.timeCost,
-        kdfMemory: DEFAULT_ARGON2ID_PARAMS.memoryCost,
-        kdfParallelism: DEFAULT_ARGON2ID_PARAMS.parallelism,
-        verificationHash: newVerificationHash,
-        createdAt: Date.now(),
-        migratedAt: Date.now(),
-        kdfParams: { ...DEFAULT_ARGON2ID_PARAMS },
-        kdfVersion: KDF_VERSION,
-      };
-
-      // Write new auth metadata (atomic: write new file, then the old one is replaced)
-      writeVaultAuthMetadata(vaultId, newAuthMetadata);
-
-      // Sub-Task 3.3: Verify the migrated vault before deleting the backup.
-      // Re-read the auth metadata and verify the new key works against it.
       let verifiedMetadata: AuthMetadata;
       try {
         verifiedMetadata = readVaultAuthMetadata(vaultId);
       } catch (error) {
-        // Metadata write succeeded but re-read failed — restore from backup
         logger.error('Post-migration metadata verification failed, restoring vault', {
           vaultId,
           vaultPath,
@@ -1299,7 +1292,6 @@ export function registerAuthHandlers(): void {
           stack: error instanceof Error ? error.stack : undefined,
         });
         restoreFromBackup();
-        secureClear(newKey);
         return buildFailureResult(
           'Migration verification failed. Vault restored from backup.',
           error,
@@ -1307,15 +1299,13 @@ export function registerAuthHandlers(): void {
         );
       }
 
-      // Verify the new key matches the stored verification hash
-      if (!verifyKeyAgainstHash(newKey, verifiedMetadata.verificationHash)) {
+      if (!verifyKeyAgainstHash(dek, verifiedMetadata.verificationHash)) {
         logger.error('Post-migration key verification failed, restoring vault', {
           vaultId,
           vaultPath,
           backupPath,
         });
         restoreFromBackup();
-        secureClear(newKey);
         return buildFailureResult(
           'Migration verification failed. Vault restored from backup.',
           undefined,
@@ -1323,13 +1313,10 @@ export function registerAuthHandlers(): void {
         );
       }
 
-      // Sub-Task 3.3: Only delete backup after successful migration + verification
       try {
         unlinkSync(backupPath);
         logger.info('Vault backup removed after successful Argon2id migration', { vaultId });
       } catch (cleanupError) {
-        // Non-fatal: backup cleanup is best-effort. The backup file is small
-        // and can be cleaned up manually or on next migration attempt.
         logger.warn('Failed to remove vault backup after successful migration', {
           vaultId,
           backupPath,
@@ -1337,13 +1324,9 @@ export function registerAuthHandlers(): void {
         });
       }
 
-      // Wipe old key material
-      secureClear(oldKey);
-
-      // Update session state — point masterKey to the new Argon2id-derived key
-      masterKey = newKey;
-      currentKdfAlgorithm = 'argon2id';
-      currentKdfIterations = DEFAULT_ARGON2ID_PARAMS.timeCost;
+      currentSalt = newAuthMetadata.salt;
+      currentKdfAlgorithm = flat.kdfAlgorithm;
+      currentKdfIterations = flat.kdfIterations;
 
       logger.info('Vault KDF migrated from PBKDF2 to Argon2id', { vaultId });
 
@@ -1353,10 +1336,6 @@ export function registerAuthHandlers(): void {
         fallbackReason: fallbackOccurred ? 'Argon2id fell back to PBKDF2' : undefined,
       };
     } catch (error) {
-      // Sub-Task 3.3 & 6.2: Log the unexpected error with full stack
-      // trace. The logger's sanitizer strips any sensitive field names
-      // (password, key, salt, hash, …) before writing to the console,
-      // so no password, derived key, salt, or hash ever reaches the log.
       logger.error('KDF migration failed with unexpected error', {
         vaultId: activeVaultId ?? 'unknown',
         vaultPath: vaultPath ?? undefined,
@@ -1364,8 +1343,6 @@ export function registerAuthHandlers(): void {
         cause: error instanceof Error ? error.message : 'Unknown error',
         stack: error instanceof Error ? error.stack : undefined,
       });
-      // Best-effort restore from the backup if one was created before
-      // the unexpected failure.
       const restore = restoreFromBackup();
       const result = buildFailureResult(
         error instanceof Error ? error.message : 'Unknown error during KDF migration',
@@ -1380,4 +1357,280 @@ export function registerAuthHandlers(): void {
       return result;
     }
   });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_GET_RECOVERY_STATUS, (_event, params?: { vaultId?: string }) => {
+    try {
+      const vaultId = params?.vaultId ?? activeVaultId;
+      if (!vaultId) {
+        return { success: true, data: { hasRecoveryKey: false, keyHint: null, createdAt: null } };
+      }
+      if (!vaultAuthFileExists(vaultId)) {
+        return { success: true, data: { hasRecoveryKey: false, keyHint: null, createdAt: null } };
+      }
+      const slot = readVaultAuthMetadata(vaultId).recoveryKeySlot ?? null;
+      const hasRecoveryKey = slot !== null;
+      return {
+        success: true,
+        data: {
+          hasRecoveryKey,
+          keyHint: hasRecoveryKey ? (slot?.keyHint ?? null) : null,
+          createdAt: hasRecoveryKey ? (slot?.createdAt ?? null) : null,
+        },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error:
+          error instanceof Error ? error.message : 'Unknown error while reading recovery status',
+      };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.AUTH_GENERATE_RECOVERY_KEY,
+    async (_event, params: { masterPassword: string }) => {
+      const vaultId = activeVaultId;
+      const dek = activeDek;
+      if (!vaultId || !dek) {
+        return { success: false, error: 'No vault is currently unlocked.' };
+      }
+      const password = params?.masterPassword ?? '';
+      if (!password) {
+        return { success: false, error: 'Current master password is required.' };
+      }
+      let authMetadata: AuthMetadata;
+      try {
+        authMetadata = readVaultAuthMetadata(vaultId);
+      } catch (error) {
+        return {
+          success: false,
+          error: `Failed to read vault authentication data: ${error instanceof Error ? error.message : 'Unknown error'}. The vault may be corrupt.`,
+        };
+      }
+      if (authMetadata.masterKeySlot) {
+        let kek: Buffer | null = null;
+        let verifiedDek: Buffer | null = null;
+        try {
+          kek = await deriveKekFromMasterSlot(password, authMetadata.masterKeySlot);
+          verifiedDek = unwrapDek(
+            authMetadata.masterKeySlot.wrappedDek,
+            kek,
+            masterSlotAad(vaultId),
+          );
+        } catch {
+          return { success: false, error: 'Invalid current master password.' };
+        } finally {
+          secureClear(kek);
+        }
+        const matchesSession = verifiedDek?.equals(dek) ?? false;
+        secureClear(verifiedDek);
+        if (!matchesSession) {
+          return { success: false, error: 'Invalid current master password.' };
+        }
+      } else {
+        const kdfParams = effectiveKdfParamsFromMetadata(authMetadata);
+        if (!kdfParams) {
+          return {
+            success: false,
+            error:
+              'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
+          };
+        }
+        if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
+          return {
+            success: false,
+            error:
+              'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
+          };
+        }
+        const legacyKey = await deriveMasterKey(password, authMetadata.salt, kdfParams);
+        const matchesHash = verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash);
+        const matchesSession = legacyKey.equals(dek);
+        secureClear(legacyKey);
+        if (!matchesHash || !matchesSession) {
+          return { success: false, error: 'Invalid current master password.' };
+        }
+      }
+      const generated = generateFormattedRecoveryKey();
+      const rawBytes = generated.rawBytes;
+      const formatted = generated.formatted;
+      const keyHint = generated.keyHint;
+      try {
+        const recoverySlot = await createRecoveryKeySlot(dek, rawBytes, keyHint, vaultId);
+        const newAuthMetadata: AuthMetadata = { ...authMetadata, recoveryKeySlot: recoverySlot };
+        writeVaultAuthMetadata(vaultId, newAuthMetadata);
+        return {
+          success: true,
+          data: {
+            recoveryKey: formatted,
+            keyHint: recoverySlot.keyHint,
+            createdAt: recoverySlot.createdAt,
+            vaultName: getVaultById(vaultId)?.name ?? '',
+            vaultId,
+          },
+        };
+      } finally {
+        secureClear(rawBytes);
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.AUTH_RECOVER_WITH_KEY,
+    async (
+      _event,
+      {
+        vaultId,
+        recoveryKey,
+        newMasterPassword,
+      }: { vaultId: string; recoveryKey: string; newMasterPassword: string },
+    ) => {
+      try {
+        await initializeSqlJs();
+
+        if (!vaultId) {
+          return { success: false, error: 'Vault is required to recover.' };
+        }
+        if (!vaultAuthFileExists(vaultId)) {
+          return { success: false, error: 'Auth metadata not found for this vault.' };
+        }
+        const authMetadata = readVaultAuthMetadata(vaultId);
+        const recoverySlot = authMetadata.recoveryKeySlot ?? null;
+        if (!recoverySlot) {
+          return { success: false, error: 'This vault has no recovery key configured.' };
+        }
+        if (!authMetadata.masterKeySlot) {
+          return {
+            success: false,
+            error:
+              'This vault does not use envelope encryption and cannot be recovered with a recovery key.',
+          };
+        }
+
+        const strength = evaluateStrength(newMasterPassword);
+        if (strength.score < 2) {
+          return {
+            success: false,
+            error: `New master password too weak: ${strength.label}. Choose a stronger password.`,
+          };
+        }
+
+        let rawRecoveryKey: Buffer | null = null;
+        let recoveryKek: Buffer | null = null;
+        let dek: Buffer | null = null;
+        let reboundMetadata: AuthMetadata | null = null;
+        try {
+          rawRecoveryKey = parseFormattedRecoveryKey(recoveryKey);
+          recoveryKek = await deriveKekFromRecoverySlot(rawRecoveryKey, recoverySlot);
+          try {
+            dek = unwrapDek(recoverySlot.wrappedDek, recoveryKek, recoverySlotAad(vaultId));
+          } catch {
+            // Restored vault: the recovery slot is AAD-bound to the
+            // SOURCE vaultId. Retry once with that AAD.
+            const sourceVaultId = authMetadata.restoredFromVaultId;
+            if (!sourceVaultId || sourceVaultId === vaultId) {
+              throw new Error('recovery unwrap failed');
+            }
+            dek = unwrapDek(recoverySlot.wrappedDek, recoveryKek, recoverySlotAad(sourceVaultId));
+            reboundMetadata = await rebindRestoredVaultAad(
+              vaultId,
+              sourceVaultId,
+              dek,
+              newMasterPassword,
+              authMetadata,
+            );
+          }
+        } catch {
+          if (dek) {
+            secureClear(dek);
+            dek = null;
+          }
+          return { success: false, error: 'Invalid recovery key.' };
+        } finally {
+          secureClear(rawRecoveryKey);
+          secureClear(recoveryKek);
+        }
+
+        if (!dek) {
+          return { success: false, error: 'Invalid recovery key.' };
+        }
+
+        if (
+          authMetadata.verificationHash &&
+          !verifyKeyAgainstHash(dek, authMetadata.verificationHash)
+        ) {
+          secureClear(dek);
+          return { success: false, error: 'Invalid recovery key.' };
+        }
+
+        // Verify DEK opens vault (SPDB or legacy) — design flow step 2.
+        // Do not write auth metadata yet. If this fails, metadata stays unchanged.
+        try {
+          migrateVaultDatabase(vaultId, dek);
+        } catch {
+          secureClear(dek);
+          return { success: false, error: 'Invalid recovery key.' };
+        }
+        openDatabaseForVault(vaultId, dek);
+
+        try {
+          const masterKeySlot = await createMasterKeySlot(dek, newMasterPassword, vaultId);
+          const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+          const nextGenerated = generateFormattedRecoveryKey();
+          const nextRaw = nextGenerated.rawBytes;
+          const nextFormatted = nextGenerated.formatted;
+          const nextHint = nextGenerated.keyHint;
+          const newRecoverySlot = await createRecoveryKeySlot(dek, nextRaw, nextHint, vaultId);
+          secureClear(nextRaw);
+
+          const baseMetadata = reboundMetadata ?? authMetadata;
+          const newAuthMetadata: AuthMetadata = {
+            ...baseMetadata,
+            salt: Buffer.from(masterKeySlot.salt, 'base64'),
+            ...flat,
+            verificationHash: hashKeyForVerification(dek),
+            kdfParams: masterKeySlot.kdfParams,
+            kdfVersion: KDF_VERSION,
+            masterKeySlot,
+            recoveryKeySlot: newRecoverySlot,
+            vaultFormatVersion: baseMetadata.vaultFormatVersion ?? 2,
+            restoredFromVaultId: undefined,
+          };
+          writeVaultAuthMetadata(vaultId, newAuthMetadata);
+          saveDatabase();
+
+          activeVaultId = vaultId;
+          activeDek = dek;
+          dek = null;
+          currentSalt = newAuthMetadata.salt;
+          sessionMasterPassword = newMasterPassword;
+          currentKdfAlgorithm = flat.kdfAlgorithm;
+          currentKdfIterations = flat.kdfIterations;
+
+          return {
+            success: true,
+            vaultId,
+            data: {
+              recoveryKey: nextFormatted,
+              keyHint: newRecoverySlot.keyHint,
+              createdAt: newRecoverySlot.createdAt,
+              vaultName: getVaultById(vaultId)?.name ?? '',
+              vaultId,
+            },
+          };
+        } catch (error) {
+          secureClear(dek);
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Unknown error during vault recovery',
+          };
+        }
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error during vault recovery',
+        };
+      }
+    },
+  );
 }

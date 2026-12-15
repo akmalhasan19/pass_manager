@@ -29,6 +29,21 @@ interface QuickPickerItem {
   url: string;
   emoji: string | null;
   isFavorite: boolean;
+  /** Deep-search match source (notes / tag / custom field), when applicable. */
+  matchedIn?: 'title' | 'username' | 'url' | 'tag' | 'customField' | 'notes' | 'folder';
+  /** Custom field label when `matchedIn === 'customField'`. */
+  matchedFieldLabel?: string;
+  /** Short context snippet for notes/custom-field matches. */
+  matchSnippet?: string;
+}
+
+/** Badge label for deep-search match sources (notes / tag / custom field). */
+function matchBadge(item: QuickPickerItem): string | null {
+  if (item.matchedIn === 'notes') return '\u{1F4DD} Notes';
+  if (item.matchedIn === 'tag') return item.matchSnippet || '\u{1F3F7}\uFE0F Tag';
+  if (item.matchedIn === 'customField')
+    return `\u{1F9E9} ${item.matchedFieldLabel ?? 'Custom Field'}`;
+  return null;
 }
 
 type QuickPickerAction = 'copy_username' | 'copy_password' | 'copy_otp' | 'open_url';
@@ -507,7 +522,16 @@ export default function QuickPickerPage(): React.ReactElement {
                   <span className="truncate text-xs text-surface-400">
                     {item.username || item.url || 'No username'}
                   </span>
+                  {(item.matchedIn === 'notes' || item.matchedIn === 'customField') &&
+                    item.matchSnippet && (
+                      <span className="truncate text-xs text-surface-500">{item.matchSnippet}</span>
+                    )}
                 </div>
+                {matchBadge(item) && (
+                  <span className="shrink-0 rounded-full bg-surface-800 px-2 py-0.5 text-[10px] font-medium text-surface-300">
+                    {matchBadge(item)}
+                  </span>
+                )}
                 {item.isFavorite && (
                   <svg
                     xmlns="http://www.w3.org/2000/svg"

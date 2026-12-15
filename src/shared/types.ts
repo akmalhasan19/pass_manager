@@ -164,6 +164,38 @@ export type KdfParams =
   | { algorithm: 'pbkdf2'; iterations: number }
   | { algorithm: 'argon2id'; memoryCost: number; timeCost: number; parallelism: number };
 
+// --- Fitur 2: Envelope Encryption & Recovery Key ---
+
+export interface WrappedKeySlot {
+  /** Base64 AES-256-GCM serialized blob (ivLen + tagLen + iv + tag + ciphertext) */
+  wrappedDek: string;
+  /** Base64 32-byte salt used to derive the KEK for this slot */
+  salt: string;
+  kdfAlgorithm: 'pbkdf2' | 'argon2id';
+  kdfParams: KdfParams;
+  createdAt: number;
+}
+
+export interface RecoveryKeySlot extends WrappedKeySlot {
+  /** Non-sensitive hint: first 4 + last 4 chars of formatted recovery key (e.g., "A7K9-...-3M2Q") */
+  keyHint: string;
+}
+
+export interface RecoveryKitInfo {
+  hasRecoveryKey: boolean;
+  keyHint: string | null;
+  createdAt: number | null;
+}
+
+export interface GeneratedRecoveryKit {
+  /** Formatted Crockford Base32 recovery key — displayed ONCE, never persisted */
+  recoveryKey: string;
+  keyHint: string;
+  createdAt: number;
+  vaultName: string;
+  vaultId: string;
+}
+
 export interface AuthMetadata {
   salt: Buffer;
   kdfAlgorithm: 'pbkdf2' | 'argon2id';
@@ -178,6 +210,20 @@ export interface AuthMetadata {
   kdfVersion?: number;
   /** Timestamp when the vault was migrated from PBKDF2 to Argon2id. Absent if no migration has occurred. */
   migratedAt?: number;
+  /** v3: Envelope Encryption active when present. */
+  masterKeySlot?: WrappedKeySlot;
+  /** v3: Optional recovery slot. `null` means explicitly not set. */
+  recoveryKeySlot?: RecoveryKeySlot | null;
+  /** v3: 1 = legacy plaintext SQLite, 2 = SPDB encrypted. */
+  vaultFormatVersion?: 1 | 2;
+  /**
+   * Set only on a vault produced by restoring a `.spmv` backup whose
+   * SPDB payload and key slots were AAD-bound to a different (source)
+   * vaultId. On first successful unlock the vault is re-bound to its
+   * own vaultId (slots re-wrapped, DB re-encrypted) and this field is
+   * cleared. Absent on normally-created vaults.
+   */
+  restoredFromVaultId?: string;
 }
 
 export interface AppSettings {
@@ -201,7 +247,30 @@ export interface AppSettings {
   clipboardAutoClearSeconds: number;
   /** JSON-serialized shortcut bindings. Empty string means defaults. */
   globalShortcuts: string;
+  /** Scheduled auto-backup enabled flag (Schema v5). */
+  autoBackupEnabled: boolean;
+  /** Auto-backup frequency: 'on_lock' | 'daily' | 'weekly'. */
+  autoBackupFrequency: string;
+  /** Maximum number of retained auto-backup snapshots per vault. */
+  autoBackupMaxSnapshots: number;
+  /** Custom auto-backup directory. Empty string means default managed directory. */
+  autoBackupDir: string;
+  /** Include notes plaintext in in-memory search index. */
+  searchIncludeNotes: boolean;
+  /** Include non-hidden custom field values in in-memory search index. */
+  searchIncludeCustomFields: boolean;
 }
+
+// --- Fitur 4: Enriched In-Memory Search ---
+
+export type SearchMatchSource =
+  | 'title'
+  | 'username'
+  | 'url'
+  | 'tag'
+  | 'customField'
+  | 'notes'
+  | 'folder';
 
 export interface SearchResultItem {
   type: 'folder' | 'item' | 'tag';
@@ -210,6 +279,9 @@ export interface SearchResultItem {
   subtitle: string;
   emoji: string | null;
   breadcrumb: string;
+  matchedIn?: SearchMatchSource;
+  matchedFieldLabel?: string;
+  matchSnippet?: string;
 }
 
 export class DatabaseError extends Error {
@@ -635,6 +707,16 @@ export interface VaultBackupFile {
     kdfParams?: KdfParams;
     /** KDF metadata format version. Absent = legacy flat format. */
     kdfVersion?: number;
+    /** Timestamp when the vault was migrated from PBKDF2 to Argon2id. */
+    migratedAt?: number;
+    /** v3: Envelope Encryption master slot. Present in .spmv v2 backups of v3 vaults. */
+    masterKeySlot?: WrappedKeySlot;
+    /** v3: Optional recovery slot. `null` means explicitly not set. */
+    recoveryKeySlot?: RecoveryKeySlot | null;
+    /** v3: 1 = legacy plaintext SQLite, 2 = SPDB encrypted. */
+    vaultFormatVersion?: 1 | 2;
+    /** Source vaultId this metadata was restored from (cleared after re-bind on first unlock). */
+    restoredFromVaultId?: string;
   };
   backupCreatedAt: number;
 }
@@ -660,6 +742,65 @@ export interface VaultBackupEntry {
   name: string;
   databasePath: string;
   backedUpAt: number;
+}
+
+// --- Fitur 3: Auto-Backup v2 & Cloud-Drive Conflict ---
+
+export const VAULT_BACKUP_FORMAT_VERSION_V2 = 2;
+
+export interface VaultBackupAttachmentEntry {
+  /** Relative filename inside attachments/{vaultId}/ */
+  storageFileName: string;
+  /** Raw encrypted .enc file encoded as base64 (never decrypted) */
+  encryptedDataBase64: string;
+  sha256: string;
+}
+
+export interface VaultBackupFileV2 extends VaultBackupFile {
+  formatVersion: 2;
+  /** SHA-256 hex of raw database bytes for integrity verification */
+  databaseSha256: string;
+  /**
+   * VaultId whose AAD the SPDB payload and key slots are bound to.
+   * Restore registers a new vaultId and records this in the restored
+   * `auth.json` as `restoredFromVaultId`; the first successful unlock
+   * re-binds the vault (re-wrap + re-encrypt) and clears the marker.
+   */
+  sourceVaultId?: string;
+  /** Encrypted attachment files belonging to this vault */
+  attachments: VaultBackupAttachmentEntry[];
+  /** 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict' */
+  trigger?: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
+}
+
+export interface AutoBackupSnapshotInfo {
+  filePath: string;
+  fileName: string;
+  vaultId: string;
+  createdAt: number;
+  sizeBytes: number;
+  attachmentCount: number;
+  trigger: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
+}
+
+export interface VaultConflictInfo {
+  vaultId: string;
+  vaultName: string;
+  databasePath: string;
+  localLastSavedAt: number;
+  diskModifiedAt: number;
+}
+
+export type VaultConflictResolution = 'reload_disk' | 'save_as_copy' | 'overwrite_disk';
+
+export class DatabaseConflictError extends DatabaseError {
+  public conflictInfo: VaultConflictInfo;
+
+  constructor(conflictInfo: VaultConflictInfo) {
+    super('Database file changed on disk by another process.', 'DB_CONFLICT', { ...conflictInfo });
+    this.name = 'DatabaseConflictError';
+    this.conflictInfo = conflictInfo;
+  }
 }
 
 export class VaultRegistryError extends Error {

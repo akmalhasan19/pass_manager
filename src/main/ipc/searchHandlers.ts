@@ -5,6 +5,7 @@ import { FolderRepository } from '../database/repositories/FolderRepository';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { TagRepository } from '../database/repositories/TagRepository';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
+import { querySearchIndex, readSearchSettingsFromDb } from '../services/searchIndexService';
 
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
@@ -56,8 +57,26 @@ export function registerSearchHandlers(): void {
         });
       }
 
+      // Deep search: in-memory index (notes + non-hidden custom fields +
+      // tags + metadata) scored by field weight. The index never contains
+      // passwords, OTP secrets, or hidden field values.
+      const searchSettings = readSearchSettingsFromDb();
+      const indexedItems = querySearchIndex(trimmedQuery, {
+        includeNotes: searchSettings.searchIncludeNotes,
+        includeCustomFields: searchSettings.searchIncludeCustomFields,
+      });
+      const indexedIds = new Set<string>();
+      for (const item of indexedItems) {
+        indexedIds.add(item.id);
+        results.push(item);
+      }
+
+      // Repository fallback: SQL substring matches the in-memory index
+      // missed (e.g. right after vault creation before the first index
+      // build). Deduplicated against indexed results; has no matchedIn.
       const matchedItems = itemRepo.search(trimmedQuery);
       for (const item of matchedItems) {
+        if (indexedIds.has(item.id)) continue;
         results.push({
           type: 'item',
           id: item.id,
@@ -68,12 +87,14 @@ export function registerSearchHandlers(): void {
         });
       }
 
+      // Stable sort by type only: folders first, then items (indexed
+      // score order preserved), then tags.
       results.sort((a, b) => {
         const typeOrder: Record<string, number> = { folder: 0, item: 1, tag: 2 };
         const aOrder = typeOrder[a.type] ?? 0;
         const bOrder = typeOrder[b.type] ?? 0;
         if (aOrder !== bOrder) return aOrder - bOrder;
-        return a.title.localeCompare(b.title);
+        return 0;
       });
 
       const sliced = results.slice(0, 20);

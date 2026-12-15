@@ -12,6 +12,7 @@ import { registerHealthHandlers } from './ipc/healthHandlers';
 import { registerImportHandlers } from './ipc/importHandlers';
 import { registerExportHandlers } from './ipc/exportHandlers';
 import { registerVaultHandlers } from './ipc/vaultHandlers';
+import { registerBackupHandlers } from './ipc/backupHandlers';
 import { registerShortcutHandlers, cleanupShortcutHandlers } from './ipc/shortcutHandlers';
 import { registerQuickPickerHandlers, cleanupQuickPickerHandlers } from './ipc/quickPickerHandlers';
 import { registerClipboardHandlers, cleanupClipboardHandlers } from './ipc/clipboardHandlers';
@@ -142,6 +143,7 @@ function registerAllHandlers(): void {
   registerImportHandlers();
   registerExportHandlers();
   registerVaultHandlers();
+  registerBackupHandlers();
   registerShortcutHandlers();
   registerQuickPickerHandlers();
   registerClipboardHandlers();

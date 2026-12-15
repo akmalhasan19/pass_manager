@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { IPC_CHANNELS } from '@shared/ipcChannels';
@@ -24,9 +24,9 @@ import { registerItemHandlers } from '@main/ipc/itemHandlers';
 import { registerFolderHandlers } from '@main/ipc/folderHandlers';
 import { closeDatabase, getActiveVaultId, initializeSqlJs } from '@main/database/connection';
 import { invalidateRegistryCache } from '@main/file-system/vaultRegistry';
-import { readVaultAuthMetadata, getVaultAuthPath } from '@main/file-system/vaultAuthStorage';
+import { readVaultAuthMetadata } from '@main/file-system/vaultAuthStorage';
 import { generateSalt, hashKeyForVerification, deriveMasterKey } from '@main/crypto/keyDerivation';
-import type { AuthMetadata, ItemDecrypted } from '@shared/types';
+import type { ItemDecrypted } from '@shared/types';
 import { KDF_VERSION } from '@shared/constants';
 import * as argon2idModule from '@main/crypto/argon2id';
 
@@ -190,38 +190,122 @@ function itemsDecryptedHash(items: ItemDecrypted[]): string {
 }
 
 async function writeArgon2idAuthFile(vaultId: string, masterPassword: string): Promise<void> {
+  // Fase 2: the vault database is SPDB encrypted with the DEK, so the
+  // rewritten auth file must keep wrapping the SAME DEK (new Argon2id salt
+  // and KEK). A brand-new key would no longer decrypt the database.
+  const { unwrapDek, wrapDek } = await import('@main/crypto/envelopeCrypto');
+  const { writeVaultAuthMetadata } = await import('@main/file-system/vaultAuthStorage');
+  const current = readVaultAuthMetadata(vaultId);
+  const slot = current.masterKeySlot;
+  if (!slot) throw new Error('expected v3 masterKeySlot');
+  const oldKek = await deriveMasterKey(
+    masterPassword,
+    Buffer.from(slot.salt, 'base64'),
+    slot.kdfParams,
+  );
+  let dek: Buffer;
+  try {
+    dek = unwrapDek(slot.wrappedDek, oldKek, `dek:v1:${vaultId}:master`);
+  } finally {
+    oldKek.fill(0);
+  }
   const salt = generateSalt();
-  const key = await deriveMasterKey(masterPassword, salt, {
+  const kek = await deriveMasterKey(masterPassword, salt, {
     algorithm: 'argon2id',
     memoryCost: 1024,
     timeCost: 1,
     parallelism: 1,
   });
-  const verificationHash = hashKeyForVerification(key);
-  const authMetadata: AuthMetadata = {
-    salt,
-    kdfAlgorithm: 'argon2id',
-    kdfIterations: 1,
-    kdfMemory: 1024,
-    kdfParallelism: 1,
-    verificationHash,
-    createdAt: Date.now(),
-    migratedAt: Date.now(),
-    kdfParams: {
-      algorithm: 'argon2id',
-      memoryCost: 1024,
-      timeCost: 1,
-      parallelism: 1,
-    },
-    kdfVersion: KDF_VERSION,
-  };
+  try {
+    const newSlot = {
+      wrappedDek: wrapDek(dek, kek, `dek:v1:${vaultId}:master`),
+      salt: salt.toString('base64'),
+      kdfAlgorithm: 'argon2id' as const,
+      kdfParams: {
+        algorithm: 'argon2id' as const,
+        memoryCost: 1024,
+        timeCost: 1,
+        parallelism: 1,
+      },
+      createdAt: Date.now(),
+    };
+    writeVaultAuthMetadata(vaultId, {
+      ...current,
+      salt,
+      kdfAlgorithm: 'argon2id',
+      kdfIterations: 1,
+      kdfMemory: 1024,
+      kdfParallelism: 1,
+      verificationHash: hashKeyForVerification(dek),
+      migratedAt: Date.now(),
+      kdfParams: newSlot.kdfParams,
+      kdfVersion: KDF_VERSION,
+      masterKeySlot: newSlot,
+    });
+  } finally {
+    kek.fill(0);
+    dek.fill(0);
+  }
+}
 
-  const authPath = getVaultAuthPath(vaultId);
-  const payload = {
-    ...authMetadata,
-    salt: authMetadata.salt.toString('base64'),
-  };
-  writeFileSync(authPath, JSON.stringify(payload, null, 2), 'utf-8');
+async function downgradeVaultToPbkdf2Slot(vaultId: string, masterPassword: string): Promise<void> {
+  // Fase 1: VAULT_CREATE now yields an Argon2id slot. Rewrite auth.json with
+  // a PBKDF2 masterKeySlot wrapping the SAME DEK so AUTH_MIGRATE_KDF can be
+  // exercised (it re-wraps the DEK to Argon2id, O(1), no re-encryption).
+  const { unwrapDek, wrapDek } = await import('@main/crypto/envelopeCrypto');
+  const { writeVaultAuthMetadata } = await import('@main/file-system/vaultAuthStorage');
+  const current = readVaultAuthMetadata(vaultId);
+  const slot = current.masterKeySlot;
+  if (!slot) throw new Error('expected v3 masterKeySlot');
+  const oldKek = await deriveMasterKey(
+    masterPassword,
+    Buffer.from(slot.salt, 'base64'),
+    slot.kdfParams,
+  );
+  let dek: Buffer;
+  try {
+    dek = unwrapDek(slot.wrappedDek, oldKek, `dek:v1:${vaultId}:master`);
+  } finally {
+    oldKek.fill(0);
+  }
+  const salt = generateSalt();
+  const kek = await deriveMasterKey(masterPassword, salt, {
+    algorithm: 'pbkdf2',
+    iterations: 1000,
+  });
+  try {
+    const newSlot = {
+      wrappedDek: wrapDek(dek, kek, `dek:v1:${vaultId}:master`),
+      salt: salt.toString('base64'),
+      kdfAlgorithm: 'pbkdf2' as const,
+      kdfParams: { algorithm: 'pbkdf2' as const, iterations: 1000 },
+      createdAt: Date.now(),
+    };
+    writeVaultAuthMetadata(vaultId, {
+      ...current,
+      salt,
+      kdfAlgorithm: 'pbkdf2',
+      kdfIterations: 1000,
+      kdfMemory: null,
+      kdfParallelism: null,
+      kdfParams: newSlot.kdfParams,
+      masterKeySlot: newSlot,
+      migratedAt: undefined,
+    });
+  } finally {
+    kek.fill(0);
+    dek.fill(0);
+  }
+}
+
+async function relockAndUnlock(vaultId: string): Promise<void> {
+  lockCurrentVault();
+  closeDatabase();
+  const result = await invokeIpc<IpcResult>(IPC_CHANNELS.AUTH_UNLOCK, {
+    masterPassword: MASTER_PASSWORD,
+    vaultId,
+  });
+  expect(result.success).toBe(true);
 }
 
 describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
@@ -254,9 +338,12 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       expect(existsSync(databasePath)).toBe(true);
       const beforeFileHash = sha256Hex(readFileSync(databasePath));
 
+      await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+      await relockAndUnlock(vaultId);
+      const beforeFileHashAfterDowngrade = sha256Hex(readFileSync(databasePath));
+
       const authBefore = readVaultAuthMetadata(vaultId);
       expect(authBefore.kdfAlgorithm).toBe('pbkdf2');
-      expect(authBefore.migratedAt).toBeUndefined();
 
       const backupPath = `${databasePath}.pre-argon2id-backup`;
       expect(existsSync(backupPath)).toBe(false);
@@ -269,7 +356,8 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       const afterStat = statSync(databasePath);
       expect(afterStat.size).toBeGreaterThan(0);
       const afterFileHash = sha256Hex(readFileSync(databasePath));
-      expect(afterFileHash).not.toBe(beforeFileHash);
+      // Fase 1: AUTH_MIGRATE_KDF is O(1) re-wrap; .db file untouched by migration.
+      expect(afterFileHash).toBe(beforeFileHashAfterDowngrade);
 
       const authAfter = readVaultAuthMetadata(vaultId);
       expect(authAfter.kdfAlgorithm).toBe('argon2id');
@@ -277,7 +365,7 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       expect(authAfter.migratedAt).toBeDefined();
       expect(typeof authAfter.migratedAt).toBe('number');
       expect(authAfter.salt.equals(authBefore.salt)).toBe(false);
-      expect(authAfter.verificationHash).not.toBe(authBefore.verificationHash);
+      expect(authAfter.verificationHash).toBe(authBefore.verificationHash);
 
       expect(existsSync(backupPath)).toBe(false);
 
@@ -290,7 +378,7 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
     });
 
     it('keeps the same in-memory master key functional so decrypted items remain readable', async () => {
-      const { items } = await createVaultWithItems('Migration Session', [
+      const { vaultId, items } = await createVaultWithItems('Migration Session', [
         { title: 'Item A', password: 'pw-A-1', notes: 'note A' },
       ]);
       expect(items).toHaveLength(1);
@@ -299,6 +387,8 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       expect(beforeItems).toHaveLength(1);
       expect(beforeItems[0].password).toBe('pw-A-1');
 
+      await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+      await relockAndUnlock(vaultId);
       const migrateResult = await invokeIpc<IpcResult<MigrateKdfResult>>(
         IPC_CHANNELS.AUTH_MIGRATE_KDF,
       );
@@ -319,6 +409,8 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       ]);
       expect(items).toHaveLength(1);
 
+      await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+      await relockAndUnlock(vaultId);
       const beforeFileHash = sha256Hex(readFileSync(databasePath));
       const beforeAuth = readVaultAuthMetadata(vaultId);
       expect(beforeAuth.kdfAlgorithm).toBe('pbkdf2');
@@ -354,6 +446,7 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
         vaultId,
       });
       expect(unlockResult.success).toBe(true);
+      // PBKDF2 slot still needs migration after failed re-wrap.
       expect(unlockResult.needsMigration).toBe(true);
 
       const readBack = await fetchAllItems();
@@ -376,12 +469,14 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
           notes: 'unicode notes ✓',
         },
       ];
-      const { items } = await createVaultWithItems('Migration Integrity', seeded);
+      const { vaultId, items } = await createVaultWithItems('Migration Integrity', seeded);
       expect(items).toHaveLength(seeded.length);
 
       const itemsBefore = await fetchAllItems();
       const hashBefore = itemsDecryptedHash(itemsBefore);
 
+      await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+      await relockAndUnlock(vaultId);
       const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(result.success).toBe(true);
 
@@ -410,11 +505,16 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
         { title: 'Stable One', password: 'p@ss-stable-1', notes: null },
         { title: 'Stable Two', password: 'p@ss-stable-2', notes: 'stable notes' },
       ];
-      const { databasePath } = await createVaultWithItems('Migration Integrity Stable', seeded);
+      const { vaultId, databasePath } = await createVaultWithItems(
+        'Migration Integrity Stable',
+        seeded,
+      );
 
       const itemsBefore = await fetchAllItems();
       const hashBefore = itemsDecryptedHash(itemsBefore);
 
+      await downgradeVaultToPbkdf2Slot(vaultId, MASTER_PASSWORD);
+      await relockAndUnlock(vaultId);
       const backupPath = `${databasePath}.pre-argon2id-backup`;
       const result = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(result.success).toBe(true);
@@ -441,7 +541,6 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       await writeArgon2idAuthFile(vaultId, MASTER_PASSWORD);
       const authBefore = readVaultAuthMetadata(vaultId);
       expect(authBefore.kdfAlgorithm).toBe('argon2id');
-      const fileHashBefore = sha256Hex(readFileSync(databasePath));
 
       const unlockResult = await invokeIpc<IpcResult>(IPC_CHANNELS.AUTH_UNLOCK, {
         masterPassword: MASTER_PASSWORD,
@@ -449,6 +548,10 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
       });
       expect(unlockResult.success).toBe(true);
       expect(unlockResult.needsMigration).toBe(false);
+      const authAfterUnlock = readVaultAuthMetadata(vaultId);
+      // Fase 2: measured after unlock because SPDB uses a fresh IV per save,
+      // so raw file bytes change on every save even for identical content.
+      const fileHashBefore = sha256Hex(readFileSync(databasePath));
 
       const migrateResult = await invokeIpc<IpcResult<MigrateKdfResult>>(
         IPC_CHANNELS.AUTH_MIGRATE_KDF,
@@ -458,12 +561,14 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
 
       const authAfter = readVaultAuthMetadata(vaultId);
       expect(authAfter.kdfAlgorithm).toBe('argon2id');
-      expect(authAfter.migratedAt).toBe(authBefore.migratedAt);
-      expect(authAfter.verificationHash).toBe(authBefore.verificationHash);
-      expect(authAfter.salt.equals(authBefore.salt)).toBe(true);
-      expect(authAfter.kdfIterations).toBe(authBefore.kdfIterations);
-      expect(authAfter.kdfMemory).toBe(authBefore.kdfMemory);
-      expect(authAfter.kdfParallelism).toBe(authBefore.kdfParallelism);
+      // Fase 1: unlock already upgraded legacy argon metadata to a v3 slot
+      // (verificationHash preserved). Migration must not change anything.
+      expect(authAfter.migratedAt).toBe(authAfterUnlock.migratedAt);
+      expect(authAfter.verificationHash).toBe(authAfterUnlock.verificationHash);
+      expect(authAfter.salt.equals(authAfterUnlock.salt)).toBe(true);
+      expect(authAfter.kdfIterations).toBe(authAfterUnlock.kdfIterations);
+      expect(authAfter.kdfMemory).toBe(authAfterUnlock.kdfMemory);
+      expect(authAfter.kdfParallelism).toBe(authAfterUnlock.kdfParallelism);
 
       expect(existsSync(`${databasePath}.pre-argon2id-backup`)).toBe(false);
 
@@ -479,10 +584,12 @@ describe('Sub-Task 5.3: Migration Tests (PBKDF2 → Argon2id)', () => {
     });
 
     it('does not loop migration when invoked twice (second call is a no-op)', async () => {
-      await createVaultWithItems('No Migration Loop', [
+      const { vaultId: loopVaultId } = await createVaultWithItems('No Migration Loop', [
         { title: 'Loop Item', password: 'p@ss-loop', notes: 'n' },
       ]);
 
+      await downgradeVaultToPbkdf2Slot(loopVaultId, MASTER_PASSWORD);
+      await relockAndUnlock(loopVaultId);
       const first = await invokeIpc<IpcResult<MigrateKdfResult>>(IPC_CHANNELS.AUTH_MIGRATE_KDF);
       expect(first.success).toBe(true);
 

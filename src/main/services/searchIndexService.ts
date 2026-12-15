@@ -1,0 +1,655 @@
+/**
+ * In-Memory Search Index Service (Deep Search for Notes & Custom Fields)
+ *
+ * Builds a plaintext index in RAM (main process only) right after unlock,
+ * from decrypted item metadata, notes, non-hidden custom fields, and tags.
+ * The index is the single richest search source for Cmd+K (`ITEM_SEARCH`)
+ * and the Quick Picker.
+ *
+ * SECURITY (strict):
+ * - Zero disk footprint: the index lives only in a `Map` in memory and is
+ *   never written to SQLite, files, or localStorage.
+ * - Secret exclusion: `password`, `otp_secret`, and `item_password_history`
+ *   are NEVER read into the index (not even decrypted). Custom fields of
+ *   type `'hidden'` contribute only their `label`; their values are not
+ *   decrypted and never indexed.
+ * - Deterministic wipe: `clearSearchIndex()` (called on lock) drops every
+ *   reference so the plaintext can be garbage-collected immediately.
+ * - No sensitive logging: only aggregate counts are logged — never notes
+ *   plaintext, snippets, or key material.
+ */
+
+import { SEARCH_INDEX_LIMITS } from '../../shared/constants';
+import type { Item, SearchMatchSource, SearchResultItem } from '../../shared/types';
+import { logger } from '../../shared/logger';
+import { decryptString } from '../crypto/encryption';
+import { getDatabase, isDatabaseOpen } from '../database/connection';
+import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
+import { FolderRepository } from '../database/repositories/FolderRepository';
+import { ItemRepository } from '../database/repositories/ItemRepository';
+import { TagRepository } from '../database/repositories/TagRepository';
+
+/** One indexed custom field. `searchableValue` is '' for hidden fields. */
+export interface IndexedCustomField {
+  label: string;
+  /** Decrypted value — ONLY for non-hidden fields. Empty string for hidden. */
+  searchableValue: string;
+  /** True when the field is hidden (only its label is indexed). */
+  isHidden: boolean;
+  /** Precomputed lowercase label for fast query-time matching. */
+  labelLower: string;
+  /** Precomputed lowercase value for fast query-time matching. */
+  valueLower: string;
+}
+
+/** In-memory search document for a single vault item. */
+export interface IndexedItemDoc {
+  id: string;
+  folderId: string;
+  title: string;
+  username: string;
+  url: string;
+  emoji: string | null;
+  isFavorite: boolean;
+  tags: string[];
+  notesPlaintext: string;
+  customFields: IndexedCustomField[];
+  // Precomputed lowercase copies (built once at index time so query-time
+  // matching over thousands of docs stays within the <20ms budget).
+  titleLower: string;
+  usernameLower: string;
+  urlLower: string;
+  tagsLower: string[];
+  notesLower: string;
+}
+
+export interface SearchQueryOptions {
+  /** Include notes plaintext in matching. Defaults to true. */
+  includeNotes?: boolean;
+  /** Include custom fields (labels + non-hidden values). Defaults to true. */
+  includeCustomFields?: boolean;
+  /** Maximum number of results. Defaults to SEARCH_INDEX_LIMITS.MAX_RESULTS. */
+  limit?: number;
+}
+
+/** Vaults larger than this are indexed in chunks via setImmediate. */
+const CHUNKED_BUILD_THRESHOLD = 2000;
+const BUILD_CHUNK_SIZE = 500;
+
+/** Match weights per design §7.2 (title > username/url > tag > customField > notes). */
+const SCORE = {
+  titleExact: 100,
+  titlePrefix: 80,
+  titleContains: 60,
+  usernameExact: 50,
+  usernameContains: 40,
+  urlExact: 50,
+  urlContains: 40,
+  tag: 45,
+  customField: 35,
+  notes: 25,
+} as const;
+
+const BLOCK_NODE_TYPES = new Set([
+  'paragraph',
+  'heading',
+  'listItem',
+  'blockquote',
+  'codeBlock',
+  'bulletList',
+  'orderedList',
+]);
+
+const itemRepo = new ItemRepository();
+const customFieldRepo = new CustomFieldRepository();
+const tagRepo = new TagRepository();
+const folderRepo = new FolderRepository();
+
+/** The in-memory index. Plaintext lives only here, only while unlocked. */
+const searchIndex = new Map<string, IndexedItemDoc>();
+
+// ---------------------------------------------------------------------------
+// Notes plaintext extraction (Sub-Task 5.1.1)
+// ---------------------------------------------------------------------------
+
+function collectProseMirrorText(node: unknown, parts: string[]): void {
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+  const record = node as Record<string, unknown>;
+  if (record.type === 'text' && typeof record.text === 'string') {
+    parts.push(record.text);
+  }
+  const content = record.content;
+  if (Array.isArray(content)) {
+    for (const child of content) {
+      collectProseMirrorText(child, parts);
+    }
+  }
+  if (typeof record.type === 'string' && BLOCK_NODE_TYPES.has(record.type)) {
+    parts.push('\n');
+  }
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-fA-F]+);/g, (_match, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_match, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * Extracts clean searchable text from a decrypted notes payload.
+ *
+ * Handles TipTap/ProseMirror JSON (`{type:'doc',content:[...]}`), HTML
+ * markup (tags stripped, basic entities decoded), and plain text. The
+ * result is whitespace-normalized and capped at
+ * `SEARCH_INDEX_LIMITS.MAX_NOTE_INDEX_CHARS` characters.
+ */
+export function extractPlaintextFromNotes(rawNotes: string): string {
+  if (!rawNotes || typeof rawNotes !== 'string') {
+    return '';
+  }
+
+  const trimmed = rawNotes.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+
+  let extracted = '';
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        const parts: string[] = [];
+        collectProseMirrorText(parsed, parts);
+        extracted = parts.join('');
+      }
+    } catch {
+      // Not valid JSON — fall through to HTML/plaintext handling.
+    }
+  }
+
+  if (extracted.trim().length === 0) {
+    // HTML (or plain text): strip tags first, then decode entities so
+    // encoded markup like &lt;div&gt; stays literal text.
+    extracted = decodeHtmlEntities(trimmed.replace(/<[^>]+>/g, ' '));
+  }
+
+  const normalized = extracted.replace(/\s+/g, ' ').trim();
+  return normalized.slice(0, SEARCH_INDEX_LIMITS.MAX_NOTE_INDEX_CHARS);
+}
+
+// ---------------------------------------------------------------------------
+// Index construction (Sub-Tasks 5.1.2 & 5.1.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the searchable document for one item.
+ *
+ * SECURITY: only metadata fields are copied. The password, OTP secret,
+ * and password history are never touched. Hidden custom field values are
+ * not even decrypted — only their labels are indexed.
+ */
+function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
+  let notesPlaintext = '';
+  if (item.notesEncrypted) {
+    try {
+      const rawNotes = decryptString(Buffer.from(item.notesEncrypted), dek);
+      notesPlaintext = extractPlaintextFromNotes(rawNotes);
+    } catch {
+      notesPlaintext = '';
+    }
+  }
+
+  let tags: string[] = [];
+  try {
+    tags = tagRepo.getByItem(item.id).map((tag) => tag.name);
+  } catch {
+    tags = [];
+  }
+
+  const customFields: IndexedCustomField[] = [];
+  try {
+    for (const field of customFieldRepo.getByItemId(item.id)) {
+      if (field.fieldType === 'hidden') {
+        // Index the label only; never decrypt the hidden value.
+        customFields.push({
+          label: field.label,
+          searchableValue: '',
+          isHidden: true,
+          labelLower: field.label.toLowerCase(),
+          valueLower: '',
+        });
+        continue;
+      }
+      let value = '';
+      try {
+        value = decryptString(Buffer.from(field.valueEncrypted), dek);
+      } catch {
+        value = '';
+      }
+      customFields.push({
+        label: field.label,
+        searchableValue: value,
+        isHidden: false,
+        labelLower: field.label.toLowerCase(),
+        valueLower: value.toLowerCase(),
+      });
+    }
+  } catch {
+    // Custom fields unavailable — index the rest of the item as-is.
+  }
+
+  const title = item.title ?? '';
+  const username = item.username ?? '';
+  const url = item.url ?? '';
+  return {
+    id: item.id,
+    folderId: item.folderId,
+    title,
+    username,
+    url,
+    emoji: item.emoji ?? null,
+    isFavorite: item.isFavorite,
+    tags,
+    notesPlaintext,
+    customFields,
+    titleLower: title.toLowerCase(),
+    usernameLower: username.toLowerCase(),
+    urlLower: url.toLowerCase(),
+    tagsLower: tags.map((tag) => tag.toLowerCase()),
+    notesLower: notesPlaintext.toLowerCase(),
+  };
+}
+
+/**
+ * (Re)builds the full in-memory search index from the open vault.
+ *
+ * For vaults with more than {@link CHUNKED_BUILD_THRESHOLD} items the work
+ * is chunked via `setImmediate` so the UI stays responsive. Never throws
+ * for individual item decryption failures — those items index without the
+ * failing field. Logs only the aggregate item count.
+ */
+export async function buildSearchIndex(dek: Buffer): Promise<void> {
+  clearSearchIndex();
+  if (!isDatabaseOpen()) {
+    return;
+  }
+
+  const items = itemRepo.getAll();
+  const chunked = items.length > CHUNKED_BUILD_THRESHOLD;
+  const step = chunked ? BUILD_CHUNK_SIZE : items.length;
+
+  for (let start = 0; start < items.length; start += step) {
+    const end = Math.min(start + step, items.length);
+    for (let i = start; i < end; i++) {
+      const doc = buildIndexedDoc(items[i], dek);
+      searchIndex.set(doc.id, doc);
+    }
+    if (chunked && end < items.length) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  logger.info('Search index built', { itemCount: searchIndex.size });
+}
+
+/**
+ * Inserts or refreshes one item in the index. No-op when the database is
+ * closed; removes the entry when the item no longer exists.
+ */
+export function upsertIndexedItem(itemId: string, dek: Buffer): void {
+  if (!isDatabaseOpen()) {
+    return;
+  }
+  const item = itemRepo.getById(itemId);
+  if (!item) {
+    searchIndex.delete(itemId);
+    return;
+  }
+  searchIndex.set(itemId, buildIndexedDoc(item, dek));
+}
+
+/** Removes one item from the index (e.g. after ITEM_DELETE). */
+export function removeIndexedItem(itemId: string): void {
+  searchIndex.delete(itemId);
+}
+
+/**
+ * Wipes the entire index. Called on lock so no decrypted notes/custom-field
+ * plaintext survives in memory after the vault closes.
+ */
+export function clearSearchIndex(): void {
+  searchIndex.clear();
+}
+
+/** Number of items currently indexed (0 when locked / not built). */
+export function getSearchIndexSize(): number {
+  return searchIndex.size;
+}
+
+/**
+ * Reads the deep-search toggles from the open vault's settings table,
+ * defaulting both to true (schema defaults) when missing or DB closed.
+ */
+export function readSearchSettingsFromDb(): {
+  searchIncludeNotes: boolean;
+  searchIncludeCustomFields: boolean;
+} {
+  const defaults = { searchIncludeNotes: true, searchIncludeCustomFields: true };
+  if (!isDatabaseOpen()) {
+    return defaults;
+  }
+  try {
+    const db = getDatabase();
+    const readSetting = (key: string): string | null => {
+      const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+      try {
+        stmt.bind([key]);
+        if (!stmt.step()) return null;
+        return (stmt.getAsObject() as { value: string }).value;
+      } finally {
+        stmt.free();
+      }
+    };
+    const notes = readSetting('searchIncludeNotes');
+    const customFields = readSetting('searchIncludeCustomFields');
+    return {
+      searchIncludeNotes: notes === null ? defaults.searchIncludeNotes : notes === 'true',
+      searchIncludeCustomFields:
+        customFields === null ? defaults.searchIncludeCustomFields : customFields === 'true',
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Query & snippets (Sub-Task 5.1.4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Generates a short context snippet around the first matching token
+ * (±40 characters), capped at `SEARCH_INDEX_LIMITS.MAX_SNIPPET_LENGTH`.
+ * Returns '' when no token occurs in `text`.
+ */
+export function matchSnippet(text: string, tokens: string[]): string {
+  if (!text || tokens.length === 0) {
+    return '';
+  }
+  const lowerText = text.toLowerCase();
+  let bestIndex = -1;
+  let bestToken = '';
+  for (const token of tokens) {
+    const index = lowerText.indexOf(token);
+    if (index !== -1 && (bestIndex === -1 || index < bestIndex)) {
+      bestIndex = index;
+      bestToken = token;
+    }
+  }
+  if (bestIndex === -1) {
+    return '';
+  }
+
+  const maxLength = SEARCH_INDEX_LIMITS.MAX_SNIPPET_LENGTH;
+  // Reserve room for the two ellipsis markers (3 chars each).
+  const budget = Math.max(0, maxLength - 6 - bestToken.length);
+  const radius = Math.min(40, Math.floor(budget / 2));
+  const start = Math.max(0, bestIndex - radius);
+  const end = Math.min(text.length, bestIndex + bestToken.length + radius);
+  const prefix = start > 0 ? '...' : '';
+  const suffix = end < text.length ? '...' : '';
+  return `${prefix}${text.slice(start, end)}${suffix}`;
+}
+
+interface TokenFieldMatch {
+  source: SearchMatchSource;
+  score: number;
+  fieldLabel?: string;
+  tagName?: string;
+  customField?: { label: string; value: string; matchedValue: boolean };
+  notesToken?: string;
+}
+
+/** Builds the display snippet for a primary match (final results only). */
+function buildPrimarySnippet(doc: IndexedItemDoc, primary: TokenFieldMatch): string {
+  switch (primary.source) {
+    case 'title':
+      return doc.username || doc.url || '';
+    case 'username':
+      return doc.username;
+    case 'url':
+      return doc.url;
+    case 'tag':
+      return `#${primary.tagName ?? ''}`;
+    case 'customField':
+      if (primary.customField) {
+        return primary.customField.matchedValue && primary.customField.value
+          ? `${primary.customField.label}: ${primary.customField.value}`
+          : primary.customField.label;
+      }
+      return primary.fieldLabel ?? '';
+    case 'notes':
+      return primary.notesToken ? matchSnippet(doc.notesPlaintext, [primary.notesToken]) : '';
+    default:
+      return '';
+  }
+}
+
+function scoreFieldValue(
+  value: string,
+  token: string,
+  exactScore: number,
+  prefixScore: number,
+  containsScore: number,
+): number {
+  if (value === token) return exactScore;
+  if (value.startsWith(token)) return prefixScore;
+  if (value.includes(token)) return containsScore;
+  return 0;
+}
+
+/**
+ * Scores one token against every searchable field of a doc and returns the
+ * best match (highest weight), or null when the token matches nothing.
+ * Matches against precomputed lowercase fields; snippet text is built
+ * later, only for the results that survive ranking (hot-path cheap).
+ */
+function bestTokenMatch(
+  doc: IndexedItemDoc,
+  token: string,
+  options: Required<SearchQueryOptions>,
+): TokenFieldMatch | null {
+  let best: TokenFieldMatch | null = null;
+  const consider = (candidate: TokenFieldMatch): void => {
+    if (candidate.score > 0 && (!best || candidate.score > best.score)) {
+      best = candidate;
+    }
+  };
+
+  const titleScore = scoreFieldValue(
+    doc.titleLower,
+    token,
+    SCORE.titleExact,
+    SCORE.titlePrefix,
+    SCORE.titleContains,
+  );
+  if (titleScore > 0) {
+    consider({ source: 'title', score: titleScore });
+  }
+
+  const usernameScore = scoreFieldValue(
+    doc.usernameLower,
+    token,
+    SCORE.usernameExact,
+    SCORE.usernameContains,
+    SCORE.usernameContains,
+  );
+  if (usernameScore > 0) {
+    consider({ source: 'username', score: usernameScore });
+  }
+
+  const urlScore = scoreFieldValue(
+    doc.urlLower,
+    token,
+    SCORE.urlExact,
+    SCORE.urlContains,
+    SCORE.urlContains,
+  );
+  if (urlScore > 0) {
+    consider({ source: 'url', score: urlScore });
+  }
+
+  for (let i = 0; i < doc.tagsLower.length; i++) {
+    if (doc.tagsLower[i].includes(token)) {
+      consider({ source: 'tag', score: SCORE.tag, tagName: doc.tags[i] });
+      break;
+    }
+  }
+
+  // Fields below are progressively cheaper-weight: once a stronger field
+  // already matched, weaker fields cannot raise this token's score or
+  // become the primary match, so scanning them is wasted work.
+  if (options.includeCustomFields && (!best || best.score < SCORE.customField)) {
+    for (const field of doc.customFields) {
+      const matchedLabel = field.labelLower.includes(token);
+      const matchedValue = !field.isHidden && field.valueLower.includes(token);
+      if (matchedLabel || matchedValue) {
+        consider({
+          source: 'customField',
+          score: SCORE.customField,
+          fieldLabel: field.label,
+          customField: {
+            label: field.label,
+            value: field.searchableValue,
+            matchedValue,
+          },
+        });
+        break;
+      }
+    }
+  }
+
+  if (
+    options.includeNotes &&
+    (!best || best.score < SCORE.notes) &&
+    doc.notesLower.includes(token)
+  ) {
+    consider({ source: 'notes', score: SCORE.notes, notesToken: token });
+  }
+
+  return best;
+}
+
+function buildBreadcrumb(
+  folderId: string,
+  folderMap: Map<string, { name: string; parentId: string | null }>,
+): string {
+  const parts: string[] = [];
+  let currentId: string | null = folderId;
+  while (currentId) {
+    const folder = folderMap.get(currentId);
+    if (!folder) break;
+    parts.unshift(folder.name);
+    currentId = folder.parentId;
+  }
+  return parts.length > 0 ? parts.join(' > ') : 'Home';
+}
+
+/**
+ * Queries the in-memory index with multi-token matching: an item matches
+ * only when EVERY token hits at least one searchable field. Results are
+ * scored by field weight (title > username/url > tag > customField >
+ * notes) and carry `matchedIn`/`matchedFieldLabel`/`matchSnippet` per the
+ * strongest contributing field.
+ *
+ * Returns [] for empty queries or when the index is empty (locked).
+ */
+export function querySearchIndex(
+  query: string,
+  options: SearchQueryOptions = {},
+): SearchResultItem[] {
+  const resolved: Required<SearchQueryOptions> = {
+    includeNotes: options.includeNotes ?? true,
+    includeCustomFields: options.includeCustomFields ?? true,
+    limit: options.limit ?? SEARCH_INDEX_LIMITS.MAX_RESULTS,
+  };
+
+  const tokens = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0 || searchIndex.size === 0) {
+    return [];
+  }
+
+  const folderMap = new Map<string, { name: string; parentId: string | null }>();
+  try {
+    for (const folder of folderRepo.getFlatList()) {
+      folderMap.set(folder.id, { name: folder.name, parentId: folder.parentId });
+    }
+  } catch {
+    // Breadcrumbs degrade to 'Home' when folder data is unavailable.
+  }
+
+  interface ScoredResult {
+    doc: IndexedItemDoc;
+    primary: TokenFieldMatch;
+    score: number;
+  }
+  const scored: ScoredResult[] = [];
+
+  for (const doc of searchIndex.values()) {
+    let totalScore = 0;
+    let primary: TokenFieldMatch | null = null;
+    let allTokensMatched = true;
+
+    for (const token of tokens) {
+      const match = bestTokenMatch(doc, token, resolved);
+      if (!match) {
+        allTokensMatched = false;
+        break;
+      }
+      totalScore += match.score;
+      if (!primary || match.score > primary.score) {
+        primary = match;
+      }
+    }
+
+    if (!allTokensMatched || !primary) {
+      continue;
+    }
+
+    const isFavoriteBoost = doc.isFavorite ? 5 : 0;
+    scored.push({ doc, primary, score: totalScore + isFavoriteBoost });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.doc.title.localeCompare(b.doc.title);
+  });
+
+  // Snippets/breadcrumbs are materialized only for the surviving results.
+  return scored.slice(0, resolved.limit).map(
+    (entry): SearchResultItem => ({
+      type: 'item',
+      id: entry.doc.id,
+      title: entry.doc.title,
+      subtitle: entry.doc.username || entry.doc.url || 'No details',
+      emoji: entry.doc.emoji,
+      breadcrumb: buildBreadcrumb(entry.doc.folderId, folderMap),
+      matchedIn: entry.primary.source,
+      matchedFieldLabel: entry.primary.fieldLabel,
+      matchSnippet: buildPrimarySnippet(entry.doc, entry.primary),
+    }),
+  );
+}

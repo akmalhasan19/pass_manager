@@ -1,12 +1,29 @@
-import { ipcMain, dialog, BrowserWindow, shell } from 'electron';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, extname, isAbsolute } from 'node:path';
+import { ipcMain, dialog, BrowserWindow, shell, app } from 'electron';
+import {
+  copyFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  readdirSync,
+  statSync,
+  mkdirSync,
+} from 'node:fs';
+import { basename, extname, isAbsolute, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import type { VaultRegistryEntry, VaultBackupFile, VaultRestoreResult } from '../../shared/types';
+import type {
+  VaultRegistryEntry,
+  VaultBackupFile,
+  VaultBackupFileV2,
+  VaultBackupAttachmentEntry,
+  VaultRestoreResult,
+  VaultConflictResolution,
+} from '../../shared/types';
 import {
   VaultRegistryError,
   VAULT_BACKUP_MAGIC,
   VAULT_BACKUP_FORMAT_VERSION,
+  VAULT_BACKUP_FORMAT_VERSION_V2,
   VAULT_BACKUP_FILE_EXTENSION,
 } from '../../shared/types';
 import { containsPathTraversal } from '../../shared/fileSecurity';
@@ -28,22 +45,31 @@ import {
   writeVaultAuthMetadata,
   vaultAuthFileExists,
 } from '../file-system/vaultAuthStorage';
-import {
-  generateSalt,
-  deriveMasterKey,
-  hashKeyForVerification,
-  DEFAULT_PBKDF2_ITERATIONS,
-} from '../crypto/keyDerivation';
+import { hashKeyForVerification } from '../crypto/keyDerivation';
+import { generateVaultDek } from '../crypto/envelopeCrypto';
+import { secureClear } from '../../shared/secureMemory';
 import { migrateVaultDatabase } from '../database/migrations';
 import {
   initializeSqlJs,
   isDatabaseOpen,
   openDatabaseForVault,
   closeDatabase,
+  saveDatabase,
+  exportEncryptedDatabaseBytes,
+  closeDatabaseWithoutSave,
+  atomicWriteFile,
 } from '../database/connection';
-import { lockCurrentVault, unlockVault, getActiveAuthVaultId } from './authHandlers';
+import { createVaultSnapshot } from '../services/autoBackupService';
+import { buildSearchIndex } from '../services/searchIndexService';
+import {
+  lockCurrentVault,
+  unlockVault,
+  getActiveAuthVaultId,
+  getMasterKey,
+  createMasterKeySlot,
+} from './authHandlers';
 import { recordVaultOpened } from '../file-system/vaultRegistry';
-import { KDF_VERSION, APP_VERSION } from '../../shared/constants';
+import { KDF_VERSION, APP_VERSION, DB_ENVELOPE } from '../../shared/constants';
 import { logger } from '../../shared/logger';
 
 function requireVaultId(vaultId: unknown): string {
@@ -55,6 +81,48 @@ function requireVaultId(vaultId: unknown): string {
 
 function serializeVaultEntry(entry: VaultRegistryEntry): VaultRegistryEntry {
   return { ...entry };
+}
+
+function sha256Hex(data: Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function getVaultAttachmentsDir(vaultId: string): string {
+  const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
+  return join(userDataPath, 'attachments', vaultId);
+}
+
+/**
+ * Collects the vault's encrypted attachment files (raw `.enc` bytes, never
+ * decrypted) for inclusion in a `.spmv` v2 backup.
+ */
+function collectBackupAttachments(vaultId: string): VaultBackupAttachmentEntry[] {
+  const attachmentsDir = getVaultAttachmentsDir(vaultId);
+  if (!existsSync(attachmentsDir)) {
+    return [];
+  }
+  const entries: VaultBackupAttachmentEntry[] = [];
+  for (const fileName of readdirSync(attachmentsDir)) {
+    if (!fileName.toLowerCase().endsWith('.enc')) {
+      continue;
+    }
+    const filePath = join(attachmentsDir, fileName);
+    try {
+      if (!statSync(filePath).isFile()) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    const data = readFileSync(filePath);
+    entries.push({
+      storageFileName: basename(fileName),
+      encryptedDataBase64: data.toString('base64'),
+      sha256: sha256Hex(data),
+    });
+  }
+  entries.sort((a, b) => a.storageFileName.localeCompare(b.storageFileName));
+  return entries;
 }
 
 export function registerVaultHandlers(): void {
@@ -123,32 +191,51 @@ export function registerVaultHandlers(): void {
         });
 
         try {
-          // Initialize SQL.js and run schema/migrations on the new vault DB
+          // Initialize SQL.js and run schema/migrations on the new vault DB.
+          // The DEK is generated first so migrateVaultDatabase can persist
+          // the brand-new database directly in SPDB format.
           await initializeSqlJs();
-          migrateVaultDatabase(vault.id);
 
-          // Set up auth for the new vault by deriving a key from the provided
-          // password and writing per-vault auth metadata. Then unlock the vault.
-          const salt = generateSalt();
-          const key = await deriveMasterKey(masterPassword, salt, {
-            algorithm: 'pbkdf2',
-            iterations: DEFAULT_PBKDF2_ITERATIONS,
-          });
-
-          const authMetadata = {
-            salt,
-            kdfAlgorithm: 'pbkdf2' as const,
-            kdfIterations: DEFAULT_PBKDF2_ITERATIONS,
-            kdfMemory: null as number | null,
-            kdfParallelism: null as number | null,
-            verificationHash: hashKeyForVerification(key),
-            createdAt: Date.now(),
-            kdfParams: {
-              algorithm: 'pbkdf2' as const,
-              iterations: DEFAULT_PBKDF2_ITERATIONS,
-            },
-            kdfVersion: KDF_VERSION,
-          };
+          // Envelope Encryption: random DEK wrapped by an Argon2id KEK
+          // derived from the provided master password.
+          const dek = generateVaultDek();
+          try {
+            migrateVaultDatabase(vault.id, dek);
+          } catch (migrationError) {
+            secureClear(dek);
+            throw migrationError;
+          }
+          let authMetadata;
+          try {
+            const masterKeySlot = await createMasterKeySlot(dek, masterPassword, vault.id);
+            const flat =
+              masterKeySlot.kdfParams.algorithm === 'argon2id'
+                ? {
+                    kdfAlgorithm: 'argon2id' as const,
+                    kdfIterations: masterKeySlot.kdfParams.timeCost,
+                    kdfMemory: masterKeySlot.kdfParams.memoryCost,
+                    kdfParallelism: masterKeySlot.kdfParams.parallelism,
+                  }
+                : {
+                    kdfAlgorithm: 'pbkdf2' as const,
+                    kdfIterations: masterKeySlot.kdfParams.iterations,
+                    kdfMemory: null,
+                    kdfParallelism: null,
+                  };
+            authMetadata = {
+              salt: Buffer.from(masterKeySlot.salt, 'base64'),
+              ...flat,
+              verificationHash: hashKeyForVerification(dek),
+              createdAt: Date.now(),
+              kdfParams: masterKeySlot.kdfParams,
+              kdfVersion: KDF_VERSION,
+              masterKeySlot,
+              recoveryKeySlot: null,
+              vaultFormatVersion: 2 as const,
+            };
+          } finally {
+            secureClear(dek);
+          }
 
           writeVaultAuthMetadata(vault.id, authMetadata);
 
@@ -530,6 +617,33 @@ export function registerVaultHandlers(): void {
           return { success: false, error: 'Vault name must be between 1 and 100 characters.' };
         }
 
+        // SECURITY: Validate the database header. Both legacy plaintext
+        // SQLite ("SQLite format 3\0") and SPDB v1 envelopes are accepted.
+        // SPDB verification is deferred until unlock with the master password.
+        {
+          let header: Buffer;
+          try {
+            header = readFileSync(filePath).subarray(0, 16);
+          } catch {
+            return { success: false, error: 'Failed to read selected database file.' };
+          }
+          const sqliteMagic = Buffer.from(DB_ENVELOPE.SQLITE_MAGIC, 'utf-8');
+          const spdbMagic = Buffer.from(DB_ENVELOPE.MAGIC, 'utf-8');
+          const isSqlite =
+            header.length >= sqliteMagic.length &&
+            header.subarray(0, sqliteMagic.length).equals(sqliteMagic);
+          const isSpdb =
+            header.length >= spdbMagic.length &&
+            header.subarray(0, spdbMagic.length).equals(spdbMagic);
+          if (!isSqlite && !isSpdb) {
+            return {
+              success: false,
+              error:
+                'Invalid database file: expected a SQLite or SPDB vault database. It may be corrupted.',
+            };
+          }
+        }
+
         // SECURITY: Resolve the target path within the managed vaults directory
         // to prevent path traversal attacks.
         const vault = createVaultMetadata({
@@ -673,12 +787,17 @@ export function registerVaultHandlers(): void {
 
         const authMetadata = readVaultAuthMetadata(targetVaultId);
 
-        // Build the backup file
-        const backupFile: VaultBackupFile = {
+        // Build the backup file (.spmv v2: database + SHA-256 + full v3
+        // auth metadata + raw encrypted attachments, never decrypted).
+        const backupFile: VaultBackupFileV2 = {
           magic: VAULT_BACKUP_MAGIC,
-          formatVersion: VAULT_BACKUP_FORMAT_VERSION,
+          formatVersion: VAULT_BACKUP_FORMAT_VERSION_V2,
           vaultName: vault.name,
+          sourceVaultId: targetVaultId,
           databaseBase64,
+          databaseSha256: sha256Hex(dbBuffer),
+          attachments: collectBackupAttachments(targetVaultId),
+          trigger: 'manual',
           authMetadata: {
             salt: authMetadata.salt.toString('base64'),
             kdfAlgorithm: authMetadata.kdfAlgorithm,
@@ -689,6 +808,11 @@ export function registerVaultHandlers(): void {
             createdAt: authMetadata.createdAt,
             kdfParams: authMetadata.kdfParams,
             kdfVersion: authMetadata.kdfVersion,
+            migratedAt: authMetadata.migratedAt,
+            masterKeySlot: authMetadata.masterKeySlot,
+            recoveryKeySlot: authMetadata.recoveryKeySlot ?? null,
+            vaultFormatVersion: authMetadata.vaultFormatVersion,
+            restoredFromVaultId: authMetadata.restoredFromVaultId,
           },
           backupCreatedAt: Date.now(),
         };
@@ -763,10 +887,13 @@ export function registerVaultHandlers(): void {
           };
         }
 
-        if (backupFile.formatVersion !== VAULT_BACKUP_FORMAT_VERSION) {
+        if (
+          backupFile.formatVersion !== VAULT_BACKUP_FORMAT_VERSION &&
+          backupFile.formatVersion !== VAULT_BACKUP_FORMAT_VERSION_V2
+        ) {
           return {
             success: false,
-            error: `Unsupported backup format version: ${backupFile.formatVersion}. Expected ${VAULT_BACKUP_FORMAT_VERSION}.`,
+            error: `Unsupported backup format version: ${backupFile.formatVersion}. Expected ${VAULT_BACKUP_FORMAT_VERSION} or ${VAULT_BACKUP_FORMAT_VERSION_V2}.`,
           };
         }
 
@@ -836,14 +963,14 @@ export function registerVaultHandlers(): void {
         }
 
         const fileContent = readFileSync(filePath, 'utf-8');
-        let backupFile: VaultBackupFile;
+        let backupFile: VaultBackupFileV2;
         try {
           backupFile = JSON.parse(fileContent);
         } catch {
           return { success: false, error: 'Invalid backup file: not valid JSON.' };
         }
 
-        // Validate magic and version
+        // Validate magic and version (v1 legacy and v2 with attachments)
         if (backupFile.magic !== VAULT_BACKUP_MAGIC) {
           return {
             success: false,
@@ -851,10 +978,13 @@ export function registerVaultHandlers(): void {
           };
         }
 
-        if (backupFile.formatVersion !== VAULT_BACKUP_FORMAT_VERSION) {
+        if (
+          backupFile.formatVersion !== VAULT_BACKUP_FORMAT_VERSION &&
+          backupFile.formatVersion !== VAULT_BACKUP_FORMAT_VERSION_V2
+        ) {
           return {
             success: false,
-            error: `Unsupported backup format version: ${backupFile.formatVersion}. Expected ${VAULT_BACKUP_FORMAT_VERSION}.`,
+            error: `Unsupported backup format version: ${backupFile.formatVersion}. Expected ${VAULT_BACKUP_FORMAT_VERSION} or ${VAULT_BACKUP_FORMAT_VERSION_V2}.`,
           };
         }
 
@@ -888,17 +1018,60 @@ export function registerVaultHandlers(): void {
           return { success: false, error: 'Invalid backup file: database is empty.' };
         }
 
-        // Validate the database is a valid SQLite file (magic header: "SQLite format 3\0")
-        const sqliteMagic = Buffer.from('SQLite format 3\0');
-        if (
-          dbBuffer.length < sqliteMagic.length ||
-          !dbBuffer.subarray(0, sqliteMagic.length).equals(sqliteMagic)
-        ) {
+        // Validate the database header: legacy SQLite ("SQLite format 3\0")
+        // or SPDB v1. SPDB verification is deferred until unlock.
+        const sqliteMagic = Buffer.from(DB_ENVELOPE.SQLITE_MAGIC, 'utf-8');
+        const spdbMagic = Buffer.from(DB_ENVELOPE.MAGIC, 'utf-8');
+        const isSqlite =
+          dbBuffer.length >= sqliteMagic.length &&
+          dbBuffer.subarray(0, sqliteMagic.length).equals(sqliteMagic);
+        const isSpdb =
+          dbBuffer.length >= spdbMagic.length &&
+          dbBuffer.subarray(0, spdbMagic.length).equals(spdbMagic);
+        if (!isSqlite && !isSpdb) {
           return {
             success: false,
             error:
-              'Invalid backup file: the database is not a valid SQLite file. It may be corrupted.',
+              'Invalid backup file: the database is not a valid SQLite or SPDB file. It may be corrupted.',
           };
+        }
+
+        // .spmv v2 integrity: verify the database SHA-256 and every
+        // attachment checksum before writing anything to disk.
+        const isV2 = backupFile.formatVersion === VAULT_BACKUP_FORMAT_VERSION_V2;
+        if (isV2) {
+          if (!backupFile.databaseSha256 || typeof backupFile.databaseSha256 !== 'string') {
+            return { success: false, error: 'Invalid backup file: missing database checksum.' };
+          }
+          if (sha256Hex(dbBuffer) !== backupFile.databaseSha256.toLowerCase()) {
+            return {
+              success: false,
+              error:
+                'Invalid backup file: database checksum mismatch. The backup may be corrupted.',
+            };
+          }
+          if (!Array.isArray(backupFile.attachments)) {
+            return { success: false, error: 'Invalid backup file: missing attachment data.' };
+          }
+          for (const entry of backupFile.attachments) {
+            if (
+              !entry ||
+              typeof entry.storageFileName !== 'string' ||
+              typeof entry.encryptedDataBase64 !== 'string' ||
+              typeof entry.sha256 !== 'string'
+            ) {
+              return { success: false, error: 'Invalid backup file: malformed attachment entry.' };
+            }
+            if (
+              sha256Hex(Buffer.from(entry.encryptedDataBase64, 'base64')) !==
+              entry.sha256.toLowerCase()
+            ) {
+              return {
+                success: false,
+                error: `Invalid backup file: attachment "${entry.storageFileName}" checksum mismatch. The backup may be corrupted.`,
+              };
+            }
+          }
         }
 
         // Create a new vault entry in the registry
@@ -911,18 +1084,21 @@ export function registerVaultHandlers(): void {
           // Write the database file from the backup
           writeFileSync(vault.databasePath, dbBuffer);
 
-          // Validate the restored database by opening it
+          // Validate the restored database by opening it. SPDB files are
+          // verified at unlock time once the master password yields the DEK.
           try {
             await initializeSqlJs();
-            openDatabaseForVault(vault.id);
-            // If we get here, the database opened successfully
-            closeDatabase();
+            if (isSqlite) {
+              openDatabaseForVault(vault.id);
+              // If we get here, the database opened successfully
+              closeDatabase();
+            }
           } catch (dbError) {
             // Database failed to open — clean up
             try {
               deleteVaultMetadata(vault.id, {
                 deleteDatabaseFile: true,
-                deleteAttachments: false,
+                deleteAttachments: true,
               });
             } catch {
               // Best-effort cleanup
@@ -933,7 +1109,8 @@ export function registerVaultHandlers(): void {
             };
           }
 
-          // Write auth metadata
+          // Write auth metadata (v3 envelope fields carried through when present)
+          const restoredFromVaultId = backupFile.sourceVaultId ?? authMeta.restoredFromVaultId;
           const authMetadata = {
             salt: Buffer.from(authMeta.salt, 'base64'),
             kdfAlgorithm: authMeta.kdfAlgorithm as 'pbkdf2' | 'argon2id',
@@ -944,8 +1121,37 @@ export function registerVaultHandlers(): void {
             createdAt: authMeta.createdAt ?? Date.now(),
             kdfParams: authMeta.kdfParams,
             kdfVersion: authMeta.kdfVersion,
+            migratedAt: authMeta.migratedAt,
+            masterKeySlot: authMeta.masterKeySlot,
+            recoveryKeySlot: authMeta.recoveryKeySlot ?? null,
+            vaultFormatVersion: authMeta.vaultFormatVersion,
+            // The restored DB/slots are AAD-bound to the source vaultId.
+            // Record it so the first unlock can re-bind this vault to its
+            // new vaultId (see rebindRestoredVaultAad in authHandlers).
+            restoredFromVaultId:
+              restoredFromVaultId && restoredFromVaultId !== vault.id
+                ? restoredFromVaultId
+                : undefined,
           };
           writeVaultAuthMetadata(vault.id, authMetadata);
+
+          // .spmv v2: extract raw encrypted attachments into
+          // attachments/{newVaultId}/ (checksums already verified above).
+          // Filenames are reduced to their basename to prevent traversal.
+          if (isV2 && backupFile.attachments.length > 0) {
+            const targetDir = getVaultAttachmentsDir(vault.id);
+            mkdirSync(targetDir, { recursive: true });
+            for (const entry of backupFile.attachments) {
+              const safeName = basename(entry.storageFileName);
+              if (!safeName || safeName === '.' || safeName === '..') {
+                continue;
+              }
+              writeFileSync(
+                join(targetDir, safeName),
+                Buffer.from(entry.encryptedDataBase64, 'base64'),
+              );
+            }
+          }
 
           logger.info('Vault restored from backup', {
             vaultId: vault.id,
@@ -962,7 +1168,7 @@ export function registerVaultHandlers(): void {
           try {
             deleteVaultMetadata(vault.id, {
               deleteDatabaseFile: true,
-              deleteAttachments: false,
+              deleteAttachments: true,
             });
           } catch {
             // Best-effort cleanup
@@ -976,6 +1182,96 @@ export function registerVaultHandlers(): void {
             : error instanceof Error
               ? error.message
               : 'Unknown error restoring vault from backup';
+        return { success: false, error: msg };
+      }
+    },
+  );
+
+  /**
+   * Resolves a cloud-drive sync conflict detected by `saveDatabase()`.
+   *
+   * - `reload_disk`: snapshot the in-memory state as `pre_conflict`, then
+   *   reload the `.db` file from disk (discarding unsaved local changes).
+   * - `save_as_copy`: write the in-memory state to
+   *   `{vaultPath}.conflict-{timestamp}.db`, then reload the disk version.
+   * - `overwrite_disk`: snapshot the external on-disk file as
+   *   `pre_conflict`, then force-save the in-memory state over it.
+   *
+   * Search-index rebuild after reload arrives with the in-memory search
+   * service (Fase 5); reloading the database is the Fase 4 behavior.
+   */
+  ipcMain.handle(
+    IPC_CHANNELS.VAULT_RESOLVE_CONFLICT,
+    async (
+      _event,
+      { vaultId, resolution }: { vaultId: string; resolution: VaultConflictResolution },
+    ): Promise<{ success: boolean; data?: { copyPath?: string }; error?: string }> => {
+      try {
+        const targetVaultId = requireVaultId(vaultId);
+
+        if (
+          resolution !== 'reload_disk' &&
+          resolution !== 'save_as_copy' &&
+          resolution !== 'overwrite_disk'
+        ) {
+          return { success: false, error: 'Invalid conflict resolution.' };
+        }
+
+        const vault = getVaultById(targetVaultId);
+        if (!vault) {
+          return { success: false, error: `Vault not found: ${targetVaultId}` };
+        }
+
+        if (getActiveAuthVaultId() !== targetVaultId || !isDatabaseOpen()) {
+          return { success: false, error: 'Vault is not currently open.' };
+        }
+
+        const dek = getMasterKey();
+        if (!dek) {
+          return { success: false, error: 'No vault is currently unlocked.' };
+        }
+
+        if (resolution === 'reload_disk') {
+          const memoryBytes = exportEncryptedDatabaseBytes();
+          createVaultSnapshot(targetVaultId, 'pre_conflict', { databaseBytes: memoryBytes });
+          closeDatabaseWithoutSave();
+          openDatabaseForVault(targetVaultId, dek);
+          void buildSearchIndex(dek).catch(() => undefined);
+          logger.info('Vault conflict resolved by reloading disk version', {
+            vaultId: targetVaultId,
+          });
+          return { success: true };
+        }
+
+        if (resolution === 'save_as_copy') {
+          const memoryBytes = exportEncryptedDatabaseBytes();
+          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+          const copyPath = `${vault.databasePath}.conflict-${timestamp}.db`;
+          atomicWriteFile(copyPath, memoryBytes);
+          closeDatabaseWithoutSave();
+          openDatabaseForVault(targetVaultId, dek);
+          void buildSearchIndex(dek).catch(() => undefined);
+          logger.info('Vault conflict resolved by saving local copy', {
+            vaultId: targetVaultId,
+            copyPath,
+          });
+          return { success: true, data: { copyPath } };
+        }
+
+        // overwrite_disk: preserve the external disk version first.
+        createVaultSnapshot(targetVaultId, 'pre_conflict');
+        saveDatabase({ forceOverwrite: true });
+        logger.info('Vault conflict resolved by overwriting disk version', {
+          vaultId: targetVaultId,
+        });
+        return { success: true };
+      } catch (error) {
+        const msg =
+          error instanceof VaultRegistryError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : 'Unknown error resolving vault conflict';
         return { success: false, error: msg };
       }
     },

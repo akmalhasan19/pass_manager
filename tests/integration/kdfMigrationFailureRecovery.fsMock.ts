@@ -59,6 +59,11 @@ export const statSync = realFs.statSync;
 export const readdirSync = realFs.readdirSync;
 export const createReadStream = realFs.createReadStream;
 export const createWriteStream = realFs.createWriteStream;
+export const openSync = realFs.openSync;
+export const writeSync = realFs.writeSync;
+export const fsyncSync = realFs.fsyncSync;
+export const closeSync = realFs.closeSync;
+// renameSync is already exported above (used by atomic writes).
 
 // Re-export types so consumers do not need to import from node:fs.
 export type { MockFsState };

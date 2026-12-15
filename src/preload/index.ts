@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipcChannels';
-import type { ImportFormat } from '../shared/types';
+import type { ImportFormat, VaultConflictInfo, VaultConflictResolution } from '../shared/types';
 
 const api = {
   import: {
@@ -41,6 +41,12 @@ const api = {
     check: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_CHECK),
     migrateKdf: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_MIGRATE_KDF),
     getKdfStatus: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_KDF_STATUS),
+    getRecoveryStatus: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_RECOVERY_STATUS, { vaultId }),
+    generateRecoveryKey: (masterPassword: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GENERATE_RECOVERY_KEY, { masterPassword }),
+    recoverWithKey: (params: { vaultId: string; recoveryKey: string; newMasterPassword: string }) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_RECOVER_WITH_KEY, params),
     // SECURITY: Clean up all IPC listeners to prevent lingering references
     // after lock or when the renderer no longer needs them.
     cleanupListeners: () => removeAllSensitiveListeners(),
@@ -82,6 +88,22 @@ const api = {
     restoreFileDialog: () => ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESTORE_FILE_DIALOG),
     restore: (params: { filePath: string; name: string }) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESTORE, params),
+    onConflictDetected: (callback: (info: VaultConflictInfo) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.VAULT_CONFLICT_DETECTED, (_event, info) => callback(info)),
+    removeConflictDetectedListener: () =>
+      ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_CONFLICT_DETECTED),
+    resolveConflict: (params: { vaultId: string; resolution: VaultConflictResolution }) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESOLVE_CONFLICT, params),
+  },
+
+  backup: {
+    listSnapshots: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.BACKUP_LIST_SNAPSHOTS, { vaultId }),
+    createNow: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.BACKUP_CREATE_NOW, { vaultId }),
+    deleteSnapshot: (filePath: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.BACKUP_DELETE_SNAPSHOT, { filePath }),
+    selectDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SELECT_DIRECTORY),
   },
 
   folders: {
@@ -335,6 +357,8 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.SHORTCUT_ACTION);
   // Remove breach-check progress listener
   ipcRenderer.removeAllListeners(IPC_CHANNELS.HEALTH_BREACH_PROGRESS);
+  // Remove vault conflict listener
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_CONFLICT_DETECTED);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

@@ -306,7 +306,9 @@ describe('Fase 3: Custom fields flow (integration)', () => {
     expect(changeResult.success, changeResult.error).toBe(true);
 
     const afterCiphertext = customFieldRepo.getByItemId(itemId)[0].valueEncrypted;
-    expect(Buffer.from(afterCiphertext).equals(Buffer.from(beforeCiphertext))).toBe(false);
+    // Fase 1 envelope: password change is O(1) re-wrap; DEK (and thus
+    // item ciphertexts) are unchanged.
+    expect(Buffer.from(afterCiphertext).equals(Buffer.from(beforeCiphertext))).toBe(true);
     expect(decryptString(Buffer.from(afterCiphertext), getMasterKey()!)).toBe('s3cret-value');
 
     const after = await getItemById(itemId);

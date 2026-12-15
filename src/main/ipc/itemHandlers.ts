@@ -39,6 +39,33 @@ import { TrashRepository } from '../database/repositories/TrashRepository';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { encryptString, decryptString } from '../crypto/encryption';
+import { logger } from '../../shared/logger';
+import { upsertIndexedItem, removeIndexedItem } from '../services/searchIndexService';
+
+/**
+ * Best-effort search-index sync after an item mutation. Index failures must
+ * never fail the CRUD operation itself (the repository search fallback in
+ * ITEM_SEARCH covers a stale index), and only non-sensitive context is
+ * logged.
+ */
+function safeUpsertIndexedItem(itemId: string, key: Buffer): void {
+  try {
+    upsertIndexedItem(itemId, key);
+  } catch (error) {
+    logger.warn('Failed to update search index for item', {
+      itemId,
+      cause: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function safeRemoveIndexedItem(itemId: string): void {
+  try {
+    removeIndexedItem(itemId);
+  } catch {
+    // In-memory Map removal cannot fail meaningfully; ignore defensively.
+  }
+}
 
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
@@ -654,6 +681,8 @@ export function registerItemHandlers(): void {
           }
         }
 
+        safeUpsertIndexedItem(item.id, key);
+
         const data = decryptItem(item, key);
         return { success: true, data };
       } catch (error) {
@@ -931,6 +960,8 @@ export function registerItemHandlers(): void {
           }
         }
 
+        safeUpsertIndexedItem(id, key);
+
         const data = decryptItem(item, key);
         return { success: true, data };
       } catch (error) {
@@ -1149,6 +1180,7 @@ export function registerItemHandlers(): void {
       secureClear(encrypted as Buffer);
 
       itemRepo.delete(id);
+      safeRemoveIndexedItem(id);
 
       return { success: true };
     } catch (error) {
@@ -1289,6 +1321,8 @@ export function registerItemHandlers(): void {
 
       trashRepo.removeByOriginalId(id);
 
+      safeUpsertIndexedItem(itemData.id, key);
+
       const restored = itemRepo.getById(itemData.id);
       const tags = tagRepo.getByItem(itemData.id);
       const data = { ...restored, tags: tags.length > 0 ? tags : undefined };
@@ -1350,6 +1384,90 @@ export function registerItemHandlers(): void {
         success: false,
         error: error instanceof Error ? error.message : 'Unknown error',
       };
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Tag handlers (preload contract returns raw values; errors reject)
+  // ---------------------------------------------------------------------------
+
+  ipcMain.handle(IPC_CHANNELS.TAG_GET_ALL, () => {
+    if (!isDatabaseOpen()) {
+      throw new Error('Database is not open.');
+    }
+    return tagRepo.getAll();
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.TAG_CREATE,
+    (_event, { name, color }: { name: string; color?: string }) => {
+      if (!isDatabaseOpen()) {
+        throw new Error('Database is not open.');
+      }
+      if (typeof name !== 'string' || name.trim().length === 0) {
+        throw new Error('Tag name is required.');
+      }
+      return tagRepo.create(name, color);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.TAG_ATTACH,
+    (_event, { itemId, tagId }: { itemId: string; tagId: string }) => {
+      if (!isDatabaseOpen()) {
+        throw new Error('Database is not open.');
+      }
+      tagRepo.attachToItem(itemId, tagId);
+      const key = getMasterKey();
+      if (key) {
+        safeUpsertIndexedItem(itemId, key);
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.TAG_DETACH,
+    (_event, { itemId, tagId }: { itemId: string; tagId: string }) => {
+      if (!isDatabaseOpen()) {
+        throw new Error('Database is not open.');
+      }
+      tagRepo.detachFromItem(itemId, tagId);
+      const key = getMasterKey();
+      if (key) {
+        safeUpsertIndexedItem(itemId, key);
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.TAG_DELETE, (_event, { id }: { id: string }) => {
+    if (!isDatabaseOpen()) {
+      throw new Error('Database is not open.');
+    }
+
+    // Capture affected items before deletion so their index docs can be
+    // refreshed without the deleted tag.
+    const affectedItemIds: string[] = [];
+    try {
+      const stmt = getDatabase().prepare('SELECT item_id FROM item_tags WHERE tag_id = ?');
+      try {
+        stmt.bind([id]);
+        while (stmt.step()) {
+          affectedItemIds.push((stmt.getAsObject() as { item_id: string }).item_id);
+        }
+      } finally {
+        stmt.free();
+      }
+    } catch {
+      // If the lookup fails, fall through to deletion without index refresh.
+    }
+
+    tagRepo.delete(id);
+
+    const key = getMasterKey();
+    if (key) {
+      for (const itemId of affectedItemIds) {
+        safeUpsertIndexedItem(itemId, key);
+      }
     }
   });
 }

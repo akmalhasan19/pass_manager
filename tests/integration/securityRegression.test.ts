@@ -142,7 +142,13 @@ describe('Security Regression Tests (Sub-Task 7.4)', () => {
           iterations: authA.kdfIterations,
         };
       }
-      const keyA = await deriveMasterKey(passwordA, authA.salt, kdfParamsA);
+      // Fase 1 envelope: getMasterKey() returns the DEK (unwrap of the
+      // masterKeySlot with the KEK derived above), not the KEK itself.
+      const kekA = await deriveMasterKey(passwordA, authA.salt, kdfParamsA);
+      const { unwrapDek } = await import('../../src/main/crypto/envelopeCrypto');
+      const keyA = authA.masterKeySlot
+        ? unwrapDek(authA.masterKeySlot.wrappedDek, kekA, `dek:v1:${idA}:master`)
+        : kekA;
       expect(getMasterKey()?.toString('hex')).toBe(keyA.toString('hex'));
 
       // Encrypt a secret with vault A's key.

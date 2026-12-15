@@ -225,9 +225,13 @@ describe('5.4.1 — Salt is cryptographically random for every migration', () =>
       const authBefore = readVaultAuthMetadata(vaultId);
       const originalSalt = authBefore.salt;
 
-      const migrateResult = (await ipcHandlers.get(IPC_CHANNELS.AUTH_MIGRATE_KDF)!(null)) as {
-        success: boolean;
-      };
+      // Fase 1: vaults are created with Argon2id slots; salt rotation now
+      // happens via AUTH_CHANGE_PASSWORD re-wrap (same createMasterKeySlot path).
+      const migrateResult = (await ipcHandlers.get(IPC_CHANNELS.AUTH_CHANGE_PASSWORD)!(null, {
+        oldPassword: masterPassword,
+        newPassword: masterPassword,
+        vaultId,
+      })) as { success: boolean };
       expect(migrateResult.success).toBe(true);
 
       const authAfter = readVaultAuthMetadata(vaultId);
@@ -249,9 +253,11 @@ describe('5.4.1 — Salt is cryptographically random for every migration', () =>
       const vaultId2 = createResult2.data!.id;
 
       const authBefore2 = readVaultAuthMetadata(vaultId2);
-      const migrate2 = (await ipcHandlers.get(IPC_CHANNELS.AUTH_MIGRATE_KDF)!(null)) as {
-        success: boolean;
-      };
+      const migrate2 = (await ipcHandlers.get(IPC_CHANNELS.AUTH_CHANGE_PASSWORD)!(null, {
+        oldPassword: masterPassword,
+        newPassword: masterPassword,
+        vaultId: vaultId2,
+      })) as { success: boolean };
       expect(migrate2.success).toBe(true);
       const authAfter2 = readVaultAuthMetadata(vaultId2);
       expect(authAfter2.salt.equals(authBefore2.salt)).toBe(false);

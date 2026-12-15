@@ -1,16 +1,67 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import TitleBar from '../components/layout/TitleBar';
 import Sidebar from '../components/layout/Sidebar';
 import MainPanel from '../components/layout/MainPanel';
 import QuickFind from '../components/layout/QuickFind';
 import ToastContainer from '../components/ui/ToastContainer';
 import ClipboardStatusPill from '../components/ui/ClipboardStatusPill';
+import VaultConflictDialog from '../components/ui/VaultConflictDialog';
 import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
 import { useAutoLock } from '../hooks/useAutoLock';
+import { useItemStore } from '../stores/itemStore';
+import { useFolderStore } from '../stores/folderStore';
+import { useTranslation } from '../i18n/useTranslation';
+import type { VaultConflictInfo, VaultConflictResolution } from '../../shared/types';
 
 export default function MainAppPage(): React.ReactElement {
   const { timeRemaining, showWarning, extendTimer, isEnabled } = useAutoLock();
+  const { t } = useTranslation();
+  const [conflictInfo, setConflictInfo] = useState<VaultConflictInfo | null>(null);
+  const [isResolvingConflict, setIsResolvingConflict] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+
+  // Listen for cloud-drive sync conflicts pushed from the main process.
+  useEffect(() => {
+    window.electron.vaults.onConflictDetected((info) => {
+      setConflictInfo(info);
+      setConflictError(null);
+    });
+    return () => {
+      window.electron.vaults.removeConflictDetectedListener();
+    };
+  }, []);
+
+  const handleResolveConflict = useCallback(
+    async (resolution: VaultConflictResolution) => {
+      if (!conflictInfo) return;
+      setIsResolvingConflict(true);
+      setConflictError(null);
+      try {
+        const result = await window.electron.vaults.resolveConflict({
+          vaultId: conflictInfo.vaultId,
+          resolution,
+        });
+        if (result.success) {
+          setConflictInfo(null);
+          if (resolution !== 'overwrite_disk') {
+            // The main process reloaded the on-disk database; refresh the
+            // visible data to match what is now in memory there.
+            const currentFolderId = useItemStore.getState().currentFolderId ?? '';
+            void useFolderStore.getState().loadTree();
+            void useItemStore.getState().loadItems(currentFolderId);
+          }
+        } else {
+          setConflictError(result.error || t('vaultConflict.error'));
+        }
+      } catch {
+        setConflictError(t('vaultConflict.error'));
+      } finally {
+        setIsResolvingConflict(false);
+      }
+    },
+    [conflictInfo, t],
+  );
 
   const formatTime = (ms: number): string => {
     if (ms === Infinity) return '';
@@ -33,6 +84,12 @@ export default function MainAppPage(): React.ReactElement {
         <MainPanel />
       </div>
       <QuickFind />
+      <VaultConflictDialog
+        info={conflictInfo}
+        onResolve={handleResolveConflict}
+        isResolving={isResolvingConflict}
+        error={conflictError}
+      />
       <ToastContainer />
       <ClipboardStatusPill />
 

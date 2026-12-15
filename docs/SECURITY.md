@@ -122,6 +122,54 @@ This ensures that even if an attacker obtains a memory dump, the key material ha
 
 ---
 
+## Vault Hardening (Envelope Encryption, SPDB, Auto-Backup, Deep Search)
+
+The following hardening landed on top of the architecture above. Full design rationale: [DESIGN-VAULT-HARDENING-AND-SEARCH.md](DESIGN-VAULT-HARDENING-AND-SEARCH.md).
+
+### Envelope Encryption (DEK/KEK)
+
+- Each vault owns a random **Data Encryption Key (DEK)** generated at vault creation. The DEK encrypts the database and all item fields; it is **never derived directly from the master password**.
+- The DEK is wrapped (AES-256-GCM) by a **Key Encryption Key (KEK)** derived from the master password with Argon2id (`m=47 MiB, t=1, p=1`, PBKDF2 fallback). The wrapped pair is stored as `masterKeySlot` in the per-vault `auth.json`. Changing the master password only re-wraps the DEK (new slot, new salt) — **zero re-encryption** of vault contents.
+- AAD binds each slot to its vault: `dek:v1:{vaultId}:master` / `dek:v1:{vaultId}:recovery`.
+- Legacy vaults (flat KDF, key = derived key) are promoted transparently on first unlock: the derived key becomes the initial DEK and a master slot is written atomically.
+- Key material handling is unchanged and strict: DEK/KEK buffers are wiped with `secureClear()` on lock, on slot creation, and on every verification path. Nothing sensitive is ever logged (enforced by `tests/unit/security/vaultHardeningSecurity.test.ts`).
+
+### Recovery Key
+
+- An optional **Recovery Key** (32 random bytes, displayed once as a formatted grouped string, e.g. `S3CP-…`, with a non-secret `keyHint` for identification) wraps the same DEK in a `recoveryKeySlot` under its own Argon2id KEK.
+- With a valid Recovery Key, a locked-out user can set a **new master password** without data loss: the DEK is unwrapped with the recovery KEK, a fresh master slot is created, and a rotated Recovery Key is issued (the old one stops working).
+- The raw Recovery Key exists only in memory at generation/reset time and is wiped immediately after use.
+
+### SPDB Full-Database Encryption
+
+- The entire SQLite file is encrypted at rest in the **SPDB v1** envelope: `[4B "SPDB"][1B version=1][1B flags=0][12B IV][16B AuthTag][ciphertext]`, AES-256-GCM with AAD `SPDB:v1:{vaultId}`.
+- The SPDB key is an HKDF-SHA256 subkey of the DEK (`info = "db-subkey-v1"`, salt = SHA-256 of vaultId), so it changes with the vault while field-level encryption keeps using the DEK directly (no double encryption cost beyond the envelope pass).
+- Writes are atomic (temp file → fsync → rename). Legacy plaintext SQLite vaults upgrade to SPDB automatically on first unlock after envelope migration; the final dialog of the legacy plaintext deprecation flow warns the user before the irreversible Spdb conversion.
+- Verified at rest by tests: the raw `.db` bytes contain no plaintext titles, usernames, or passwords (`tests/integration/envelopeAndFullDb.test.ts`, `tests/unit/security/vaultHardeningSecurity.test.ts`).
+
+### `.spmv` v2 Auto-Backup
+
+- Scheduled local snapshots bundle the **raw encrypted bytes** — the SPDB `.db`, the complete v3 `auth.json`, and every raw `attachments/{vaultId}/*.enc` file — into one `.spmv` v2 JSON with SHA-256 checksums (`databaseSha256`, per-attachment `sha256`) verified on restore. Nothing is decrypted to build a snapshot.
+- Triggers: `manual`, `scheduled` (on-lock / daily / weekly), `pre_import`, `pre_conflict`. Retention prunes the oldest non-manual snapshots past `autoBackupMaxSnapshots`; manual snapshots are never auto-deleted. Default location `{userData}/backups/{vaultId}/`; a custom folder can be configured in Settings → Data.
+- Restore extracts attachments into `attachments/{newVaultId}/` (basename-sanitized) and verifies every checksum before writing anything.
+
+### Sync Conflict Guard (cloud-drive safety)
+
+- `saveDatabase()` tracks the SHA-256 + mtime of the database file as last seen by this process. Before writing, if the on-disk file changed externally (e.g. a cloud sync client replaced it) and its hash no longer matches, the write is **refused**: a `VAULT_CONFLICT_DETECTED` event is pushed to the renderer and `DatabaseConflictError` is thrown — silent overwrites are impossible.
+- Resolution is explicit user choice (`VaultConflictDialog`): reload disk version (local state first snapshotted as `pre_conflict`), save local state as a `.conflict-{timestamp}.db` copy then reload, or overwrite disk (external file first snapshotted as `pre_conflict`).
+
+### In-Memory Deep Search
+
+- While unlocked, a plaintext search index lives **only in main-process RAM** (`searchIndexService`): item metadata, decrypted notes text (ProseMirror JSON/HTML extracted, capped at 50,000 chars/item), non-hidden custom field labels+values, and tag names. It is built on unlock, kept current on every item/tag mutation and import, and **wiped deterministically on lock** (`clearSearchIndex()` before the DB closes).
+- **Strict secret exclusion**: passwords, OTP secrets, password-history entries, and hidden custom-field values are never read into the index (hidden fields contribute only their label; their values are not even decrypted). Searching for any secret value returns no results — covered by mandatory security tests in `tests/unit/services/searchIndexService.test.ts`.
+- Toggling "Include notes / custom fields in search" (Settings → General) scopes matching at query time without rebuilding the index. Index contents are never written to disk, SQLite, or localStorage, and notes/snippets are never logged.
+
+### Restored Vault Re-Binding
+
+A restored `.spmv` vault initially carries SPDB payload and key slots AAD-bound to the *source* vaultId (recorded in the backup as `sourceVaultId` and in the restored `auth.json` as `restoredFromVaultId`). The first successful unlock (or Recovery Key reset) unwraps the DEK once with the source AAD, then **re-binds** the vault to its own vaultId: the SPDB file is re-encrypted under the new DB subkey and a fresh master slot is wrapped with the new AAD, clearing `restoredFromVaultId`. Subsequent unlocks use the new binding directly, and an interrupted re-bind is safely retryable (idempotent). The source-bound recovery slot cannot be re-wrapped without the Recovery Key, so it is dropped during re-bind; regenerate a Recovery Key from Settings after the first unlock of a restored vault. Covered end-to-end by `tests/integration/recoveryAndBackup.test.ts`.
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**

@@ -12,7 +12,7 @@ import {
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 4;
+const CURRENT_VERSION = 5;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -205,6 +205,26 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
       targetDb.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('globalShortcuts', '')");
     }
 
+    if (currentVersion < 5) {
+      // v4 -> v5: auto-backup defaults and deep-search toggles.
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupEnabled', 'true')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupFrequency', 'daily')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupMaxSnapshots', '7')",
+      );
+      targetDb.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupDir', '')");
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeNotes', 'true')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeCustomFields', 'true')",
+      );
+    }
+
     targetDb.run('UPDATE settings SET value = ? WHERE key = ?', [
       String(CURRENT_VERSION),
       'schema_version',
@@ -230,7 +250,7 @@ export function initializeDatabase(): void {
  *   The error message is safe to display to the user and does not leak sensitive data.
  */
 export function migrateVaultDatabase(vaultId: string, encryptionKey?: Buffer): void {
-  openDatabaseForVault(vaultId);
+  openDatabaseForVault(vaultId, encryptionKey);
   try {
     runMigrations(undefined, encryptionKey);
     saveDatabase();

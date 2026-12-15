@@ -10,6 +10,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Vault Hardening: Envelope Encryption, SPDB, Auto-Backup & Deep Search
+
+- **Envelope Encryption (DEK/KEK)**: per-vault random Data Encryption
+  Key wrapped by an Argon2id-derived KEK (`masterKeySlot` in `auth.json`,
+  AES-256-GCM with vault-bound AAD). Master-password changes re-wrap
+  only — no vault re-encryption. Legacy vaults promote their derived
+  key to DEK atomically on first unlock.
+- **Recovery Key**: optional 32-byte recovery secret (shown once as a
+  grouped string with a non-secret hint) wrapping the DEK in a
+  `recoveryKeySlot`, enabling master-password reset without data loss
+  and issuing a rotated key on each recovery.
+- **SPDB Full-DB Encryption**: the whole SQLite file is sealed in an
+  AES-256-GCM envelope (`SPDB` v1) under an HKDF-derived DB subkey of
+  the DEK, with atomic writes. Legacy plaintext vaults upgrade in
+  place on unlock.
+- **`.spmv` v2 Auto-Backup**: scheduled local snapshots (on-lock /
+  daily / weekly, `pre_import`, `pre_conflict`, manual) bundling the
+  encrypted DB, v3 auth metadata, and raw encrypted attachments with
+  SHA-256 verification on restore; retention pruning that never
+  deletes manual snapshots. Settings → Data panel manages schedule,
+  retention, folder, and snapshot list / restore.
+- **Sync Conflict Guard**: `saveDatabase()` detects external
+  (cloud-drive) modifications via file hash + mtime, refuses silent
+  overwrites, pushes `VAULT_CONFLICT_DETECTED`, and offers explicit
+  resolution (reload disk / save local copy / overwrite disk) with
+  `pre_conflict` safety snapshots on both sides.
+- **In-Memory Deep Search**: RAM-only index (built on unlock, wiped
+  on lock) covering notes plaintext, non-hidden custom fields, tags,
+  and metadata for Cmd+K and the Quick Picker, with field-weighted
+  ranking, match snippets, source badges, and Settings toggles.
+  Passwords, OTP secrets, password history, and hidden field values
+  are never indexed (mandatory security tests enforce this).
+- Integration, security-invariant, and performance benchmark suites
+  (`tests/performance/`: SPDB < 150ms @ 10k items, search < 20ms
+  @ 5k items). Restored SPDB vaults re-bind to their new vaultId on
+  first unlock (source-AAD unwrap → slot re-wrap + DB re-encryption).
+
 #### Argon2id KDF Migration (PLANNING-ARGON2ID-MIGRATION)
 - Argon2id native module via `argon2@0.44.0` with prebuild binaries
   for Windows x64, macOS (Intel + Apple Silicon), and Linux (glibc

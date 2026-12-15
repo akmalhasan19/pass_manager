@@ -33,7 +33,8 @@ import { writeToClipboard } from '../services/clipboardService';
 import { getConfiguredClipboardAutoClearSeconds } from '../ipc/settingsHandlers';
 import { setVaultLockState } from '../shortcuts/shortcutManager';
 import type { ClipboardCopyResult } from '../services/clipboardService';
-import type { Item } from '../../shared/types';
+import type { Item, SearchMatchSource } from '../../shared/types';
+import { querySearchIndex, readSearchSettingsFromDb } from '../services/searchIndexService';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -47,6 +48,12 @@ export interface QuickPickerItem {
   url: string;
   emoji: string | null;
   isFavorite: boolean;
+  /** Deep-search match source (notes / tag / custom field), when applicable. */
+  matchedIn?: SearchMatchSource;
+  /** Custom field label when `matchedIn === 'customField'`. */
+  matchedFieldLabel?: string;
+  /** Short context snippet for notes/custom-field matches. */
+  matchSnippet?: string;
 }
 
 /** Action that can be performed on a quick picker item. */
@@ -146,9 +153,33 @@ function fuzzySearch(query: string, items: Item[]): QuickPickerItem[] {
   const normalizedQuery = query.toLowerCase().trim();
   const queryTokens = normalizedQuery.split(/\s+/);
 
+  // Deep search first: the in-memory index (notes + non-hidden custom
+  // fields + tags + metadata) ranked by field weight. Secret values
+  // (passwords, OTP secrets, hidden fields) are never indexed.
+  const searchSettings = readSearchSettingsFromDb();
+  const indexedResults = querySearchIndex(query, {
+    includeNotes: searchSettings.searchIncludeNotes,
+    includeCustomFields: searchSettings.searchIncludeCustomFields,
+  });
+  const itemById = new Map(items.map((item) => [item.id, item]));
+  const merged: QuickPickerItem[] = [];
+  const seenIds = new Set<string>();
+  for (const result of indexedResults) {
+    const item = itemById.get(result.id);
+    if (!item) continue;
+    seenIds.add(item.id);
+    merged.push({
+      ...toQuickPickerItem(item),
+      matchedIn: result.matchedIn,
+      matchedFieldLabel: result.matchedFieldLabel,
+      matchSnippet: result.matchSnippet,
+    });
+  }
+
   const scored: Array<{ item: Item; score: number }> = [];
 
   for (const item of items) {
+    if (seenIds.has(item.id)) continue;
     const title = (item.title ?? '').toLowerCase();
     const username = (item.username ?? '').toLowerCase();
     const url = (item.url ?? '').toLowerCase();
@@ -207,10 +238,10 @@ function fuzzySearch(query: string, items: Item[]): QuickPickerItem[] {
     }
   }
 
-  return scored
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 50)
-    .map(({ item }) => toQuickPickerItem(item));
+  return [
+    ...merged,
+    ...scored.sort((a, b) => b.score - a.score).map(({ item }) => toQuickPickerItem(item)),
+  ].slice(0, 50);
 }
 
 /**
