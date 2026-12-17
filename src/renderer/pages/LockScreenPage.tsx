@@ -15,6 +15,7 @@ import CreateVaultDialog from '../components/lock-screen/CreateVaultDialog';
 import ImportVaultDialog from '../components/lock-screen/ImportVaultDialog';
 import RestoreVaultDialog from '../components/lock-screen/RestoreVaultDialog';
 import type { ImportFormat } from '../../shared/types';
+import { generatePassphrase } from '../../shared/passwordGenerator';
 import RecoveryKitModal from '../components/security/RecoveryKitModal';
 import type { GeneratedRecoveryKit } from '../../shared/types';
 
@@ -92,6 +93,17 @@ export default function LockScreenPage(): React.ReactElement {
   useEffect(() => {
     setStrength(evaluateStrength(password));
   }, [password]);
+
+  // Fill the setup fields with a generated passphrase (Fase 4). Uses the
+  // shared passphrase defaults because vault settings are not loaded yet.
+  const handleGeneratePassphrase = useCallback(() => {
+    const result = generatePassphrase();
+    setPassword(result.value);
+    setConfirmPassword(result.value);
+    setShowPassword(true);
+    setShowConfirm(true);
+    setLocalError('');
+  }, []);
 
   useEffect(() => {
     if (error) {
@@ -622,6 +634,14 @@ export default function LockScreenPage(): React.ReactElement {
                     )}
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleGeneratePassphrase}
+                  disabled={isLoading}
+                  className="notion-button-ghost mt-2 h-8 text-xs"
+                >
+                  {t('auth.generatePassphrase')}
+                </button>
               </div>
             )}
 

@@ -12,9 +12,17 @@
     "isolatedModules": true,
     "noEmit": true,
     "outDir": "dist",
-    "rootDir": "src",
-    "types": ["chrome"]
+    "rootDir": "..",
+    "types": ["chrome", "node"],
+    "paths": {
+      "@app-shared/*": ["../src/shared/*"]
+    }
   },
-  "include": ["src/**/*"],
+  "include": [
+    "src/**/*",
+    "../src/shared/passwordGenerator.ts",
+    "../src/shared/wordlists/effShortWordlist.ts",
+    "../src/shared/constants.ts"
+  ],
   "exclude": ["node_modules", "dist", "tests"]
 }

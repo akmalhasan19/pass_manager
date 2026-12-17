@@ -10,6 +10,7 @@ import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
 import { useAutoLock } from '../hooks/useAutoLock';
 import { useItemStore } from '../stores/itemStore';
+import { useUIStore } from '../stores/uiStore';
 import { useFolderStore } from '../stores/folderStore';
 import { useTranslation } from '../i18n/useTranslation';
 import type { VaultConflictInfo, VaultConflictResolution } from '../../shared/types';
@@ -29,6 +30,26 @@ export default function MainAppPage(): React.ReactElement {
     });
     return () => {
       window.electron.vaults.removeConflictDetectedListener();
+    };
+  }, []);
+
+  // Refresh visible lists when the browser extension creates/updates an
+  // item (main process pushes `vault:itemsChanged`).
+  useEffect(() => {
+    window.electron.items.onItemsChanged(() => {
+      const itemState = useItemStore.getState();
+      const { activeView, selectedTagId } = useUIStore.getState();
+      if (activeView === 'favorites') {
+        void itemState.loadFavorites();
+      } else if (activeView === 'tag' && selectedTagId) {
+        void itemState.loadItemsByTag(selectedTagId);
+      } else if (itemState.currentFolderId) {
+        void itemState.loadItems(itemState.currentFolderId);
+      }
+      void useFolderStore.getState().loadTree();
+    });
+    return () => {
+      window.electron.items.removeItemsChangedListener();
     };
   }, []);
 

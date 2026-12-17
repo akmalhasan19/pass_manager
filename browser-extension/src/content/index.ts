@@ -19,10 +19,13 @@
 
 import {
   HostRequestType,
+  ExtensionResponseType,
   type GetMatchingItemsRequest,
   type EncryptedCredentialItem,
   type DecryptedCredentialsResponse,
+  type MatchingItemsResponse,
   type CreateItemResponse,
+  type ExtensionResponse,
 } from '../shared/protocol';
 import {
   EXTENSION_PREFERENCES_KEY,
@@ -120,6 +123,8 @@ interface PromptCopy {
   saveTitle: string;
   saveSubtitle: (username: string, domain: string) => string;
   saveButton: string;
+  updateTitle: (title: string) => string;
+  updateButton: string;
   neverButton: string;
   dismissButton: string;
   saved: string;
@@ -133,6 +138,8 @@ const PROMPT_COPY: Record<PromptLanguage, PromptCopy> = {
     saveTitle: 'Save password to SecurePass?',
     saveSubtitle: (username, domain) => `${username || 'New login'} on ${domain}`,
     saveButton: 'Save to SecurePass',
+    updateTitle: (title) => `Update password for ${title}?`,
+    updateButton: 'Update Password',
     neverButton: 'Never for this site',
     dismissButton: 'Dismiss',
     saved: 'Credential saved to SecurePass',
@@ -144,6 +151,8 @@ const PROMPT_COPY: Record<PromptLanguage, PromptCopy> = {
     saveTitle: 'Simpan password ke SecurePass?',
     saveSubtitle: (username, domain) => `${username || 'Login baru'} di ${domain}`,
     saveButton: 'Simpan ke SecurePass',
+    updateTitle: (title) => `Perbarui password untuk ${title}?`,
+    updateButton: 'Perbarui Password',
     neverButton: 'Jangan untuk situs ini',
     dismissButton: 'Tutup',
     saved: 'Credential tersimpan di SecurePass',
@@ -723,6 +732,14 @@ function removePromptBar(): void {
  * Show the save-credential prompt bar at the bottom of the viewport.
  * Renders inside a Shadow DOM container to ensure CSS/DOM isolation.
  */
+/**
+ * Show the save/update credential prompt for a submitted login.
+ *
+ * Fase 5: before prompting to save, check whether an item for this
+ * domain + username already exists. When it does and the password
+ * differs, offer an update instead of a duplicate save; when the
+ * password is identical, stay silent.
+ */
 function showSavePrompt(
   username: string,
   password: string,
@@ -733,6 +750,32 @@ function showSavePrompt(
 
   const domain = extractDomain(formUrl);
   if (neverSaveDomains.has(domain) || !extensionPreferences.offerToSavePasswords) return;
+
+  void checkExistingCredential(username, password, formUrl).then((existing) => {
+    if (existing?.kind === 'update') {
+      renderUpdatePromptBar(
+        username,
+        password,
+        formUrl,
+        position,
+        existing.itemId,
+        existing.title,
+      );
+    } else if (existing?.kind === 'same') {
+      return;
+    } else {
+      renderSavePromptBar(username, password, formUrl, position);
+    }
+  });
+}
+
+function renderSavePromptBar(
+  username: string,
+  password: string,
+  formUrl: string,
+  position: 'top' | 'bottom' = 'bottom',
+): void {
+  const domain = extractDomain(formUrl);
   const copy = PROMPT_COPY[promptLanguage];
 
   const shadowRoot = getOrCreateIsolatedContainer(PROMPT_CONTAINER);
@@ -868,6 +911,216 @@ function sendCreateItem(
       }
 
       if (response.type === 'CREATE_ITEM_RESPONSE' && (response as CreateItemResponse).success) {
+        showSaveSuccess();
+      } else if (response.type === 'VAULT_LOCKED') {
+        showTemporaryToast(copy.locked);
+      } else {
+        showTemporaryToast(response.message || copy.saveFailed);
+      }
+    },
+  );
+}
+
+/**
+ * Show the "Update password for <title>?" prompt bar. Mirrors the save
+ * prompt structure; the primary action sends UPDATE_ITEM instead of
+ * creating a duplicate credential.
+ */
+function renderUpdatePromptBar(
+  username: string,
+  password: string,
+  formUrl: string,
+  position: 'top' | 'bottom',
+  itemId: string,
+  itemTitle: string,
+): void {
+  const domain = extractDomain(formUrl);
+  const copy = PROMPT_COPY[promptLanguage];
+
+  const shadowRoot = getOrCreateIsolatedContainer(PROMPT_CONTAINER);
+  injectShadowStyles(shadowRoot, PROMPT_BAR_STYLES);
+
+  const bar = document.createElement('div');
+  bar.id = PROMPT_BAR_ID;
+  bar.dataset.position = position;
+  bar.lang = promptLanguage;
+
+  const icon = document.createElement('div');
+  icon.className = 'sp-prompt-icon';
+  icon.textContent = 'SP';
+  bar.appendChild(icon);
+
+  const text = document.createElement('div');
+  text.className = 'sp-prompt-text';
+  text.innerHTML = `
+    <strong>${escapeHtml(copy.updateTitle(itemTitle))}</strong>
+    <span>${escapeHtml(copy.saveSubtitle(username, domain))}</span>
+  `;
+  bar.appendChild(text);
+
+  const actions = document.createElement('div');
+  actions.className = 'sp-prompt-actions';
+
+  const updateBtn = document.createElement('button');
+  updateBtn.className = 'sp-prompt-btn sp-prompt-btn-save';
+  updateBtn.type = 'button';
+  updateBtn.textContent = copy.updateButton;
+  updateBtn.addEventListener('click', () => {
+    sendUpdateItem(itemId, password);
+    removePromptBar();
+  });
+  actions.appendChild(updateBtn);
+
+  const neverBtn = document.createElement('button');
+  neverBtn.className = 'sp-prompt-btn sp-prompt-btn-never';
+  neverBtn.type = 'button';
+  neverBtn.textContent = copy.neverButton;
+  neverBtn.addEventListener('click', () => {
+    neverSaveDomains.add(domain);
+    chrome.storage.local.get(NEVER_SAVE_DOMAINS_KEY, (data) => {
+      const stored: string[] = data[NEVER_SAVE_DOMAINS_KEY] || [];
+      if (!stored.includes(domain)) {
+        stored.push(domain);
+        chrome.storage.local.set({ [NEVER_SAVE_DOMAINS_KEY]: stored });
+      }
+    });
+    removePromptBar();
+  });
+  actions.appendChild(neverBtn);
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.className = 'sp-prompt-btn sp-prompt-btn-dismiss';
+  dismissBtn.type = 'button';
+  dismissBtn.textContent = copy.dismissButton;
+  dismissBtn.title = copy.dismissButton;
+  dismissBtn.addEventListener('click', () => {
+    removePromptBar();
+  });
+  actions.appendChild(dismissBtn);
+
+  bar.appendChild(actions);
+
+  shadowRoot.appendChild(bar);
+  currentPromptBar = bar;
+
+  // Auto-dismiss after 15 seconds
+  setTimeout(() => {
+    if (currentPromptBar === bar) {
+      removePromptBar();
+    }
+  }, 15_000);
+}
+
+function sendRuntimeMessage<T>(message: unknown): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(message, (response: T | undefined) => {
+        if (chrome.runtime.lastError) {
+          resolve(undefined);
+          return;
+        }
+        resolve(response);
+      });
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+type ExistingCredentialCheck =
+  | { kind: 'update'; itemId: string; title: string }
+  | { kind: 'same' }
+  | null;
+
+/**
+ * Compare a submitted login against vault items for this domain.
+ * Returns 'update' when the same username exists with a different
+ * password, 'same' when identical, and null when no comparable item
+ * exists (caller falls back to the normal save prompt).
+ */
+async function checkExistingCredential(
+  username: string,
+  password: string,
+  formUrl: string,
+): Promise<ExistingCredentialCheck> {
+  try {
+    const matching = await sendRuntimeMessage<ExtensionResponse>({
+      type: HostRequestType.GET_MATCHING_ITEMS,
+      url: formUrl,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    });
+
+    if (!matching || matching.type !== ExtensionResponseType.MATCHING_ITEMS_RESPONSE) {
+      return null;
+    }
+
+    const items = (matching as MatchingItemsResponse).items ?? [];
+    const normalizedUsername = username.trim().toLowerCase();
+    const candidate = items.find(
+      (item) => (item.username ?? '').trim().toLowerCase() === normalizedUsername,
+    );
+    if (!candidate) {
+      return null;
+    }
+
+    const credentials = await sendRuntimeMessage<ExtensionResponse>({
+      type: HostRequestType.GET_CREDENTIALS,
+      itemId: candidate.id,
+      includeOtp: false,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    });
+
+    const existingPassword =
+      credentials && credentials.type === ExtensionResponseType.CREDENTIALS_RESPONSE
+        ? (credentials as DecryptedCredentialsResponse).item?.password
+        : undefined;
+
+    if (typeof existingPassword !== 'string' || existingPassword.length === 0) {
+      return null;
+    }
+
+    if (existingPassword === password) {
+      return { kind: 'same' };
+    }
+
+    return {
+      kind: 'update',
+      itemId: candidate.id,
+      title: candidate.title || extractDomain(formUrl),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sendUpdateItem(itemId: string, password: string): void {
+  const copy = PROMPT_COPY[promptLanguage];
+  chrome.runtime.sendMessage(
+    {
+      type: HostRequestType.UPDATE_ITEM,
+      itemId,
+      password,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    },
+    (response: { type: string; success?: boolean; message?: string } | undefined) => {
+      if (chrome.runtime.lastError) {
+        console.error('[SecurePass] UPDATE_ITEM error:', chrome.runtime.lastError.message);
+        showTemporaryToast(copy.saveFailed);
+        return;
+      }
+
+      if (!response) {
+        showTemporaryToast(copy.noHostResponse);
+        return;
+      }
+
+      if (response.type === 'UPDATE_ITEM_RESPONSE' && response.success) {
         showSaveSuccess();
       } else if (response.type === 'VAULT_LOCKED') {
         showTemporaryToast(copy.locked);
@@ -1393,8 +1646,11 @@ function handleFormSubmit(event: Event): void {
 
   setTimeout(() => {
     requestMatchingItems(window.location.href)
-      .then(({ items, vaultLocked }) => {
-        if (vaultLocked || items.length > 0 || neverSaveDomains.has(domain)) return;
+      .then(({ vaultLocked }) => {
+        // Fase 5: reaching showSavePrompt with existing items is fine —
+        // it compares passwords and offers an update (or stays silent
+        // when identical) instead of a duplicate save.
+        if (vaultLocked || neverSaveDomains.has(domain)) return;
         showSavePrompt(username, password, window.location.href, promptPosition);
       })
       .catch(() => {

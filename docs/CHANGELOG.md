@@ -10,6 +10,76 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Core UX, Attachment Security, Background Lifecycle, Extension Parity & Passphrase Generator (v0.4.0)
+
+- **Database schema v6** (`CURRENT_VERSION = 6`): idempotent `v5 -> v6`
+  migration and `schema.sql` defaults for the eight new settings
+  (`closeToTray`, `startMinimized`, `launchAtStartup`,
+  `defaultGeneratorMode`, `defaultPassphraseWords`,
+  `defaultPassphraseSeparator`, `defaultPassphraseCapitalize`,
+  `defaultPassphraseIncludeNumber`). No table structure changes.
+- **Secure attachment lifecycle**: `file:preview` decrypts in RAM only
+  (10 MB cap, allowlisted image/text/PDF MIME types, active SVG rejected,
+  zero `temp/` writes, buffers wiped in `finally`);
+  `AttachmentPreviewModal` for images/PDFs (with `ObjectURL` revoked on
+  close, unmount, and vault lock) and text/JSON/PEM (React text nodes +
+  secure clipboard); `file:saveAs` with native save dialog and atomic
+  write; `secureOverwriteAndUnlink()` for deleted encrypted blobs; and
+  `purgeTempDirectorySecurely()` on startup, lock, and before-quit. CSP
+  gains `frame-src`/`object-src` `blob:` for in-memory PDF previews
+  without `unsafe-eval`. New channels: `file:preview`, `file:saveAs`.
+- **Background lifecycle**: `appLifecycleService` persists only three
+  non-sensitive booleans in `{userData}/app-preferences.json`; closing the
+  window with `closeToTray` hides to tray (one-time notification) while
+  tray Quit exits cleanly via `isQuitting`; `second-instance` restores the
+  window; `startMinimized` launches with `--hidden`; launch-at-startup is
+  synced through `app.setLoginItemSettings()` (Windows/macOS) with a Linux
+  `.desktop` fallback. New channels: `app:getLifecyclePrefs`,
+  `app:setLifecyclePrefs`; new Settings "Desktop & Background" section.
+- **Item organization & sidebar navigation**: `item:move` (target folder
+  validation, duplicate-title check, `password_updated_at` preserved,
+  search index refreshed), `item:getFavorites`, and
+  `tag:getAllWithCounts`; item drag-and-drop payload
+  (`application/x-securepass-drag`) plus `MoveItemModal` context action;
+  Favorites counter and collapsible Tags section in Sidebar; live
+  Password Health A-F grade replacing the hardcoded "Good" label; dummy
+  "Marketing Team" / "Help Center" placeholders removed; MainPanel renders
+  favorites and tag-filtered lists. New channels: `item:move`,
+  `item:getFavorites`, `tag:getAllWithCounts`.
+- **Unified password & passphrase generator**: shared
+  `src/shared/passwordGenerator.ts` with rejection-sampling
+  `randomIntUnbiased()` over `crypto.getRandomValues` (zero modulo bias),
+  guaranteed active character classes, Fisher-Yates shuffle, and
+  passphrase mode (3-10 words from the bundled 1,296-word EFF short
+  wordlist with separator/capitalize/include-number options and true
+  entropy). `PasswordGenerator` modal gains Password | Passphrase tabs;
+  Settings gains passphrase defaults; setup and change-master-password
+  flows offer an optional "Generate Passphrase" button; the legacy main
+  generator module is now a re-export wrapper.
+- **Browser extension full lifecycle**: additive protocol v1
+  `UPDATE_ITEM` / `SEARCH_ITEMS` requests and responses with JSON schema
+  and runtime validation; content script shows an "Update password?"
+  prompt when a submitted credential differs, archives the old password to
+  encrypted history (cap 20), re-encrypts the new one, saves and reindexes,
+  wipes buffers in `finally`, and broadcasts `vault:itemsChanged` so the
+  desktop UI refreshes live; popup keeps the search box on no-match and
+  lists debounced metadata-only "Other Vault Items"; popup gains a
+  Generator tab (Password & Passphrase) with Regenerate, Copy, and Fill
+  Active Password Field.
+- **Tests**: new `tests/e2e/core-ux-lifecycle.spec.ts` covering close-to-tray
+  + tray quit, in-memory attachment preview + lock purge, drag-and-drop
+  move + Favorites/Tags filters, and passphrase generation; E2E specs
+  migrated to a shared isolated launcher and the new item-detail/edit-mode
+  flows; TOTP E2E suite rewritten for the current UI; extension tests for
+  the update prompt and popup generator. Final verification: typecheck,
+  lint, format clean; 102 unit/integration files (2,110 tests), 55 E2E
+  tests, and 8 extension files (201 tests) passing.
+- **Security invariant audit**: confirmed zero sensitive logging, zero
+  `dangerouslySetInnerHTML`, zero plaintext `temp/` leftovers, zero modulo
+  bias, and complete `ObjectURL` revocation; updated
+  [docs/ARCHITECTURE.md](ARCHITECTURE.md) and
+  [docs/SECURITY.md](SECURITY.md) for schema v6 and all v0.4.0 features.
+
 #### Vault Hardening: Envelope Encryption, SPDB, Auto-Backup & Deep Search
 
 - **Envelope Encryption (DEK/KEK)**: per-vault random Data Encryption

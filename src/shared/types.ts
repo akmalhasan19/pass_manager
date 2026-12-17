@@ -140,6 +140,12 @@ export interface Tag {
   color: string;
 }
 
+// --- Fitur 3: Tag Summary & Sidebar Health (v0.4.0) ---
+
+export interface TagWithCount extends Tag {
+  itemCount: number;
+}
+
 export interface Attachment {
   id: string;
   itemId: string | null;
@@ -149,6 +155,17 @@ export interface Attachment {
   fileSize: number;
   storagePath: string;
   createdAt: number;
+}
+
+// --- Fitur 1: In-App Attachment Preview (v0.4.0) ---
+
+export interface AttachmentPreviewPayload {
+  attachmentId: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  /** Raw decrypted bytes transferred once over IPC; renderer wraps in Blob and revokes on close */
+  dataBase64: string;
 }
 
 export interface TrashEntry {
@@ -259,6 +276,49 @@ export interface AppSettings {
   searchIncludeNotes: boolean;
   /** Include non-hidden custom field values in in-memory search index. */
   searchIncludeCustomFields: boolean;
+  /** Minimize to system tray when the window is closed (Schema v6). */
+  closeToTray: boolean;
+  /** Start minimized to the system tray (Schema v6). */
+  startMinimized: boolean;
+  /** Launch at system startup (Schema v6). */
+  launchAtStartup: boolean;
+  /** Default generator mode shown in the password generator (Schema v6). */
+  defaultGeneratorMode: GeneratorMode;
+  /** Default passphrase word count, 3–10 (Schema v6). */
+  defaultPassphraseWords: number;
+  /** Default passphrase word separator (Schema v6). */
+  defaultPassphraseSeparator: PassphraseSeparator;
+  /** Title-case each passphrase word by default (Schema v6). */
+  defaultPassphraseCapitalize: boolean;
+  /** Append a random number to one passphrase word by default (Schema v6). */
+  defaultPassphraseIncludeNumber: boolean;
+}
+
+// --- Fitur 2: App-level Background Preferences (v0.4.0) ---
+
+export interface AppLifecyclePreferences {
+  closeToTray: boolean;
+  startMinimized: boolean;
+  launchAtStartup: boolean;
+}
+
+// --- Fitur 5: Passphrase & Unified Generator (v0.4.0) ---
+
+export type GeneratorMode = 'password' | 'passphrase';
+export type PassphraseSeparator = '-' | ' ' | '.' | '_' | '';
+
+export interface PassphraseOptions {
+  wordCount: number; // 3..10 (default: 5)
+  separator: PassphraseSeparator;
+  capitalize: boolean; // Title-case every word
+  includeNumber: boolean; // Append a random number to one word
+}
+
+export interface GeneratorResult {
+  value: string;
+  entropyBits: number;
+  score: 0 | 1 | 2 | 3 | 4;
+  label: 'Very Weak' | 'Weak' | 'Fair' | 'Strong' | 'Very Strong';
 }
 
 // --- Fitur 4: Enriched In-Memory Search ---

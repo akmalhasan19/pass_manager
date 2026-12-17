@@ -153,3 +153,33 @@ export const HIBP_CONFIG = {
   MAX_CONCURRENCY: 5,
   USER_AGENT: 'SecurePassManager/0.2.0',
 } as const;
+
+// ---------------------------------------------------------------------------
+// Core UX, Attachment Security, Background Lifecycle & Passphrase (v0.4.0)
+// ---------------------------------------------------------------------------
+
+/** Attachment in-memory preview limits (Fitur 1). SVG is deliberately excluded. */
+export const ATTACHMENT_PREVIEW_LIMITS = {
+  /** Maximum file size for in-memory preview (10 MB). */
+  MAX_PREVIEW_BYTES: 10 * 1024 * 1024,
+  PREVIEWABLE_IMAGE_MIMES: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const,
+  PREVIEWABLE_TEXT_MIMES: [
+    'text/plain',
+    'text/markdown',
+    'text/csv',
+    'application/json',
+    'application/xml',
+  ] as const,
+  PREVIEWABLE_PDF_MIME: 'application/pdf' as const,
+} as const;
+
+/** Passphrase (Diceware / EFF wordlist) defaults (Fitur 5). */
+export const PASSPHRASE_DEFAULTS = {
+  MIN_WORDS: 3,
+  MAX_WORDS: 10,
+  DEFAULT_WORDS: 5,
+  VALID_SEPARATORS: ['-', ' ', '.', '_', ''] as const,
+  DEFAULT_SEPARATOR: '-' as const,
+  DEFAULT_CAPITALIZE: true,
+  DEFAULT_INCLUDE_NUMBER: true,
+} as const;

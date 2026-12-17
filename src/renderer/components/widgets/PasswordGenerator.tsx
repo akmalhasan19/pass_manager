@@ -2,81 +2,36 @@ import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import Modal from '../ui/Modal';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useSecureClipboard } from '../../hooks/useSecureClipboard';
-
-interface PasswordOptions {
-  length: number;
-  uppercase: boolean;
-  lowercase: boolean;
-  numbers: boolean;
-  symbols: boolean;
-  excludeAmbiguous: boolean;
-}
+import { useSettingsStore } from '../../stores/settingsStore';
+import {
+  generatePassword,
+  generatePassphrase,
+  evaluateStrength,
+  type PasswordOptions,
+} from '../../../shared/passwordGenerator';
+import { PASSPHRASE_DEFAULTS } from '../../../shared/constants';
+import type { GeneratorMode, PassphraseSeparator } from '../../../shared/types';
 
 interface PasswordGeneratorProps {
   onUsePassword: (password: string) => void;
   onClose: () => void;
 }
 
-const UPPERCASE = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-const LOWERCASE = 'abcdefghijkmnopqrstuvwxyz';
-const NUMBERS = '23456789';
-const SYMBOLS = '!@#$%^&*()_+-=[]{}|;:,.<>?~';
-const AMBIGUOUS_CHARS = '0O1lI';
+const STRENGTH_LABEL_KEYS = [
+  'strength.veryWeak',
+  'strength.weak',
+  'strength.fair',
+  'strength.strong',
+  'strength.veryStrong',
+] as const;
 
-function generatePassword(options: PasswordOptions): string {
-  let chars = '';
-  if (options.uppercase) chars += UPPERCASE;
-  if (options.lowercase) chars += LOWERCASE;
-  if (options.numbers) chars += NUMBERS;
-  if (options.symbols) chars += SYMBOLS;
-
-  if (options.excludeAmbiguous) {
-    for (const char of AMBIGUOUS_CHARS) {
-      chars = chars.replace(char, '');
-    }
-  }
-
-  if (chars.length === 0) {
-    chars = LOWERCASE + NUMBERS;
-  }
-
-  const arr = new Uint32Array(options.length);
-  crypto.getRandomValues(arr);
-  let password = '';
-  for (let i = 0; i < options.length; i++) {
-    password += chars[arr[i] % chars.length];
-  }
-  return password;
-}
-
-function calculateEntropy(password: string): number {
-  let poolSize = 0;
-  if (/[a-z]/.test(password)) poolSize += 26;
-  if (/[A-Z]/.test(password)) poolSize += 26;
-  if (/[0-9]/.test(password)) poolSize += 10;
-  if (/[^a-zA-Z0-9]/.test(password)) poolSize += 33;
-  if (poolSize === 0) return 0;
-  return Math.log2(poolSize) * password.length;
-}
-
-function evaluateStrength(password: string): { score: number; label: string; entropy: number } {
-  const entropy = calculateEntropy(password);
-  const length = password.length;
-  let score: number;
-  if (length < 6 || entropy < 28) score = 0;
-  else if (length < 8 || entropy < 36) score = 1;
-  else if (length < 12 || entropy < 60) score = 2;
-  else if (length < 16 || entropy < 80) score = 3;
-  else score = 4;
-  const labels = [
-    'strength.veryWeak',
-    'strength.weak',
-    'strength.fair',
-    'strength.strong',
-    'strength.veryStrong',
-  ];
-  return { score, label: labels[score], entropy: Math.round(entropy) };
-}
+const SEPARATOR_OPTIONS: Array<{ value: PassphraseSeparator; label: string }> = [
+  { value: '-', label: '-' },
+  { value: ' ', label: 'Space' },
+  { value: '.', label: '.' },
+  { value: '_', label: '_' },
+  { value: '', label: '(none)' },
+];
 
 const STRENGTH_COLORS = [
   'bg-danger-500',
@@ -92,6 +47,23 @@ export default function PasswordGenerator({
 }: PasswordGeneratorProps): React.ReactElement {
   const { t } = useTranslation();
   const { copySecure } = useSecureClipboard();
+  const settings = useSettingsStore((state) => state.settings);
+  const [mode, setMode] = useState<GeneratorMode>(settings?.defaultGeneratorMode ?? 'password');
+  const [wordCount, setWordCount] = useState(
+    settings?.defaultPassphraseWords ?? PASSPHRASE_DEFAULTS.DEFAULT_WORDS,
+  );
+  const [separator, setSeparator] = useState<PassphraseSeparator>(
+    settings?.defaultPassphraseSeparator ?? PASSPHRASE_DEFAULTS.DEFAULT_SEPARATOR,
+  );
+  const [capitalize, setCapitalize] = useState(
+    settings?.defaultPassphraseCapitalize ?? PASSPHRASE_DEFAULTS.DEFAULT_CAPITALIZE,
+  );
+  const [includeNumber, setIncludeNumber] = useState(
+    settings?.defaultPassphraseIncludeNumber ?? PASSPHRASE_DEFAULTS.DEFAULT_INCLUDE_NUMBER,
+  );
+  const [passphraseMeta, setPassphraseMeta] = useState<{ score: number; entropy: number } | null>(
+    null,
+  );
   const [length, setLength] = useState(20);
   const [uppercase, setUppercase] = useState(true);
   const [lowercase, setLowercase] = useState(true);
@@ -109,10 +81,18 @@ export default function PasswordGenerator({
   );
 
   const regenerate = useCallback(() => {
-    const pw = generatePassword(options);
+    let pw: string;
+    if (mode === 'passphrase') {
+      const result = generatePassphrase({ wordCount, separator, capitalize, includeNumber });
+      pw = result.value;
+      setPassphraseMeta({ score: result.score, entropy: result.entropyBits });
+    } else {
+      pw = generatePassword(options);
+      setPassphraseMeta(null);
+    }
     setCurrentPassword(pw);
     setHistory((prev) => [pw, ...prev].slice(0, 10));
-  }, [options]);
+  }, [mode, options, wordCount, separator, capitalize, includeNumber]);
 
   useEffect(() => {
     regenerate();
@@ -143,11 +123,22 @@ export default function PasswordGenerator({
     onClose();
   }, [currentPassword, onUsePassword, onClose]);
 
-  const strength = useMemo(
-    () =>
-      currentPassword ? evaluateStrength(currentPassword) : { score: 0, label: '', entropy: 0 },
-    [currentPassword],
-  );
+  const strength = useMemo(() => {
+    if (!currentPassword) return { score: 0, label: '', entropy: 0 };
+    if (mode === 'passphrase' && passphraseMeta) {
+      return {
+        score: passphraseMeta.score,
+        label: STRENGTH_LABEL_KEYS[passphraseMeta.score],
+        entropy: passphraseMeta.entropy,
+      };
+    }
+    const evaluated = evaluateStrength(currentPassword);
+    return {
+      score: evaluated.score,
+      label: STRENGTH_LABEL_KEYS[evaluated.score],
+      entropy: evaluated.entropy,
+    };
+  }, [currentPassword, mode, passphraseMeta]);
 
   return (
     <Modal
@@ -174,6 +165,29 @@ export default function PasswordGenerator({
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
+        </div>
+
+        {/* Mode tabs: Password | Passphrase */}
+        <div className="px-5 pt-4">
+          <div className="flex rounded-lg bg-surface-100 p-1 dark:bg-surface-800">
+            {(['password', 'passphrase'] as GeneratorMode[]).map((tabMode) => (
+              <button
+                key={tabMode}
+                type="button"
+                aria-pressed={mode === tabMode}
+                onClick={() => setMode(tabMode)}
+                className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                  mode === tabMode
+                    ? 'bg-white text-surface-900 shadow-sm dark:bg-surface-700 dark:text-surface-50'
+                    : 'text-surface-500 hover:text-surface-700 dark:hover:text-surface-300'
+                }`}
+              >
+                {t(
+                  tabMode === 'password' ? 'generator.mode.password' : 'generator.mode.passphrase',
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="space-y-5 px-5 py-4">
@@ -255,92 +269,184 @@ export default function PasswordGenerator({
             </div>
           )}
 
-          {/* Length slider */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
-                {t('generator.length')}
-              </label>
-              <span className="text-sm text-surface-500 dark:text-surface-400">{length}</span>
-            </div>
-            <input
-              type="range"
-              min={4}
-              max={128}
-              value={length}
-              onChange={(e) => setLength(Number(e.target.value))}
-              className="h-2 w-full cursor-pointer appearance-none rounded-full bg-surface-200 accent-accent-500 dark:bg-surface-700"
-            />
-            <div className="flex justify-between text-xs text-surface-400">
-              <span>4</span>
-              <span>128</span>
-            </div>
-          </div>
-
-          {/* Toggles */}
-          <div className="space-y-2.5">
-            {(
-              [
-                {
-                  key: 'uppercase',
-                  label: t('settings.passwordDefaults.uppercase'),
-                  value: uppercase,
-                  setter: setUppercase,
-                },
-                {
-                  key: 'lowercase',
-                  label: t('settings.passwordDefaults.lowercase'),
-                  value: lowercase,
-                  setter: setLowercase,
-                },
-                {
-                  key: 'numbers',
-                  label: t('settings.passwordDefaults.numbers'),
-                  value: numbers,
-                  setter: setNumbers,
-                },
-                {
-                  key: 'symbols',
-                  label: t('settings.passwordDefaults.symbols'),
-                  value: symbols,
-                  setter: setSymbols,
-                },
-                {
-                  key: 'excludeAmbiguous',
-                  label: t('settings.passwordDefaults.excludeAmbiguous'),
-                  value: excludeAmbiguous,
-                  setter: setExcludeAmbiguous,
-                },
-              ] as const
-            ).map(({ key, label, value, setter }) => (
-              <label key={key} className="flex cursor-pointer items-center gap-3">
-                <div
-                  className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-colors ${
-                    value
-                      ? 'border-accent-500 bg-accent-500'
-                      : 'border-surface-300 dark:border-surface-600'
-                  }`}
-                  onClick={() => setter(!value)}
-                >
-                  {value && (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      className="h-3.5 w-3.5 text-white"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={3}
-                    >
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
-                  )}
+          {mode === 'password' && (
+            <>
+              {/* Length slider */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    {t('generator.length')}
+                  </label>
+                  <span className="text-sm text-surface-500 dark:text-surface-400">{length}</span>
                 </div>
-                <span className="select-none text-sm text-surface-700 dark:text-surface-300">
-                  {label}
-                </span>
-              </label>
-            ))}
-          </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={128}
+                  value={length}
+                  onChange={(e) => setLength(Number(e.target.value))}
+                  className="h-2 w-full cursor-pointer appearance-none rounded-full bg-surface-200 accent-accent-500 dark:bg-surface-700"
+                />
+                <div className="flex justify-between text-xs text-surface-400">
+                  <span>4</span>
+                  <span>128</span>
+                </div>
+              </div>
+
+              {/* Toggles */}
+              <div className="space-y-2.5">
+                {(
+                  [
+                    {
+                      key: 'uppercase',
+                      label: t('settings.passwordDefaults.uppercase'),
+                      value: uppercase,
+                      setter: setUppercase,
+                    },
+                    {
+                      key: 'lowercase',
+                      label: t('settings.passwordDefaults.lowercase'),
+                      value: lowercase,
+                      setter: setLowercase,
+                    },
+                    {
+                      key: 'numbers',
+                      label: t('settings.passwordDefaults.numbers'),
+                      value: numbers,
+                      setter: setNumbers,
+                    },
+                    {
+                      key: 'symbols',
+                      label: t('settings.passwordDefaults.symbols'),
+                      value: symbols,
+                      setter: setSymbols,
+                    },
+                    {
+                      key: 'excludeAmbiguous',
+                      label: t('settings.passwordDefaults.excludeAmbiguous'),
+                      value: excludeAmbiguous,
+                      setter: setExcludeAmbiguous,
+                    },
+                  ] as const
+                ).map(({ key, label, value, setter }) => (
+                  <label key={key} className="flex cursor-pointer items-center gap-3">
+                    <div
+                      className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-colors ${
+                        value
+                          ? 'border-accent-500 bg-accent-500'
+                          : 'border-surface-300 dark:border-surface-600'
+                      }`}
+                      onClick={() => setter(!value)}
+                    >
+                      {value && (
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          className="h-3.5 w-3.5 text-white"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={3}
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      )}
+                    </div>
+                    <span className="select-none text-sm text-surface-700 dark:text-surface-300">
+                      {label}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* Passphrase controls */}
+          {mode === 'passphrase' && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    {t('generator.passphrase.words')}
+                  </label>
+                  <span className="text-sm text-surface-500 dark:text-surface-400">
+                    {wordCount}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={PASSPHRASE_DEFAULTS.MIN_WORDS}
+                  max={PASSPHRASE_DEFAULTS.MAX_WORDS}
+                  value={wordCount}
+                  onChange={(e) => setWordCount(Number(e.target.value))}
+                  className="h-2 w-full cursor-pointer appearance-none rounded-full bg-surface-200 accent-accent-500 dark:bg-surface-700"
+                />
+                <div className="flex justify-between text-xs text-surface-400">
+                  <span>{PASSPHRASE_DEFAULTS.MIN_WORDS}</span>
+                  <span>{PASSPHRASE_DEFAULTS.MAX_WORDS}</span>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('generator.passphrase.separator')}
+                </label>
+                <select
+                  className="notion-input h-9"
+                  value={separator}
+                  onChange={(e) => setSeparator(e.target.value as PassphraseSeparator)}
+                  aria-label={t('generator.passphrase.separator')}
+                >
+                  {SEPARATOR_OPTIONS.map((option) => (
+                    <option key={option.label} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-2.5">
+                {(
+                  [
+                    {
+                      label: t('generator.passphrase.capitalize'),
+                      value: capitalize,
+                      setter: setCapitalize,
+                    },
+                    {
+                      label: t('generator.passphrase.includeNumber'),
+                      value: includeNumber,
+                      setter: setIncludeNumber,
+                    },
+                  ] as const
+                ).map(({ label, value, setter }) => (
+                  <label key={label} className="flex cursor-pointer items-center gap-3">
+                    <div
+                      className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-colors ${
+                        value
+                          ? 'border-accent-500 bg-accent-500'
+                          : 'border-surface-300 dark:border-surface-600'
+                      }`}
+                      onClick={() => setter(!value)}
+                    >
+                      {value && (
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          className="h-3.5 w-3.5 text-white"
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={3}
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      )}
+                    </div>
+                    <span className="select-none text-sm text-surface-700 dark:text-surface-300">
+                      {label}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* History */}
           {history.length > 1 && (

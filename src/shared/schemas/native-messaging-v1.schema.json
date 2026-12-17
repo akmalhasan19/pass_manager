@@ -32,7 +32,11 @@
         "GET_CREDENTIALS",
         "GET_MATCHING_ITEMS",
         "COPY_TO_CLIPBOARD",
-        "LOCK_VAULT"
+        "LOCK_VAULT",
+        "CREATE_ITEM",
+        "UPDATE_ITEM",
+        "SEARCH_ITEMS",
+        "UPDATE_EXTENSION_SETTINGS"
       ],
       "description": "Message types sent from the browser extension TO the Electron host."
     },
@@ -44,6 +48,11 @@
         "NO_MATCH_FOUND",
         "VAULT_LOCKED",
         "CLIPBOARD_CONFIRMATION",
+        "CREATE_ITEM_RESPONSE",
+        "UPDATE_ITEM_RESPONSE",
+        "SEARCH_ITEMS_RESPONSE",
+        "EXTENSION_SETTINGS_RESPONSE",
+        "HOST_SHUTDOWN",
         "ERROR"
       ],
       "description": "Message types sent from the Electron host TO the browser extension."
@@ -370,12 +379,163 @@
         }
       ]
     },
+    "UpdateItemRequest": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "itemId", "password"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "UPDATE_ITEM"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Vault item ID whose password should be updated."
+            },
+            "password": {
+              "type": "string",
+              "minLength": 1,
+              "description": "New password (inside the encrypted session envelope)."
+            }
+          }
+        }
+      ]
+    },
+    "SearchItemsRequest": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "query"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "SEARCH_ITEMS"
+            },
+            "query": {
+              "type": "string",
+              "description": "Free-text vault search query."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "description": "Maximum number of items to return."
+            }
+          }
+        }
+      ]
+    },
+    "SearchItemMetadata": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "username",
+        "url",
+        "emoji",
+        "isFavorite",
+        "hasOtp"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Vault item ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the item."
+        },
+        "username": {
+          "type": "string",
+          "description": "Username or email."
+        },
+        "url": {
+          "type": "string",
+          "description": "URL associated with the item."
+        },
+        "emoji": {
+          "type": ["string", "null"],
+          "description": "Optional emoji icon."
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether this item is marked as favorite."
+        },
+        "hasOtp": {
+          "type": "boolean",
+          "description": "Whether this item has OTP configured."
+        }
+      }
+    },
+    "UpdateItemResponse": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "success", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "UPDATE_ITEM_RESPONSE"
+            },
+            "success": {
+              "type": "boolean",
+              "description": "Whether the password update succeeded."
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Updated vault item ID."
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Human-readable result message."
+            }
+          }
+        }
+      ]
+    },
+    "SearchItemsResponse": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "items", "totalCount"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "SEARCH_ITEMS_RESPONSE"
+            },
+            "items": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/SearchItemMetadata" },
+              "maxItems": 50,
+              "description": "Metadata-only search results (no passwords or notes)."
+            },
+            "totalCount": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Total number of matching items returned."
+            }
+          }
+        }
+      ]
+    },
     "HostRequest": {
       "oneOf": [
         { "$ref": "#/definitions/GetCredentialsRequest" },
         { "$ref": "#/definitions/GetMatchingItemsRequest" },
         { "$ref": "#/definitions/CopyToClipboardRequest" },
-        { "$ref": "#/definitions/LockVaultRequest" }
+        { "$ref": "#/definitions/LockVaultRequest" },
+        { "$ref": "#/definitions/UpdateItemRequest" },
+        { "$ref": "#/definitions/SearchItemsRequest" }
       ],
       "description": "Any message sent from the browser extension to the Electron host."
     },
@@ -386,6 +546,8 @@
         { "$ref": "#/definitions/NoMatchFoundResponse" },
         { "$ref": "#/definitions/VaultLockedResponse" },
         { "$ref": "#/definitions/ClipboardConfirmationResponse" },
+        { "$ref": "#/definitions/UpdateItemResponse" },
+        { "$ref": "#/definitions/SearchItemsResponse" },
         { "$ref": "#/definitions/ErrorResponse" }
       ],
       "description": "Any message sent from the Electron host to the browser extension."

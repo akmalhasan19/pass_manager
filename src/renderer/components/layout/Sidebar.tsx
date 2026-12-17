@@ -6,9 +6,18 @@ import { MAX_FIELD_LENGTHS } from '../../../shared/constants';
 import { sanitizeField, validateCharacters } from '../../../shared/validation';
 import { InlineFormField } from '../ui/FormField';
 import { useTranslation } from '../../i18n/useTranslation';
-import type { Folder } from '../../../shared/types';
+import { useToast } from '../../hooks/useToast';
+import type { Folder, TagWithCount } from '../../../shared/types';
 import TreeNode from '../ui/TreeNode';
 import VaultSwitcher from './VaultSwitcher';
+
+const HEALTH_BADGE_STYLES: Record<string, string> = {
+  A: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
+  B: 'bg-lime-100 text-lime-700 dark:bg-lime-900/40 dark:text-lime-300',
+  C: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300',
+  D: 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300',
+  F: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
+};
 
 function generateAlternativeName(baseName: string, existingNames: Set<string>): string {
   let counter = 2;
@@ -36,9 +45,12 @@ export default function Sidebar(): React.ReactElement {
   const {
     toggleQuickFind,
     setActiveView,
+    activeView,
+    selectedTagId,
+    setSelectedTagId,
     toggleCenterPanel,
-    centerPanelVisible,
     setCenterPanelVisible,
+    centerPanelVisible,
   } = useUIStore();
   const {
     folders,
@@ -52,19 +64,104 @@ export default function Sidebar(): React.ReactElement {
     moveFolder,
     loadTree,
   } = useFolderStore();
-  const { loadItems, selectedItemId, setSelectedItem } = useItemStore();
+  const {
+    loadItems,
+    items,
+    selectedItemId,
+    setSelectedItem,
+    moveItem,
+    loadFavorites,
+    loadItemsByTag,
+  } = useItemStore();
   const { t } = useTranslation();
+  const { showSuccess, showError } = useToast();
 
   const [newFolderName, setNewFolderName] = useState('');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [newFolderParentId, setNewFolderParentId] = useState<string | null>(null);
   const [createFolderError, setCreateFolderError] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [tags, setTags] = useState<TagWithCount[]>([]);
+  const [tagsOpen, setTagsOpen] = useState(true);
+  const [favoritesCount, setFavoritesCount] = useState(0);
+  const [healthScore, setHealthScore] = useState<'A' | 'B' | 'C' | 'D' | 'F' | null>(null);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     loadTree();
   }, [loadTree]);
+
+  // Favorites counter, tag counts, and live health badge. Best-effort:
+  // failures leave the last known values in place.
+  const refreshSidebarData = useCallback(async () => {
+    const [tagsResult, favoritesResult, healthResult] = await Promise.allSettled([
+      window.electron.tags.getAllWithCounts(),
+      window.electron.items.getFavorites(),
+      window.electron.health.analyze(),
+    ]);
+    if (tagsResult.status === 'fulfilled') {
+      setTags(tagsResult.value);
+    }
+    if (favoritesResult.status === 'fulfilled' && favoritesResult.value.success) {
+      setFavoritesCount(favoritesResult.value.data.length);
+    }
+    if (healthResult.status === 'fulfilled' && healthResult.value.success) {
+      setHealthScore(healthResult.value.data.score);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSidebarData();
+  }, [refreshSidebarData]);
+
+  // Refresh badges (debounced) whenever items change.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void refreshSidebarData();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [items, refreshSidebarData]);
+
+  const handleSelectFavorites = useCallback(() => {
+    setSelectedItem(null);
+    setSelectedFolder(null);
+    setSelectedTagId(null);
+    loadFavorites();
+    setActiveView('favorites');
+    if (!centerPanelVisible) {
+      toggleCenterPanel();
+    }
+  }, [
+    centerPanelVisible,
+    loadFavorites,
+    setActiveView,
+    setSelectedFolder,
+    setSelectedItem,
+    setSelectedTagId,
+    toggleCenterPanel,
+  ]);
+
+  const handleSelectTag = useCallback(
+    (tagId: string) => {
+      setSelectedItem(null);
+      setSelectedFolder(null);
+      setSelectedTagId(tagId);
+      loadItemsByTag(tagId);
+      setActiveView('tag');
+      if (!centerPanelVisible) {
+        toggleCenterPanel();
+      }
+    },
+    [
+      centerPanelVisible,
+      loadItemsByTag,
+      setActiveView,
+      setSelectedFolder,
+      setSelectedItem,
+      setSelectedTagId,
+      toggleCenterPanel,
+    ],
+  );
 
   useEffect(() => {
     if (isCreatingFolder && newFolderInputRef.current) {
@@ -143,6 +240,7 @@ export default function Sidebar(): React.ReactElement {
     if (folder) {
       setSelectedFolder(folder.id);
       loadItems(folder.id);
+      setActiveView('folder');
       setIsCreatingFolder(false);
       setNewFolderName('');
       setNewFolderParentId(null);
@@ -155,7 +253,16 @@ export default function Sidebar(): React.ReactElement {
         setCreateFolderError(t('validation.folderAlreadyExistsSuggestion', { suggestion }));
       }
     }
-  }, [newFolderName, newFolderParentId, createFolder, setSelectedFolder, loadItems, folders, t]);
+  }, [
+    newFolderName,
+    newFolderParentId,
+    createFolder,
+    setSelectedFolder,
+    loadItems,
+    setActiveView,
+    folders,
+    t,
+  ]);
 
   const handleNewFolderNameChange = useCallback((value: string) => {
     const sanitized = sanitizeField('folderName', value);
@@ -215,6 +322,10 @@ export default function Sidebar(): React.ReactElement {
   );
 
   const handleDragStart = useCallback((e: React.DragEvent, folderId: string) => {
+    e.dataTransfer.setData(
+      'application/x-securepass-drag',
+      JSON.stringify({ type: 'folder', id: folderId }),
+    );
     e.dataTransfer.setData('text/plain', folderId);
     e.dataTransfer.effectAllowed = 'move';
   }, []);
@@ -229,12 +340,57 @@ export default function Sidebar(): React.ReactElement {
     async (e: React.DragEvent, targetFolderId: string) => {
       e.preventDefault();
       setDragOverId(null);
-      const sourceId = e.dataTransfer.getData('text/plain');
-      if (sourceId && sourceId !== targetFolderId) {
-        await moveFolder(sourceId, targetFolderId);
+
+      let folderSourceId: string | null = e.dataTransfer.getData('text/plain') || null;
+      let itemSourceId: string | null = null;
+
+      const rawPayload = e.dataTransfer.getData('application/x-securepass-drag');
+      if (rawPayload) {
+        try {
+          const payload = JSON.parse(rawPayload) as { type?: unknown; id?: unknown };
+          if (payload.type === 'folder' && typeof payload.id === 'string') {
+            folderSourceId = payload.id;
+          } else if (payload.type === 'item' && typeof payload.id === 'string') {
+            itemSourceId = payload.id;
+          }
+        } catch {
+          // Malformed payload: fall back to the legacy text/plain folder drag.
+        }
+      }
+
+      if (itemSourceId && itemSourceId !== targetFolderId) {
+        const result = await moveItem(itemSourceId, targetFolderId);
+        if (result.success) {
+          const findFolderName = (list: Folder[]): string | null => {
+            for (const folder of list) {
+              if (folder.id === targetFolderId) return folder.name;
+              if (folder.children) {
+                const found = findFolderName(folder.children);
+                if (found) return found;
+              }
+            }
+            return null;
+          };
+          showSuccess(
+            t('item.move.success', {
+              folderName: findFolderName(folders) ?? targetFolderId,
+            }),
+          );
+        } else {
+          showError(
+            result.error && /already exists/i.test(result.error)
+              ? t('item.move.duplicateTitle')
+              : t('item.move.error'),
+          );
+        }
+        return;
+      }
+
+      if (folderSourceId && folderSourceId !== targetFolderId) {
+        await moveFolder(folderSourceId, targetFolderId);
       }
     },
-    [moveFolder],
+    [folders, moveFolder, moveItem, showError, showSuccess, t],
   );
 
   const handleDragLeave = useCallback(() => {
@@ -276,9 +432,29 @@ export default function Sidebar(): React.ReactElement {
       <div className="relative flex-1 overflow-y-auto px-3 pb-2">
         {/* VAULTS Section */}
         <div className="mb-1">
-          <p className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-surface-400 dark:text-surface-500">
-            Vaults
-          </p>
+          <div className="flex items-center justify-between px-2 py-1.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-surface-400 dark:text-surface-500">
+              Vaults
+            </p>
+            <button
+              type="button"
+              onClick={() => handleNewFolder(null)}
+              className="flex items-center gap-0.5 rounded px-1 text-[10px] font-medium normal-case text-surface-500 transition-colors hover:bg-surface-200/60 hover:text-surface-700 dark:text-surface-400 dark:hover:bg-surface-700/60 dark:hover:text-surface-200"
+              aria-label="New Folder"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                className="h-3 w-3"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              New Folder
+            </button>
+          </div>
           <div className="space-y-0.5" role="tree">
             {folders.map((folder) => (
               <TreeNode
@@ -342,19 +518,20 @@ export default function Sidebar(): React.ReactElement {
           </div>
         </div>
 
-        {/* SHARED Section */}
-        <div className="mb-1">
-          <p className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-surface-400 dark:text-surface-500">
-            Shared
-          </p>
+        {/* Favorites shortcut */}
+        <div className="mb-1 mt-2">
           <button
-            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-200/60 dark:text-surface-300 dark:hover:bg-surface-700/60"
-            onClick={() => setActiveView('folder')}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface-200/60 dark:hover:bg-surface-700/60 ${
+              activeView === 'favorites'
+                ? 'bg-surface-200/70 text-surface-800 dark:bg-surface-700/60 dark:text-surface-100'
+                : 'text-surface-700 dark:text-surface-300'
+            }`}
+            onClick={handleSelectFavorites}
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
-              className="h-4 w-4 shrink-0 text-surface-500 dark:text-surface-400"
-              fill="none"
+              className="h-4 w-4 shrink-0 text-amber-500"
+              fill={activeView === 'favorites' ? 'currentColor' : 'none'}
               viewBox="0 0 24 24"
               stroke="currentColor"
               strokeWidth={2}
@@ -362,14 +539,67 @@ export default function Sidebar(): React.ReactElement {
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"
+                d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"
               />
             </svg>
-            <span className="flex-1 truncate text-left">Marketing Team</span>
-            <span className="rounded bg-accent-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent-700 dark:bg-accent-900/40 dark:text-accent-300">
-              Team
+            <span className="flex-1 truncate text-left">{t('sidebar.favorites')}</span>
+            <span className="rounded bg-surface-200 px-1.5 py-0.5 text-[10px] font-semibold text-surface-600 dark:bg-surface-700 dark:text-surface-300">
+              {favoritesCount}
             </span>
           </button>
+        </div>
+
+        {/* Tags (collapsible, with per-tag item counts) */}
+        <div className="mb-1">
+          <button
+            className="flex w-full items-center gap-1 rounded-lg px-2 py-1.5 transition-colors hover:bg-surface-200/60 dark:hover:bg-surface-700/60"
+            onClick={() => setTagsOpen((open) => !open)}
+            aria-expanded={tagsOpen}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className={`h-3 w-3 shrink-0 text-surface-400 transition-transform ${tagsOpen ? 'rotate-90' : ''}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2.5}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-surface-400">
+              {t('sidebar.tags')}
+            </span>
+          </button>
+          {tagsOpen &&
+            (tags.length === 0 ? (
+              <p className="px-2 py-1 text-xs italic text-surface-400">{t('sidebar.noTags')}</p>
+            ) : (
+              <div className="space-y-0.5">
+                {tags.map((tag) => {
+                  const isActiveTag = activeView === 'tag' && selectedTagId === tag.id;
+                  return (
+                    <button
+                      key={tag.id}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface-200/60 dark:hover:bg-surface-700/60 ${
+                        isActiveTag
+                          ? 'bg-surface-200/70 text-surface-800 dark:bg-surface-700/60 dark:text-surface-100'
+                          : 'text-surface-700 dark:text-surface-300'
+                      }`}
+                      onClick={() => handleSelectTag(tag.id)}
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: tag.color }}
+                      />
+                      <span className="flex-1 truncate text-left">{tag.name}</span>
+                      <span className="text-[10px] text-surface-400">
+                        {t('sidebar.tagItemCount', { count: tag.itemCount })}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
         </div>
 
         {/* Password Health */}
@@ -392,8 +622,14 @@ export default function Sidebar(): React.ReactElement {
             />
           </svg>
           <span className="flex-1 truncate text-left">Password Health</span>
-          <span className="rounded bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-green-700 dark:bg-green-900/40 dark:text-green-300">
-            Good
+          <span
+            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+              healthScore
+                ? HEALTH_BADGE_STYLES[healthScore]
+                : 'bg-surface-200 text-surface-500 dark:bg-surface-700 dark:text-surface-400'
+            }`}
+          >
+            {healthScore ?? '—'}
           </span>
         </button>
 
@@ -422,26 +658,6 @@ export default function Sidebar(): React.ReactElement {
 
       {/* Footer */}
       <div className="shrink-0 space-y-0.5 border-t border-surface-200/80 px-3 py-2 dark:border-surface-700/80">
-        <button
-          className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-200/60 dark:text-surface-300 dark:hover:bg-surface-700/60"
-          onClick={() => {}}
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className="h-4 w-4 shrink-0 text-surface-500 dark:text-surface-400"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z"
-            />
-          </svg>
-          <span className="truncate">Help Center</span>
-        </button>
         <button
           className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-200/60 dark:text-surface-300 dark:hover:bg-surface-700/60"
           onClick={() => setActiveView('settings')}

@@ -138,6 +138,14 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupMaxSnapshots', '7
 INSERT OR IGNORE INTO settings (key, value) VALUES ('autoBackupDir', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeNotes', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeCustomFields', 'true');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '5');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('closeToTray', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('startMinimized', 'false');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('launchAtStartup', 'false');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultGeneratorMode', 'password');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseWords', '5');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseSeparator', '-');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseCapitalize', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '6');
 
 

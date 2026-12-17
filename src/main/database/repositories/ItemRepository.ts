@@ -222,6 +222,51 @@ export class ItemRepository {
     db.run('DELETE FROM items WHERE id = ?', [id]);
   }
 
+  /**
+   * Move an item to another folder, appending it at the end of the
+   * target folder (`MAX(sort_order) + 1`). `password_updated_at` is
+   * deliberately left untouched so password-age audits stay accurate.
+   */
+  move(id: string, targetFolderId: string): Item | null {
+    assertValidId(id, 'item');
+    assertValidId(targetFolderId, 'folder');
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const stmt = db.prepare(
+      'SELECT COALESCE(MAX(sort_order), -1) as max_order FROM items WHERE folder_id = ?',
+    );
+    stmt.bind([targetFolderId]);
+    let nextSortOrder = 0;
+    if (stmt.step()) {
+      nextSortOrder = (stmt.getAsObject().max_order as number) + 1;
+    }
+    stmt.free();
+
+    db.run('UPDATE items SET folder_id = ?, sort_order = ?, updated_at = ? WHERE id = ?', [
+      targetFolderId,
+      nextSortOrder,
+      Date.now(),
+      id,
+    ]);
+
+    return this.getById(id);
+  }
+
+  getFavorites(): Item[] {
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const stmt = db.prepare('SELECT * FROM items WHERE is_favorite = 1 ORDER BY updated_at DESC');
+    const items: Item[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as Record<string, unknown>;
+      items.push(this.rowToItem(row));
+    }
+    stmt.free();
+    return items;
+  }
+
   getByFolderIdList(folderIds: string[]): Item[] {
     if (folderIds.length === 0) return [];
     folderIds.forEach((id) => assertValidId(id, 'folder'));

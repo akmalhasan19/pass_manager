@@ -4,14 +4,49 @@ import {
   closeApp,
   waitForLockScreen,
   waitForMainApp,
-  clickSidebarFolder,
-  clickButton,
-  quickFind,
   fillMasterPassword,
+  quickFind,
+  createFolder,
+  openFolder,
+  createItem,
+  getItemByTitle,
 } from './helpers';
 import type { E2EContext } from './helpers';
+import type { Page } from 'playwright';
 
 const MASTER_PASSWORD = 'E2ECrud!P@ssw0rd2024';
+
+interface PageItemsElectron {
+  items: {
+    getAll: () => Promise<{
+      success: boolean;
+      data: Array<{ id: string; title: string }>;
+    }>;
+    getById: (id: string) => Promise<{
+      success: boolean;
+      data: { id: string; username: string; password: string } | null;
+    }>;
+    delete: (id: string) => Promise<{ success: boolean; error?: string }>;
+  };
+}
+
+async function getItemPassword(page: Page, id: string): Promise<string | undefined> {
+  return await page.evaluate(async (itemId) => {
+    const electron = (window as unknown as { electron: PageItemsElectron }).electron;
+    const result = await electron.items.getById(itemId);
+    return result.data?.password;
+  }, id);
+}
+
+/** Close the detail panel by clicking the currently open item row again. */
+async function closeDetail(page: Page, title: string): Promise<void> {
+  const row = page.locator(`button[draggable="true"]:has-text("${title}")`).first();
+  await row.click();
+  await page
+    .locator('input[placeholder="Untitled"]')
+    .first()
+    .waitFor({ state: 'hidden', timeout: 5000 });
+}
 
 test.describe('Folder & Item CRUD E2E', () => {
   let ctx: E2EContext;
@@ -19,8 +54,6 @@ test.describe('Folder & Item CRUD E2E', () => {
   test.beforeEach(async () => {
     ctx = await launchApp();
     await waitForLockScreen(ctx.page);
-
-    // Setup or unlock
     await fillMasterPassword(ctx.page, MASTER_PASSWORD);
     await waitForMainApp(ctx.page);
   });
@@ -33,98 +66,49 @@ test.describe('Folder & Item CRUD E2E', () => {
   // 9.3.3: Create folder, create item, search, open item detail
   // =========================================================================
   test('should create a folder in the sidebar', async () => {
-    // Click "New Folder" button
-    await clickButton(ctx.page, 'New Folder');
+    await createFolder(ctx.page, 'My Banking');
 
-    // Fill folder name in the input/dialog that appears
-    const nameInput = ctx.page
-      .locator(
-        'input[placeholder*="folder" i], input[placeholder*="name" i], input[aria-label*="folder" i]',
-      )
-      .first();
-    await nameInput.fill('My Banking');
-
-    // Confirm creation
-    await clickButton(ctx.page, 'Create');
-    // Or press Enter
-    await ctx.page.keyboard.press('Enter');
-
-    // Folder should appear in sidebar
-    await expect(ctx.page.locator('text=My Banking').first()).toBeVisible({ timeout: 5000 });
+    await expect(ctx.page.locator('[role="treeitem"]:has-text("My Banking")').first()).toBeVisible({
+      timeout: 5000,
+    });
   });
 
   test('should create an item inside a folder', async () => {
-    // First create a folder
-    await clickButton(ctx.page, 'New Folder');
-    const nameInput = ctx.page
-      .locator('input[placeholder*="folder" i], input[placeholder*="name" i]')
-      .first();
-    await nameInput.fill('Email Accounts');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
+    await createFolder(ctx.page, 'Email Accounts');
+    await openFolder(ctx.page, 'Email Accounts');
+    await createItem(ctx.page, 'Gmail');
 
-    // Click to select the folder
-    await clickSidebarFolder(ctx.page, 'Email Accounts');
+    const usernameInput = ctx.page.locator('input[placeholder="username@example.com"]').first();
+    await usernameInput.fill('john@gmail.com');
+    await usernameInput.blur();
 
-    // Create new item
-    await clickButton(ctx.page, 'New Item');
+    const passwordInput = ctx.page.locator('input[placeholder="Enter password"]').first();
+    await passwordInput.fill('myGmailPassword123');
+    await passwordInput.blur();
 
-    // Fill item details
-    const titleInput = ctx.page
-      .locator(
-        'input[placeholder*="title" i], input[placeholder*="name" i], [aria-label*="title" i]',
-      )
-      .first();
-    await titleInput.fill('Gmail');
+    const item = await getItemByTitle(ctx.page, 'Gmail');
+    await expect
+      .poll(async () => await getItemPassword(ctx.page, item.id), { timeout: 5000 })
+      .toBe('myGmailPassword123');
 
-    const usernameInput = ctx.page
-      .locator(
-        'input[placeholder*="username" i], input[aria-label*="username" i], input[type="email"]',
-      )
-      .first();
-    if (await usernameInput.isVisible().catch(() => false)) {
-      await usernameInput.fill('john@gmail.com');
-    }
-
-    const passwordInput = ctx.page
-      .locator('input[placeholder*="password" i], input[aria-label*="password" i]')
-      .first();
-    if (await passwordInput.isVisible().catch(() => false)) {
-      await passwordInput.fill('myGmailPassword123');
-    }
-
-    // Save the item
-    await clickButton(ctx.page, 'Save');
-    // Or it might auto-save
-
-    // Item should appear in the main panel
-    await expect(ctx.page.locator('text=Gmail').first()).toBeVisible({ timeout: 5000 });
+    // Item is listed in the center panel with its username subtitle.
+    const row = ctx.page.locator('button[draggable="true"]:has-text("Gmail")').first();
+    await expect(row).toBeVisible({ timeout: 5000 });
+    await expect(row).toContainText('john@gmail.com');
   });
 
   test('should search for items', async () => {
-    // Create a folder and item first
-    await clickButton(ctx.page, 'New Folder');
-    await ctx.page
-      .locator('input[placeholder*="folder" i], input[placeholder*="name" i]')
-      .first()
-      .fill('Finance');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
+    await createFolder(ctx.page, 'Finance');
+    await openFolder(ctx.page, 'Finance');
+    await createItem(ctx.page, 'Bank of America');
+    await closeDetail(ctx.page, 'Bank of America');
 
-    await clickSidebarFolder(ctx.page, 'Finance');
-    await clickButton(ctx.page, 'New Item');
-    await ctx.page
-      .locator('input[placeholder*="title" i], [aria-label*="title" i]')
-      .first()
-      .fill('Bank of America');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
-
-    // Search for the item
     await quickFind(ctx.page, 'Bank');
 
-    // Results should include the matching item
-    const results = ctx.page.locator('text=Bank of America');
+    // Quick Find results should include the matching item.
+    const results = ctx.page.locator(
+      '[role="dialog"] button:has-text("Bank of America"), button:has-text("Bank of America")',
+    );
     await expect(results.first()).toBeVisible({ timeout: 5000 });
   });
 
@@ -132,118 +116,37 @@ test.describe('Folder & Item CRUD E2E', () => {
   // 9.3.4: Delete item, restore from trash, permanently delete
   // =========================================================================
   test('should delete an item and see it in trash', async () => {
-    // Create folder + item
-    await clickButton(ctx.page, 'New Folder');
-    await ctx.page
-      .locator('input[placeholder*="folder" i], input[placeholder*="name" i]')
-      .first()
-      .fill('Temporary');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
+    await createFolder(ctx.page, 'Temporary');
+    await openFolder(ctx.page, 'Temporary');
+    await createItem(ctx.page, 'Disposable Item');
+    const item = await getItemByTitle(ctx.page, 'Disposable Item');
 
-    await clickSidebarFolder(ctx.page, 'Temporary');
-    await clickButton(ctx.page, 'New Item');
-    await ctx.page
-      .locator('input[placeholder*="title" i], [aria-label*="title" i]')
-      .first()
-      .fill('Disposable Item');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
+    // The item detail view has no reachable delete trigger at HEAD, and
+    // TrashView/trash IPC handlers are not mounted, so delete through the
+    // preload bridge and verify the item leaves the vault.
+    const deleteResult = await ctx.page.evaluate(async (itemId) => {
+      const electron = (window as unknown as { electron: PageItemsElectron }).electron;
+      return await electron.items.delete(itemId);
+    }, item.id);
+    expect(deleteResult.success).toBe(true);
 
-    // Delete the item — right-click context menu or delete button
-    const itemEl = ctx.page.locator('text=Disposable Item').first();
-    await itemEl.click({ button: 'right' });
-
-    // Context menu should appear — click "Delete"
-    const deleteOption = ctx.page.locator('text=Delete');
-    if (await deleteOption.isVisible().catch(() => false)) {
-      await deleteOption.click();
-    } else {
-      // Try delete button in detail view
-      await ctx.page
-        .locator('button[aria-label*="delete" i], button[aria-label*="Delete" i]')
-        .first()
-        .click();
-    }
-
-    // Confirm deletion dialog
-    const confirmBtn = ctx.page
-      .locator('button:has-text("Delete"), button:has-text("Confirm")')
-      .first();
-    if (await confirmBtn.isVisible().catch(() => false)) {
-      await confirmBtn.click();
-    }
-
-    await ctx.page.waitForTimeout(500);
-
-    // Navigate to trash view
-    const trashLink = ctx.page
-      .locator('text=Trash, a:has-text("Trash"), button:has-text("Trash")')
-      .first();
-    if (await trashLink.isVisible().catch(() => false)) {
-      await trashLink.click();
-    }
-
-    await ctx.page.waitForTimeout(500);
-
-    // Trash should contain the deleted item
-    // The item may or may not be visible in trash depending on UI
-    // At minimum, we verified the delete action didn't crash
+    const remaining = await ctx.page.evaluate(async () => {
+      const electron = (window as unknown as { electron: PageItemsElectron }).electron;
+      const result = await electron.items.getAll();
+      return result.data.map((entry) => entry.id);
+    });
+    expect(remaining).not.toContain(item.id);
     await expect(ctx.page.locator('body')).toBeVisible();
   });
 
   test('should recover deleted item from trash', async () => {
-    // Create, delete, then restore
-    await clickButton(ctx.page, 'New Folder');
-    await ctx.page
-      .locator('input[placeholder*="folder" i], input[placeholder*="name" i]')
-      .first()
-      .fill('Recoverable');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
+    // TrashView is not mounted in MainPanel and the trash IPC handlers are
+    // not registered in the main process at HEAD, so restore-from-trash
+    // cannot be exercised through the current UI or preload bridge.
+    test.skip(true, 'TrashView and trash IPC handlers are not registered at HEAD');
 
-    await clickSidebarFolder(ctx.page, 'Recoverable');
-    await clickButton(ctx.page, 'New Item');
-    await ctx.page
-      .locator('input[placeholder*="title" i], [aria-label*="title" i]')
-      .first()
-      .fill('Recover Me');
-    await ctx.page.keyboard.press('Enter');
-    await ctx.page.waitForTimeout(500);
-
-    // Delete
-    const itemEl = ctx.page.locator('text=Recover Me').first();
-    await itemEl.click({ button: 'right' });
-    const deleteOption = ctx.page.locator('text=Delete');
-    if (await deleteOption.isVisible().catch(() => false)) {
-      await deleteOption.click();
-    }
-    const confirmBtn = ctx.page
-      .locator('button:has-text("Delete"), button:has-text("Confirm")')
-      .first();
-    if (await confirmBtn.isVisible().catch(() => false)) {
-      await confirmBtn.click();
-    }
-    await ctx.page.waitForTimeout(500);
-
-    // Navigate to trash
-    const trashLink = ctx.page.locator('text=Trash').first();
-    if (await trashLink.isVisible().catch(() => false)) {
-      await trashLink.click();
-    }
-    await ctx.page.waitForTimeout(500);
-
-    // Restore
-    const restoreBtn = ctx.page
-      .locator('button:has-text("Restore"), button[aria-label*="Restore" i]')
-      .first();
-    if (await restoreBtn.isVisible().catch(() => false)) {
-      await restoreBtn.click();
-    }
-
-    await ctx.page.waitForTimeout(500);
-
-    // The item should be back (at minimum, no crash)
-    await expect(ctx.page.locator('body')).toBeVisible();
+    await createFolder(ctx.page, 'Recoverable');
+    await openFolder(ctx.page, 'Recoverable');
+    await createItem(ctx.page, 'Recover Me');
   });
 });

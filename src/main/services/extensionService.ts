@@ -15,14 +15,18 @@
  * @module services/extensionService
  */
 
+import { BrowserWindow } from 'electron';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { FolderRepository } from '../database/repositories/FolderRepository';
-import { getDatabase, isDatabaseOpen } from '../database/connection';
+import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
+import { getDatabase, isDatabaseOpen, saveDatabase } from '../database/connection';
 import { getMasterKey, lockCurrentVault, getActiveAuthVaultId } from '../ipc/authHandlers';
 import { decryptString, encryptString } from '../crypto/encryption';
 import { generateTOTP, getRemainingSeconds } from './totpService';
+import { querySearchIndex, upsertIndexedItem } from './searchIndexService';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
-import { MAX_FIELD_LENGTHS } from '../../shared/constants';
+import { IPC_CHANNELS } from '../../shared/ipcChannels';
+import { MAX_FIELD_LENGTHS, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
 import { sanitizeField, validateCharacters } from '../../shared/validation';
 import { PROTOCOL_MAX_MATCHING_ITEMS, ErrorCode } from '../../shared/protocols/nativeMessaging';
 import type { Item } from '../../shared/types';
@@ -35,8 +39,11 @@ import type {
   CopyToClipboardRequest,
   LockVaultRequest,
   CreateItemRequest,
+  UpdateItemRequest,
+  SearchItemsRequest,
   UpdateExtensionSettingsRequest,
   EncryptedCredentialItem,
+  SearchItemMetadata,
 } from '../../shared/protocols/nativeMessaging';
 import { HostRequestType, ExtensionResponseType } from '../../shared/protocols/nativeMessaging';
 import { logger } from '../../shared/logger';
@@ -125,6 +132,27 @@ function validateVaultContext(session: SessionState): ExtensionResponse | null {
 
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
+const historyRepo = new PasswordHistoryRepository();
+
+/**
+ * Push a `vault:itemsChanged` event to the desktop renderer so it can
+ * refresh its lists after an extension-driven create/update. Best-effort:
+ * in headless native-messaging mode there is no window to notify.
+ */
+function broadcastVaultItemsChanged(
+  reason: 'extension_create' | 'extension_update',
+  itemId: string,
+): void {
+  try {
+    const win = BrowserWindow.getAllWindows().find(
+      (candidate) =>
+        !candidate.isDestroyed() && !candidate.webContents.getURL().includes('quickpicker'),
+    );
+    win?.webContents.send(IPC_CHANNELS.VAULT_ITEMS_CHANGED, { reason, itemId });
+  } catch {
+    // No desktop window (headless host mode) — nothing to refresh.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // URL / Domain Utilities
@@ -873,6 +901,10 @@ function handleCreateItem(request: CreateItemRequest, _session: SessionState): E
       coverImage: null,
     });
 
+    saveDatabase();
+    upsertIndexedItem(item.id, masterKey);
+    broadcastVaultItemsChanged('extension_create', item.id);
+
     return {
       requestId: request.requestId,
       timestamp: Date.now(),
@@ -900,6 +932,193 @@ function handleCreateItem(request: CreateItemRequest, _session: SessionState): E
     secureClear(notesEncrypted as unknown as Buffer);
     secureClearString(validation.password);
     if (validation.notes) secureClearString(validation.notes);
+  }
+}
+
+/**
+ * Handle UPDATE_ITEM: Replace the password of an existing vault item.
+ *
+ * Flow:
+ * 1. Check vault is unlocked and validate the new password field
+ * 2. Fetch the item (ITEM_NOT_FOUND when missing)
+ * 3. Archive the previous password ciphertext into password history
+ * 4. Encrypt the new password with the master key and persist
+ * 5. Refresh the search index and notify the desktop renderer
+ */
+function handleUpdateItem(request: UpdateItemRequest, _session: SessionState): ExtensionResponse {
+  if (!isDatabaseOpen()) {
+    return createVaultLockedResponse(request);
+  }
+
+  const masterKey = getMasterKey();
+  if (!masterKey) {
+    return createVaultLockedResponse(request);
+  }
+
+  if (!request.password) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'Password is required.',
+    };
+  }
+  if (request.password.length > MAX_FIELD_LENGTHS.PASSWORD) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: `Password must be ${MAX_FIELD_LENGTHS.PASSWORD} characters or less.`,
+    };
+  }
+  const passwordCharError = validateCharacters('password', request.password);
+  if (passwordCharError) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'Password contains invalid characters.',
+    };
+  }
+
+  const item = itemRepo.getById(request.itemId);
+  if (!item) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.ITEM_NOT_FOUND,
+      message: `Item not found: ${request.itemId}`,
+    };
+  }
+
+  let passwordEncrypted: Buffer | null = null;
+  let archivedBuf: Buffer | null = null;
+
+  try {
+    // Archive the previous password ciphertext before replacing it.
+    if (item.passwordEncrypted) {
+      archivedBuf = Buffer.from(item.passwordEncrypted);
+      historyRepo.add(
+        item.id,
+        archivedBuf as unknown as ArrayBuffer,
+        item.passwordUpdatedAt ?? item.updatedAt,
+      );
+      historyRepo.prune(item.id, PASSWORD_HISTORY_MAX_ENTRIES);
+    }
+
+    passwordEncrypted = encryptString(request.password, masterKey);
+    itemRepo.update(item.id, {
+      passwordEncrypted: passwordEncrypted as unknown as ArrayBuffer,
+      passwordUpdatedAt: Date.now(),
+    });
+
+    saveDatabase();
+    upsertIndexedItem(item.id, masterKey);
+    broadcastVaultItemsChanged('extension_update', item.id);
+
+    logger.info('Item password updated via extension', { itemId: item.id });
+
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.UPDATE_ITEM_RESPONSE,
+      success: true,
+      itemId: item.id,
+      message: 'Password updated.',
+    };
+  } catch (cause) {
+    logger.error('Failed to update item password from extension prompt', {
+      itemId: request.itemId,
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INTERNAL_ERROR,
+      message: `Failed to update password: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  } finally {
+    if (passwordEncrypted) secureClear(passwordEncrypted);
+    if (archivedBuf) secureClear(archivedBuf);
+    secureClearString(request.password);
+  }
+}
+
+/**
+ * Handle SEARCH_ITEMS: Metadata-only vault search for the popup.
+ *
+ * Uses the in-memory search index (notes excluded per Fase 5 plan) and
+ * projects each hit down to non-sensitive metadata — password material,
+ * OTP secrets, notes, and hidden custom-field values never leave the host.
+ */
+function handleSearchItems(request: SearchItemsRequest, _session: SessionState): ExtensionResponse {
+  if (!isDatabaseOpen()) {
+    return createVaultLockedResponse(request);
+  }
+
+  const masterKey = getMasterKey();
+  if (!masterKey) {
+    return createVaultLockedResponse(request);
+  }
+
+  const limit = Math.min(
+    Math.max(1, Math.trunc(request.limit ?? PROTOCOL_MAX_MATCHING_ITEMS)),
+    PROTOCOL_MAX_MATCHING_ITEMS,
+  );
+
+  try {
+    const results = querySearchIndex(request.query, {
+      includeNotes: false,
+      includeCustomFields: true,
+      limit,
+    });
+
+    const items: SearchItemMetadata[] = [];
+    for (const result of results) {
+      const item = itemRepo.getById(result.id);
+      if (!item) continue;
+      items.push({
+        id: item.id,
+        title: item.title,
+        username: item.username ?? '',
+        url: item.url ?? '',
+        emoji: item.emoji ?? null,
+        isFavorite: item.isFavorite,
+        hasOtp: item.otpSecretEncrypted !== null && item.otpSecretEncrypted !== undefined,
+      });
+    }
+
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.SEARCH_ITEMS_RESPONSE,
+      items,
+      totalCount: items.length,
+    };
+  } catch (cause) {
+    logger.error('Failed to search vault items for extension', {
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INTERNAL_ERROR,
+      message: `Failed to search vault items: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
   }
 }
 
@@ -1008,6 +1227,12 @@ export function handleExtensionRequest(
 
     case HostRequestType.CREATE_ITEM:
       return handleCreateItem(request, session);
+
+    case HostRequestType.UPDATE_ITEM:
+      return handleUpdateItem(request, session);
+
+    case HostRequestType.SEARCH_ITEMS:
+      return handleSearchItems(request, session);
 
     case HostRequestType.LOCK_VAULT:
       return handleLockVault(request, session);

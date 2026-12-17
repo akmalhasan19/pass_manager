@@ -36,7 +36,7 @@ import { ItemRepository } from '../database/repositories/ItemRepository';
 import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
 import { TagRepository } from '../database/repositories/TagRepository';
 import { TrashRepository } from '../database/repositories/TrashRepository';
-import { isDatabaseOpen, getDatabase } from '../database/connection';
+import { isDatabaseOpen, getDatabase, saveDatabase } from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { encryptString, decryptString } from '../crypto/encryption';
 import { logger } from '../../shared/logger';
@@ -1387,6 +1387,78 @@ export function registerItemHandlers(): void {
     }
   });
 
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_MOVE,
+    (_event, { itemId, targetFolderId }: { itemId: string; targetFolderId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const item = itemRepo.getById(itemId);
+        if (!item) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        const targetFolder = folderRepo.getById(targetFolderId);
+        if (!targetFolder) {
+          return { success: false, error: 'Target folder not found.' };
+        }
+
+        // Already in the target folder: successful no-op.
+        if (item.folderId === targetFolderId) {
+          return { success: true, data: item };
+        }
+
+        if (itemRepo.existsByFolderIdAndTitle(targetFolderId, item.title, item.id)) {
+          return {
+            success: false,
+            error: 'An item with this title already exists in the destination folder.',
+          };
+        }
+
+        const moved = itemRepo.move(item.id, targetFolderId);
+        saveDatabase();
+        safeUpsertIndexedItem(item.id, key);
+
+        return { success: true, data: moved };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_GET_FAVORITES, () => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+      const key = getMasterKey();
+      if (!key) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+      const data = itemRepo.getFavorites();
+      const itemsWithTags = data.map((item) => {
+        decryptOtpForItem(item, key);
+        const tags = tagRepo.getByItem(item.id);
+        return { ...item, tags: tags.length > 0 ? tags : undefined };
+      });
+      return { success: true, data: itemsWithTags };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // Tag handlers (preload contract returns raw values; errors reject)
   // ---------------------------------------------------------------------------
@@ -1396,6 +1468,13 @@ export function registerItemHandlers(): void {
       throw new Error('Database is not open.');
     }
     return tagRepo.getAll();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.TAG_GET_ALL_WITH_COUNTS, () => {
+    if (!isDatabaseOpen()) {
+      throw new Error('Database is not open.');
+    }
+    return tagRepo.getAllWithCounts();
   });
 
   ipcMain.handle(

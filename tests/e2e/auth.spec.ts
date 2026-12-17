@@ -29,7 +29,7 @@ test.describe('Authentication E2E', () => {
     await waitForLockScreen(ctx.page);
 
     // Should see password input and either "Unlock" or setup options
-    const passwordInput = ctx.page.locator('input[type="password"]');
+    const passwordInput = ctx.page.locator('#master-password');
     await expect(passwordInput).toBeVisible();
   });
 
@@ -37,11 +37,11 @@ test.describe('Authentication E2E', () => {
     await waitForLockScreen(ctx.page);
 
     // First-time setup: fill master password
-    const passwordInput = ctx.page.locator('input[type="password"]');
+    const passwordInput = ctx.page.locator('#master-password');
     await passwordInput.fill(MASTER_PASSWORD);
 
     // If there's a confirm password field (setup flow), fill it
-    const confirmInput = ctx.page.locator('input[type="password"]').nth(1);
+    const confirmInput = ctx.page.locator('#confirm-password');
     if (await confirmInput.isVisible().catch(() => false)) {
       await confirmInput.fill(MASTER_PASSWORD);
     }
@@ -63,7 +63,7 @@ test.describe('Authentication E2E', () => {
     await waitForLockScreen(ctx.page);
 
     // Try a weak password
-    const passwordInput = ctx.page.locator('input[type="password"]');
+    const passwordInput = ctx.page.locator('#master-password');
     await passwordInput.fill('weak');
 
     // If setup flow, submit
@@ -75,10 +75,7 @@ test.describe('Authentication E2E', () => {
     }
 
     // Should show an error message
-    const error = ctx.page.locator(
-      'text=weak, [role="alert"], .error, .text-danger-500, .text-red-500',
-    );
-    await expect(error.first()).toBeVisible({ timeout: 5000 });
+    await expect(ctx.page.locator('[role="alert"]').first()).toBeVisible({ timeout: 5000 });
   });
 
   // =========================================================================
@@ -90,7 +87,7 @@ test.describe('Authentication E2E', () => {
     await fillMasterPassword(ctx.page, MASTER_PASSWORD);
 
     // If this is first-time setup, need confirm too
-    const confirmInput = ctx.page.locator('input[type="password"]').nth(1);
+    const confirmInput = ctx.page.locator('#confirm-password');
     if (await confirmInput.isVisible().catch(() => false)) {
       await confirmInput.fill(MASTER_PASSWORD);
       await ctx.page.locator('button:has-text("Create"), button:has-text("Setup")').first().click();
@@ -121,9 +118,9 @@ test.describe('Authentication E2E', () => {
   test('should fail to unlock with incorrect password', async () => {
     // Setup first
     await waitForLockScreen(ctx.page);
-    const passwordInput = ctx.page.locator('input[type="password"]');
+    const passwordInput = ctx.page.locator('#master-password');
     await passwordInput.fill(MASTER_PASSWORD);
-    const confirmInput = ctx.page.locator('input[type="password"]').nth(1);
+    const confirmInput = ctx.page.locator('#confirm-password');
     if (await confirmInput.isVisible().catch(() => false)) {
       await confirmInput.fill(MASTER_PASSWORD);
     }
@@ -150,10 +147,9 @@ test.describe('Authentication E2E', () => {
     await fillMasterPassword(ctx.page, WRONG_PASSWORD);
 
     // Should show error
-    const error = ctx.page.locator('text=Incorrect, text=Invalid, text=wrong, [role="alert"]');
-    await expect(error.first()).toBeVisible({ timeout: 5000 });
+    await expect(ctx.page.locator('[role="alert"]').first()).toBeVisible({ timeout: 5000 });
 
     // Should still be on lock screen
-    await expect(ctx.page.locator('input[type="password"]')).toBeVisible();
+    await expect(ctx.page.locator('#master-password')).toBeVisible();
   });
 });

@@ -6,7 +6,7 @@ import type {
   Attachment,
   TotpConfig,
 } from '../../../shared/types';
-import { MAX_FIELD_LENGTHS } from '../../../shared/constants';
+import { MAX_FIELD_LENGTHS, ATTACHMENT_PREVIEW_LIMITS } from '../../../shared/constants';
 import { validateField as validateFieldUtil, sanitizeField } from '../../../shared/validation';
 import PasswordGenerator from '../widgets/PasswordGenerator';
 import RichTextEditor from '../editor/RichTextEditor';
@@ -14,6 +14,7 @@ import EmojiPicker from '../ui/EmojiPicker';
 import CoverImage from '../ui/CoverImage';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import PasswordHistoryDrawer from '../items/PasswordHistoryDrawer';
+import AttachmentPreviewModal from '../items/AttachmentPreviewModal';
 import CustomFieldsSection from '../items/CustomFieldsSection';
 import { InlineFormField } from '../ui/FormField';
 import OtpSection from '../otp/OtpSection';
@@ -32,7 +33,7 @@ interface ItemDetailViewProps {
   onAttachTag: (itemId: string, tagId: string) => Promise<void>;
   onDetachTag: (itemId: string, tagId: string) => Promise<void>;
   onFileAttach: (itemId: string) => Promise<void>;
-  onFileDownload: (attachmentId: string) => Promise<void>;
+  onFileSaveAs: (attachmentId: string) => Promise<void>;
   onFileDelete: (attachmentId: string) => Promise<void>;
   _onDuplicate?: (id: string) => void;
 }
@@ -69,6 +70,22 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Whether an attachment may be shown through the in-memory preview (mirrors the main-process allow-list; SVG is never previewable). */
+function isPreviewableAttachment(attachment: Attachment): boolean {
+  if (attachment.fileSize > ATTACHMENT_PREVIEW_LIMITS.MAX_PREVIEW_BYTES) {
+    return false;
+  }
+  return (
+    (ATTACHMENT_PREVIEW_LIMITS.PREVIEWABLE_IMAGE_MIMES as readonly string[]).includes(
+      attachment.mimeType,
+    ) ||
+    (ATTACHMENT_PREVIEW_LIMITS.PREVIEWABLE_TEXT_MIMES as readonly string[]).includes(
+      attachment.mimeType,
+    ) ||
+    attachment.mimeType === ATTACHMENT_PREVIEW_LIMITS.PREVIEWABLE_PDF_MIME
+  );
+}
+
 const TAG_COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#6366f1', '#8b5cf6', '#06b6d4', '#ec4899'];
 
 function isContentEmpty(field: string, value: unknown): boolean {
@@ -93,7 +110,7 @@ export default function ItemDetailView({
   onAttachTag,
   onDetachTag,
   onFileAttach,
-  onFileDownload,
+  onFileSaveAs,
   onFileDelete,
   _onDuplicate,
 }: ItemDetailViewProps): React.ReactElement {
@@ -110,6 +127,7 @@ export default function ItemDetailView({
   const [newTagName, setNewTagName] = useState('');
   const [isCreatingTag, setIsCreatingTag] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
   const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
   const [passwordGeneratorOpen, setPasswordGeneratorOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -1176,10 +1194,39 @@ export default function ItemDetailView({
                     </p>
                     <p className="text-xs text-surface-400">{formatFileSize(att.fileSize)}</p>
                   </div>
+                  {isPreviewableAttachment(att) && (
+                    <button
+                      className="rounded-lg p-1.5 text-surface-400 transition-colors hover:bg-surface-100 hover:text-surface-600 dark:hover:bg-surface-700 dark:hover:text-surface-300"
+                      onClick={() => setPreviewAttachment(att)}
+                      aria-label={`Preview ${att.fileName}`}
+                      title={t('item.attachments.preview')}
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="h-4 w-4"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"
+                        />
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+                        />
+                      </svg>
+                    </button>
+                  )}
                   <button
                     className="rounded-lg p-1.5 text-surface-400 transition-colors hover:bg-surface-100 hover:text-surface-600 dark:hover:bg-surface-700 dark:hover:text-surface-300"
-                    onClick={() => onFileDownload(att.id)}
-                    aria-label={`Download ${att.fileName}`}
+                    onClick={() => onFileSaveAs(att.id)}
+                    aria-label={`Save As ${att.fileName}`}
+                    title={t('item.attachments.saveAs')}
                   >
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
@@ -1243,6 +1290,13 @@ export default function ItemDetailView({
             }
           }}
           onClose={() => setPasswordGeneratorOpen(false)}
+        />
+      )}
+
+      {previewAttachment && (
+        <AttachmentPreviewModal
+          attachment={previewAttachment}
+          onClose={() => setPreviewAttachment(null)}
         />
       )}
 

@@ -1,6 +1,10 @@
 import { create } from 'zustand';
 import type { AppSettings } from '../../shared/types';
-import { AUTO_BACKUP_DEFAULTS, CLIPBOARD_DEFAULTS } from '../../shared/constants';
+import {
+  AUTO_BACKUP_DEFAULTS,
+  CLIPBOARD_DEFAULTS,
+  PASSPHRASE_DEFAULTS,
+} from '../../shared/constants';
 
 const DEFAULT_SETTINGS: AppSettings = {
   autoLockTime: 300000,
@@ -25,6 +29,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoBackupDir: '',
   searchIncludeNotes: true,
   searchIncludeCustomFields: true,
+  closeToTray: true,
+  startMinimized: false,
+  launchAtStartup: false,
+  defaultGeneratorMode: 'password',
+  defaultPassphraseWords: PASSPHRASE_DEFAULTS.DEFAULT_WORDS,
+  defaultPassphraseSeparator: PASSPHRASE_DEFAULTS.DEFAULT_SEPARATOR,
+  defaultPassphraseCapitalize: PASSPHRASE_DEFAULTS.DEFAULT_CAPITALIZE,
+  defaultPassphraseIncludeNumber: PASSPHRASE_DEFAULTS.DEFAULT_INCLUDE_NUMBER,
 };
 
 type SettingKey = keyof AppSettings;
@@ -79,6 +91,27 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
                   Math.max(AUTO_BACKUP_DEFAULTS.MIN_SNAPSHOTS, Math.trunc(parsed)),
                 )
               : AUTO_BACKUP_DEFAULTS.MAX_SNAPSHOTS;
+          }
+          if (key === 'defaultGeneratorMode') {
+            const mode = String(target[key]);
+            target[key] = mode === 'password' || mode === 'passphrase' ? mode : 'password';
+          }
+          if (key === 'defaultPassphraseWords') {
+            const parsed = Number(target[key]);
+            target[key] = Number.isFinite(parsed)
+              ? Math.min(
+                  PASSPHRASE_DEFAULTS.MAX_WORDS,
+                  Math.max(PASSPHRASE_DEFAULTS.MIN_WORDS, Math.trunc(parsed)),
+                )
+              : PASSPHRASE_DEFAULTS.DEFAULT_WORDS;
+          }
+          if (key === 'defaultPassphraseSeparator') {
+            const separator = String(target[key]);
+            target[key] = (PASSPHRASE_DEFAULTS.VALID_SEPARATORS as readonly string[]).includes(
+              separator,
+            )
+              ? separator
+              : PASSPHRASE_DEFAULTS.DEFAULT_SEPARATOR;
           }
         }
       }

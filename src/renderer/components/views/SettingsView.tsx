@@ -6,7 +6,9 @@ import {
   APP_VERSION,
   CLIPBOARD_DEFAULTS,
   AUTO_BACKUP_DEFAULTS,
+  PASSPHRASE_DEFAULTS,
 } from '../../../shared/constants';
+import { generatePassphrase } from '../../../shared/passwordGenerator';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useExtensionStatus } from '../../hooks/useExtensionStatus';
 import ImportDialog from '../import-export/ImportDialog';
@@ -17,6 +19,9 @@ import type {
   GeneratedRecoveryKit,
   RecoveryKitInfo,
   AutoBackupSnapshotInfo,
+  AppLifecyclePreferences,
+  GeneratorMode,
+  PassphraseSeparator,
 } from '../../../shared/types';
 
 const AUTO_LOCK_OPTIONS = [
@@ -60,11 +65,58 @@ export default function SettingsView(): React.ReactElement {
   const [snapshots, setSnapshots] = useState<AutoBackupSnapshotInfo[]>([]);
   const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
   const [snapshotError, setSnapshotError] = useState('');
+  const [lifecyclePrefs, setLifecyclePrefs] = useState<AppLifecyclePreferences>({
+    closeToTray: true,
+    startMinimized: false,
+    launchAtStartup: false,
+  });
+  const [lifecycleError, setLifecycleError] = useState('');
   const passwordErrorId = useId();
 
   useEffect(() => {
     loadSettings();
   }, [loadSettings]);
+
+  // App-level background preferences live outside the vault database
+  // (main-process owned), so they load through the dedicated app API.
+  useEffect(() => {
+    let cancelled = false;
+    window.electron.app
+      .getLifecyclePrefs()
+      .then((result) => {
+        if (!cancelled && result.success && result.data) {
+          setLifecyclePrefs(result.data);
+        }
+      })
+      .catch(() => {
+        // Keep local defaults; the toggles remain usable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLifecycleToggle = useCallback(
+    async (key: keyof AppLifecyclePreferences, value: boolean) => {
+      setLifecycleError('');
+      const next: AppLifecyclePreferences = { ...lifecyclePrefs, [key]: value };
+      // "Start minimized" only makes sense with launch-at-startup.
+      if (key === 'launchAtStartup' && !value) {
+        next.startMinimized = false;
+      }
+      try {
+        const result = await window.electron.app.setLifecyclePrefs(next);
+        if (result.success && result.data) {
+          setLifecyclePrefs(result.data);
+        } else {
+          setLifecycleError(t('settings.desktop.updateFailed'));
+        }
+      } catch {
+        setLifecycleError(t('settings.desktop.updateFailed'));
+      }
+    },
+    [lifecyclePrefs, t],
+  );
 
   // SECURITY: Clear password fields from React state on unmount to minimize
   // the window where plaintext passwords are held in memory.
@@ -116,6 +168,25 @@ export default function SettingsView(): React.ReactElement {
       setIsChangingPassword(false);
     }
   }, [oldPassword, newPassword, confirmPassword, changePassword, t]);
+
+  // Fill the new-password fields with a generated passphrase using the
+  // configured passphrase defaults (Fase 4).
+  const handleGeneratePassphrase = useCallback(() => {
+    const result = generatePassphrase({
+      wordCount: settings.defaultPassphraseWords,
+      separator: settings.defaultPassphraseSeparator,
+      capitalize: settings.defaultPassphraseCapitalize,
+      includeNumber: settings.defaultPassphraseIncludeNumber,
+    });
+    setNewPassword(result.value);
+    setConfirmPassword(result.value);
+    setPasswordError('');
+  }, [
+    settings.defaultPassphraseWords,
+    settings.defaultPassphraseSeparator,
+    settings.defaultPassphraseCapitalize,
+    settings.defaultPassphraseIncludeNumber,
+  ]);
 
   const loadRecoveryStatus = useCallback(async () => {
     try {
@@ -511,6 +582,57 @@ export default function SettingsView(): React.ReactElement {
                   {t('settings.search.includeCustomFieldsHint')}
                 </p>
               </div>
+
+              {/* Desktop & Background (app-level, main-process owned) */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('settings.desktop.heading')}
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={lifecyclePrefs.closeToTray}
+                    onChange={(e) => void handleLifecycleToggle('closeToTray', e.target.checked)}
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.desktop.closeToTray')}
+                </label>
+                <p className="text-xs text-surface-400">{t('settings.desktop.closeToTrayDesc')}</p>
+                <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={lifecyclePrefs.launchAtStartup}
+                    onChange={(e) =>
+                      void handleLifecycleToggle('launchAtStartup', e.target.checked)
+                    }
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.desktop.launchAtStartup')}
+                </label>
+                <p className="text-xs text-surface-400">
+                  {t('settings.desktop.launchAtStartupDesc')}
+                </p>
+                <label
+                  className={`mt-2 flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300 ${
+                    lifecyclePrefs.launchAtStartup
+                      ? 'cursor-pointer'
+                      : 'cursor-not-allowed opacity-50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={lifecyclePrefs.startMinimized}
+                    disabled={!lifecyclePrefs.launchAtStartup}
+                    onChange={(e) => void handleLifecycleToggle('startMinimized', e.target.checked)}
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.desktop.startMinimized')}
+                </label>
+                <p className="text-xs text-surface-400">
+                  {t('settings.desktop.startMinimizedDesc')}
+                </p>
+                {lifecycleError && <p className="text-xs text-danger-500">{lifecycleError}</p>}
+              </div>
             </section>
           )}
 
@@ -579,6 +701,13 @@ export default function SettingsView(): React.ReactElement {
                         aria-describedby={passwordError ? passwordErrorId : undefined}
                       />
                     </div>
+                    <button
+                      type="button"
+                      className="notion-button-ghost h-8 text-xs"
+                      onClick={handleGeneratePassphrase}
+                    >
+                      {t('auth.generatePassphrase')}
+                    </button>
                     {passwordError && (
                       <p id={passwordErrorId} role="alert" className="text-xs text-danger-500">
                         {passwordError}
@@ -891,6 +1020,118 @@ export default function SettingsView(): React.ReactElement {
                       </span>
                     </label>
                   ))}
+                </div>
+
+                {/* Passphrase Defaults (Fase 4) */}
+                <div className="space-y-4 border-t border-surface-200 pt-5 dark:border-surface-700">
+                  <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                    {t('settings.passphraseDefaults.heading')}
+                  </h3>
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                      {t('settings.passphraseDefaults.mode')}
+                    </label>
+                    <select
+                      className="notion-input h-9"
+                      value={settings.defaultGeneratorMode}
+                      onChange={(e) =>
+                        updateSetting('defaultGeneratorMode', e.target.value as GeneratorMode)
+                      }
+                      aria-label={t('settings.passphraseDefaults.mode')}
+                    >
+                      <option value="password">{t('generator.mode.password')}</option>
+                      <option value="passphrase">{t('generator.mode.passphrase')}</option>
+                    </select>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                        {t('settings.passphraseDefaults.words')}
+                      </label>
+                      <span className="text-sm text-surface-500 dark:text-surface-400">
+                        {settings.defaultPassphraseWords}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={PASSPHRASE_DEFAULTS.MIN_WORDS}
+                      max={PASSPHRASE_DEFAULTS.MAX_WORDS}
+                      value={settings.defaultPassphraseWords}
+                      onChange={(e) =>
+                        updateSetting('defaultPassphraseWords', Number(e.target.value))
+                      }
+                      className="h-2 w-full cursor-pointer appearance-none rounded-full bg-surface-200 accent-accent-500 dark:bg-surface-700"
+                    />
+                    <div className="flex justify-between text-xs text-surface-400">
+                      <span>{PASSPHRASE_DEFAULTS.MIN_WORDS}</span>
+                      <span>{PASSPHRASE_DEFAULTS.MAX_WORDS}</span>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                      {t('settings.passphraseDefaults.separator')}
+                    </label>
+                    <select
+                      className="notion-input h-9"
+                      value={settings.defaultPassphraseSeparator}
+                      onChange={(e) =>
+                        updateSetting(
+                          'defaultPassphraseSeparator',
+                          e.target.value as PassphraseSeparator,
+                        )
+                      }
+                      aria-label={t('settings.passphraseDefaults.separator')}
+                    >
+                      {PASSPHRASE_DEFAULTS.VALID_SEPARATORS.map((separator) => (
+                        <option key={separator === '' ? '(none)' : separator} value={separator}>
+                          {separator === ' ' ? 'Space' : separator === '' ? '(none)' : separator}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-3">
+                    {[
+                      {
+                        key: 'defaultPassphraseCapitalize' as const,
+                        labelKey: 'settings.passphraseDefaults.capitalize',
+                      },
+                      {
+                        key: 'defaultPassphraseIncludeNumber' as const,
+                        labelKey: 'settings.passphraseDefaults.includeNumber',
+                      },
+                    ].map(({ key, labelKey }) => (
+                      <label key={key} className="flex cursor-pointer items-center gap-3">
+                        <div
+                          className={`flex h-5 w-5 items-center justify-center rounded border-2 transition-colors ${
+                            settings[key]
+                              ? 'border-accent-500 bg-accent-500'
+                              : 'border-surface-300 dark:border-surface-600'
+                          }`}
+                          onClick={() => updateSetting(key, !settings[key])}
+                        >
+                          {settings[key] && (
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              className="h-3.5 w-3.5 text-white"
+                              fill="none"
+                              viewBox="0 0 24 24"
+                              stroke="currentColor"
+                              strokeWidth={3}
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                d="M5 13l4 4L19 7"
+                              />
+                            </svg>
+                          )}
+                        </div>
+                        <span className="select-none text-sm text-surface-700 dark:text-surface-300">
+                          {t(labelKey)}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
               </div>
             </section>

@@ -1,6 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipcChannels';
-import type { ImportFormat, VaultConflictInfo, VaultConflictResolution } from '../shared/types';
+import type {
+  ImportFormat,
+  VaultConflictInfo,
+  VaultConflictResolution,
+  AppLifecyclePreferences,
+} from '../shared/types';
 
 const api = {
   import: {
@@ -160,10 +165,18 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_RESTORE_PASSWORD_HISTORY, { itemId, historyId }),
     clearPasswordHistory: (itemId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_CLEAR_PASSWORD_HISTORY, { itemId }),
+    move: (itemId: string, targetFolderId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_MOVE, { itemId, targetFolderId }),
+    getFavorites: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_FAVORITES),
+    onItemsChanged: (callback: (payload: { reason?: string; itemId?: string }) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.VAULT_ITEMS_CHANGED, (_event, payload) => callback(payload)),
+    removeItemsChangedListener: () =>
+      ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_ITEMS_CHANGED),
   },
 
   tags: {
     getAll: () => ipcRenderer.invoke(IPC_CHANNELS.TAG_GET_ALL),
+    getAllWithCounts: () => ipcRenderer.invoke(IPC_CHANNELS.TAG_GET_ALL_WITH_COUNTS),
     create: (name: string, color?: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.TAG_CREATE, { name, color }),
     attach: (itemId: string, tagId: string) =>
@@ -179,6 +192,10 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.FILE_ATTACH, { itemId, filePath }),
     download: (attachmentId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.FILE_DOWNLOAD, { attachmentId }),
+    preview: (attachmentId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.FILE_PREVIEW, { attachmentId }),
+    saveAs: (attachmentId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.FILE_SAVE_AS, { attachmentId }),
     delete: (attachmentId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.FILE_DELETE, { attachmentId }),
   },
@@ -199,6 +216,12 @@ const api = {
     set: (key: string, value: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET, { key, value }),
     getAll: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET_ALL),
+  },
+
+  app: {
+    getLifecyclePrefs: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_LIFECYCLE_PREFS),
+    setLifecyclePrefs: (prefs: Partial<AppLifecyclePreferences>) =>
+      ipcRenderer.invoke(IPC_CHANNELS.APP_SET_LIFECYCLE_PREFS, { prefs }),
   },
 
   trash: {
@@ -359,6 +382,8 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.HEALTH_BREACH_PROGRESS);
   // Remove vault conflict listener
   ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_CONFLICT_DETECTED);
+  // Remove vault items-changed listener (extension sync push events)
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_ITEMS_CHANGED);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

@@ -52,6 +52,7 @@ import {
   maybeRunScheduledBackup,
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
+import { purgeTempDirectorySecurely } from './fileHandlers';
 
 /**
  * Kicks off the in-memory search index build after a successful unlock.
@@ -300,6 +301,10 @@ export function lockCurrentVault(): string | null {
   clearSearchIndex();
 
   clearClipboardOnLock();
+
+  // SECURITY: Wipe any plaintext attachment leftovers in temp/ so no
+  // decrypted file survives the lock on disk.
+  purgeTempDirectorySecurely();
 
   if (isDatabaseOpen()) {
     saveDatabase();

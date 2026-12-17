@@ -30,6 +30,7 @@ export const IPC_CHANNELS = {
   VAULT_REMOVE_MISSING: 'vault:removeMissing',
   VAULT_CONFLICT_DETECTED: 'vault:conflictDetected',
   VAULT_RESOLVE_CONFLICT: 'vault:resolveConflict',
+  VAULT_ITEMS_CHANGED: 'vault:itemsChanged',
 
   BACKUP_LIST_SNAPSHOTS: 'backup:listSnapshots',
   BACKUP_CREATE_NOW: 'backup:createNow',
@@ -56,6 +57,8 @@ export const IPC_CHANNELS = {
   ITEM_GET_PASSWORD_HISTORY: 'item:getPasswordHistory',
   ITEM_RESTORE_PASSWORD_HISTORY: 'item:restorePasswordHistory',
   ITEM_CLEAR_PASSWORD_HISTORY: 'item:clearPasswordHistory',
+  ITEM_MOVE: 'item:move',
+  ITEM_GET_FAVORITES: 'item:getFavorites',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',
@@ -66,6 +69,7 @@ export const IPC_CHANNELS = {
   HEALTH_BREACH_PROGRESS: 'health:breachProgress',
 
   TAG_GET_ALL: 'tag:getAll',
+  TAG_GET_ALL_WITH_COUNTS: 'tag:getAllWithCounts',
   TAG_CREATE: 'tag:create',
   TAG_ATTACH: 'tag:attach',
   TAG_DETACH: 'tag:detach',
@@ -74,6 +78,8 @@ export const IPC_CHANNELS = {
   FILE_GET_BY_ITEM: 'file:getByItem',
   FILE_ATTACH: 'file:attach',
   FILE_DOWNLOAD: 'file:download',
+  FILE_PREVIEW: 'file:preview',
+  FILE_SAVE_AS: 'file:saveAs',
   FILE_DELETE: 'file:delete',
 
   COVER_UPLOAD: 'cover:upload',
@@ -86,6 +92,9 @@ export const IPC_CHANNELS = {
   SETTINGS_GET: 'settings:get',
   SETTINGS_SET: 'settings:set',
   SETTINGS_GET_ALL: 'settings:getAll',
+
+  APP_GET_LIFECYCLE_PREFS: 'app:getLifecyclePrefs',
+  APP_SET_LIFECYCLE_PREFS: 'app:setLifecyclePrefs',
 
   TRASH_GET: 'trash:get',
   TRASH_RESTORE: 'trash:restore',

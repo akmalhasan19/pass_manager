@@ -12,7 +12,7 @@ import {
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 5;
+const CURRENT_VERSION = 6;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -222,6 +222,33 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
       );
       targetDb.run(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('searchIncludeCustomFields', 'true')",
+      );
+    }
+
+    if (currentVersion < 6) {
+      // v5 -> v6: background lifecycle & passphrase generator defaults.
+      // Idempotent: INSERT OR IGNORE never overwrites existing user values.
+      targetDb.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('closeToTray', 'true')");
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('startMinimized', 'false')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('launchAtStartup', 'false')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultGeneratorMode', 'password')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseWords', '5')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseSeparator', '-')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseCapitalize', 'true')",
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true')",
       );
     }
 

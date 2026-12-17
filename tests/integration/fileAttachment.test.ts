@@ -1,6 +1,25 @@
 import { describe, it, expect, vi } from 'vitest';
-import { writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync, rmdirSync } from 'node:fs';
+import {
+  writeFileSync,
+  readFileSync,
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+  rmdirSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
 import { join } from 'node:path';
+import { IPC_CHANNELS } from '@shared/ipcChannels';
+import { registerAuthHandlers, clearKeys, getMasterKey } from '../../src/main/ipc/authHandlers';
+import { registerVaultHandlers } from '../../src/main/ipc/vaultHandlers';
+import { registerFileHandlers } from '../../src/main/ipc/fileHandlers';
+import { closeDatabase } from '../../src/main/database/connection';
+import { invalidateRegistryCache } from '../../src/main/file-system/vaultRegistry';
+import { FolderRepository } from '../../src/main/database/repositories/FolderRepository';
+import { ItemRepository } from '../../src/main/database/repositories/ItemRepository';
+import { encryptString } from '../../src/main/crypto/encryption';
+import { clearSearchIndex } from '../../src/main/services/searchIndexService';
 
 const testDataDir = join(process.cwd(), 'test-data');
 const attachmentsDir = join(testDataDir, 'attachments');
@@ -15,9 +34,66 @@ function cleanupDirs() {
   } catch {}
 }
 
+const lifecycleDir = join(testDataDir, 'file-attachment-lifecycle');
+
+const ipcHandlers = new Map<string, (_event: unknown, ...args: unknown[]) => unknown>();
+
 vi.mock('electron', () => ({
-  app: { getPath: () => testDataDir },
+  app: {
+    getPath: (name: string) => {
+      if (name === 'userData') return lifecycleDir;
+      if (name === 'appPath') return process.cwd();
+      throw new Error(`Unexpected Electron path request: ${name}`);
+    },
+    getAppPath: () => process.cwd(),
+  },
+  ipcMain: {
+    handle: (channel: string, handler: (_event: unknown, ...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    },
+    on: vi.fn(),
+    once: vi.fn(),
+    removeHandler: vi.fn(),
+    removeAllListeners: vi.fn(),
+  },
+  dialog: {
+    showOpenDialog: vi.fn(),
+    showSaveDialog: vi.fn(),
+  },
+  BrowserWindow: {
+    getFocusedWindow: vi.fn(() => null),
+    getAllWindows: vi.fn(() => []),
+  },
+  shell: {
+    showItemInFolder: vi.fn(),
+  },
 }));
+
+async function invokeIpc<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const handler = ipcHandlers.get(channel);
+  if (!handler) throw new Error(`No IPC handler registered for channel: ${channel}`);
+  return handler(null, ...args) as T;
+}
+
+interface LifecycleIpcResult<T = unknown> {
+  success: boolean;
+  data?: T;
+  error?: string;
+}
+
+const folderRepo = new FolderRepository();
+const itemRepo = new ItemRepository();
+
+function resetLifecycleDir(): void {
+  try {
+    closeDatabase();
+  } catch {}
+  clearKeys();
+  clearSearchIndex();
+  invalidateRegistryCache();
+  rmSync(lifecycleDir, { recursive: true, force: true });
+  mkdirSync(lifecycleDir, { recursive: true });
+}
 
 const TEST_KEY = Buffer.from('0123456789abcdef0123456789abcdef', 'utf-8');
 const WRONG_KEY = Buffer.from('fedcba9876543210fedcba9876543210', 'utf-8');
@@ -140,5 +216,98 @@ describe('File Attachment Encrypt/Decrypt Flow', () => {
     // Secure delete test
     unlinkSync(storagePath);
     expect(existsSync(storagePath)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fase 1 lifecycle: in-memory preview round-trip, lock-time temp purge,
+// and secure delete — driven through the real IPC handlers and a vault.
+// ---------------------------------------------------------------------------
+describe('File Attachment Lifecycle (Fase 1)', () => {
+  const lifecycleTempDir = join(lifecycleDir, 'temp');
+  const MASTER_PASSWORD = 'Fase1!Lifecycle2026';
+  const ATTACHMENT_CONTENT = 'fase1-lifecycle-attachment-payload';
+
+  beforeAll(() => {
+    registerAuthHandlers();
+    registerVaultHandlers();
+    registerFileHandlers();
+  });
+
+  beforeEach(() => {
+    resetLifecycleDir();
+  });
+
+  afterAll(() => {
+    try {
+      closeDatabase();
+    } catch {}
+    clearKeys();
+    clearSearchIndex();
+    rmSync(lifecycleDir, { recursive: true, force: true });
+  });
+
+  it('previews in memory, purges temp/ on lock, and securely deletes on FILE_DELETE', async () => {
+    const createResult = await invokeIpc<LifecycleIpcResult<{ id: string }>>(
+      IPC_CHANNELS.VAULT_CREATE,
+      { name: 'Lifecycle Vault', masterPassword: MASTER_PASSWORD },
+    );
+    expect(createResult.success).toBe(true);
+    const vaultId = createResult.data!.id;
+
+    const dek = getMasterKey();
+    expect(dek).not.toBeNull();
+    const folder = folderRepo.create(null, 'Main');
+    const item = itemRepo.create(folder.id, {
+      title: 'Lifecycle Item',
+      username: 'life@example.com',
+      passwordEncrypted: encryptString('item-password', dek!) as unknown as ArrayBuffer,
+    });
+
+    // Attach a plaintext source file (encrypted at rest by FILE_ATTACH).
+    const sourcePath = join(lifecycleDir, 'source.txt');
+    writeFileSync(sourcePath, ATTACHMENT_CONTENT, 'utf-8');
+    const attachResult = await invokeIpc<LifecycleIpcResult>(IPC_CHANNELS.FILE_ATTACH, {
+      itemId: item.id,
+      filePath: sourcePath,
+    });
+    expect(attachResult.success).toBe(true);
+
+    const listResult = await invokeIpc<
+      LifecycleIpcResult<Array<{ id: string; storagePath: string }>>
+    >(IPC_CHANNELS.FILE_GET_BY_ITEM, { itemId: item.id });
+    expect(listResult.data).toHaveLength(1);
+    const attachment = listResult.data![0];
+    expect(existsSync(attachment.storagePath)).toBe(true);
+
+    // Preview round-trip: plaintext returns over IPC, temp/ stays empty.
+    const previewResult = await invokeIpc<
+      LifecycleIpcResult<{ dataBase64: string; mimeType: string }>
+    >(IPC_CHANNELS.FILE_PREVIEW, { attachmentId: attachment.id });
+    expect(previewResult.success).toBe(true);
+    expect(Buffer.from(previewResult.data!.dataBase64, 'base64').toString('utf-8')).toBe(
+      ATTACHMENT_CONTENT,
+    );
+    expect(existsSync(lifecycleTempDir) ? readdirSync(lifecycleTempDir) : []).toEqual([]);
+
+    // A legacy plaintext leftover in temp/ must be wiped when the vault locks.
+    mkdirSync(lifecycleTempDir, { recursive: true });
+    writeFileSync(join(lifecycleTempDir, 'leftover.txt'), 'legacy plaintext', 'utf-8');
+    const lockResult = await invokeIpc<LifecycleIpcResult>(IPC_CHANNELS.AUTH_LOCK);
+    expect(lockResult.success).toBe(true);
+    expect(readdirSync(lifecycleTempDir)).toEqual([]);
+
+    // Unlock again and securely delete the attachment blob.
+    const unlockResult = await invokeIpc<LifecycleIpcResult>(IPC_CHANNELS.AUTH_UNLOCK, {
+      masterPassword: MASTER_PASSWORD,
+      vaultId,
+    });
+    expect(unlockResult.success).toBe(true);
+
+    const deleteResult = await invokeIpc<LifecycleIpcResult>(IPC_CHANNELS.FILE_DELETE, {
+      attachmentId: attachment.id,
+    });
+    expect(deleteResult.success).toBe(true);
+    expect(existsSync(attachment.storagePath)).toBe(false);
   });
 });

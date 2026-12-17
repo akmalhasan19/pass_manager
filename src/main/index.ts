@@ -1,11 +1,11 @@
-import { app, BrowserWindow, ipcMain, session, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain, session, powerMonitor, Notification } from 'electron';
 import { join } from 'node:path';
 import { registerAuthHandlers, clearKeys } from './ipc/authHandlers';
 import { registerFolderHandlers } from './ipc/folderHandlers';
 import { registerItemHandlers } from './ipc/itemHandlers';
 import { registerOtpHandlers } from './ipc/otpHandlers';
 import { registerSearchHandlers } from './ipc/searchHandlers';
-import { registerFileHandlers } from './ipc/fileHandlers';
+import { registerFileHandlers, purgeTempDirectorySecurely } from './ipc/fileHandlers';
 import { registerCoverHandlers } from './ipc/coverHandlers';
 import { registerSettingsHandlers } from './ipc/settingsHandlers';
 import { registerHealthHandlers } from './ipc/healthHandlers';
@@ -17,7 +17,12 @@ import { registerShortcutHandlers, cleanupShortcutHandlers } from './ipc/shortcu
 import { registerQuickPickerHandlers, cleanupQuickPickerHandlers } from './ipc/quickPickerHandlers';
 import { registerClipboardHandlers, cleanupClipboardHandlers } from './ipc/clipboardHandlers';
 import { registerExtensionHandlers } from './ipc/extensionHandlers';
-import { initializeQuickPicker, cleanupQuickPicker } from './quickPicker/quickPickerManager';
+import {
+  initializeQuickPicker,
+  cleanupQuickPicker,
+  updateTrayMenu,
+} from './quickPicker/quickPickerManager';
+import { readLifecyclePreferences } from './services/appLifecycleService';
 import {
   initAutoUpdater,
   checkForUpdates,
@@ -42,6 +47,29 @@ import { logger } from '../shared/logger';
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
 
 let mainWindow: BrowserWindow | null = null;
+
+/** Set on `before-quit` so close-to-tray never blocks a real quit. */
+let isQuitting = false;
+
+let hasNotifiedMinimizedToTray = false;
+
+/** Show a one-time-per-session OS notification that the app keeps running in the tray. */
+function notifyMinimizedToTrayOnce(): void {
+  if (hasNotifiedMinimizedToTray) {
+    return;
+  }
+  hasNotifiedMinimizedToTray = true;
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: 'SecurePass Manager',
+        body: 'SecurePass Manager is still running in the system tray. Click the tray icon to open it.',
+      }).show();
+    }
+  } catch {
+    // OS notifications are best-effort.
+  }
+}
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -94,7 +122,23 @@ function createWindow(): void {
   }
 
   win.once('ready-to-show', () => {
+    // Start minimized (autostart --hidden or the startMinimized
+    // preference): stay in the tray instead of showing the window.
+    if (process.argv.includes('--hidden') || readLifecyclePreferences().startMinimized) {
+      return;
+    }
     win.show();
+  });
+
+  // Minimize-to-tray on close: hide instead of quitting so the tray,
+  // quick picker, shortcuts, and extension server keep running.
+  win.on('close', (event) => {
+    if (!isQuitting && readLifecyclePreferences().closeToTray) {
+      event.preventDefault();
+      win.hide();
+      updateTrayMenu();
+      notifyMinimizedToTrayOnce();
+    }
   });
 
   win.on('closed', () => {
@@ -116,6 +160,10 @@ function setCSP(): void {
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
       "connect-src 'self' ws: http://localhost:*",
+      // Allow in-memory PDF attachment previews (blob: ObjectURLs) only;
+      // no 'unsafe-eval' is introduced for this.
+      "frame-src 'self' blob:",
+      "object-src 'self' blob:",
       "frame-ancestors 'none'",
       "form-action 'none'",
       "base-uri 'self'",
@@ -201,11 +249,17 @@ if (!gotTheLock) {
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
+      updateTrayMenu();
     }
   });
 
   app.whenReady().then(() => {
+    // SECURITY: Wipe plaintext temp/ leftovers from a previous session
+    // (e.g. after a crash) before anything else starts.
+    purgeTempDirectorySecurely();
+
     // If launched as a native messaging host (stdin is a pipe), start the
     // native messaging listener and skip the normal Electron GUI flow.
     if (isNativeMessagingMode()) {
@@ -253,6 +307,10 @@ if (!gotTheLock) {
   });
 
   app.on('before-quit', () => {
+    // Real quit: let the main window actually close (no tray minimize).
+    isQuitting = true;
+    // SECURITY: Wipe plaintext temp/ leftovers before the process exits
+    purgeTempDirectorySecurely();
     // SECURITY: Wipe decryption keys from memory before process exits
     clearKeys();
     cleanupClipboardHandlers();

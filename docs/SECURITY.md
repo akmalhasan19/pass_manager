@@ -170,6 +170,40 @@ A restored `.spmv` vault initially carries SPDB payload and key slots AAD-bound 
 
 ---
 
+## Core UX, Attachment & Extension Security (v0.4.0)
+
+Detailed design and invariants: [DESIGN-CORE-UX-SECURITY-LIFECYCLE.md](DESIGN-CORE-UX-SECURITY-LIFECYCLE.md).
+
+### Secure Attachment Preview & `temp/` Auto-Wipe
+
+- `file:preview` decrypts the attachment **in RAM only** (no disk write), enforces `ATTACHMENT_PREVIEW_LIMITS.MAX_PREVIEW_BYTES = 10 MB`, and only accepts allowlisted image/text/PDF MIME types. `image/svg+xml` is rejected as an active document/image; unsupported or oversized files return an error. Encrypted and decrypted buffers are wiped with `secureClear()` in `finally`.
+- `AttachmentPreviewModal` renders images/PDFs via `ObjectURL`s, which are revoked on modal close, component unmount, and whenever `authStatus !== 'unlocked'`; decrypted `Uint8Array` bytes are zeroed at the same time. Text/JSON/PEM previews use React text nodes only (no `dangerouslySetInnerHTML`), and copying uses `useSecureClipboard`. CSP adds `frame-src 'self' blob:` and `object-src 'self' blob:` strictly for in-memory PDF previews, with **no `unsafe-eval`** introduced.
+- `file:saveAs` shows a native save dialog with a sanitized default file name, writes decrypted bytes atomically to the user-chosen path, and wipes buffers in `finally`.
+- `secureOverwriteAndUnlink()` overwrites then unlinks deleted encrypted attachment blobs and temp leftovers (random pass + `fsync` + `unlink`). `purgeTempDirectorySecurely()` wipes `{userData}/temp/` on `lockCurrentVault()`, `app.on('before-quit')`, and `app.whenReady()` (crash recovery), so **zero plaintext attachment leftovers** survive a lock, quit, or crash. Covered by `tests/unit/security/fileHandlers.security.test.ts`, `tests/integration/fileAttachment.test.ts`, and the E2E preview/lock-purge scenario.
+
+### Background Lifecycle Preferences
+
+- `{userData}/app-preferences.json` contains only the three non-sensitive booleans `closeToTray`, `startMinimized`, and `launchAtStartup` (atomic write, strict boolean validation on read/write via `app:setLifecyclePrefs`). It never stores a vaultId, path, credential, or key.
+- Close-to-tray hides the window instead of quitting while keeping the vault state; tray **Quit** sets `isQuitting` and exits after the normal purge/key-wipe path in `before-quit`.
+
+### Unbiased Randomness & Unified Generator
+
+- Every password/passphrase generator (desktop main, renderer, and extension popup) uses the single shared `src/shared/passwordGenerator.ts`. Randomness comes exclusively from `randomIntUnbiased()`: 32-bit `crypto.getRandomValues` values are rejection-sampled against `2^32 - (2^32 % max)` so **no modulo bias** is possible. `Math.random()` is never used for secrets (UI IDs/backoff jitter only).
+- Password generation guarantees at least one character from every active class when length permits and shuffles with a Fisher-Yates pass over the unbiased RNG. Passphrase mode draws 3-10 words from the bundled 1,296-word EFF short wordlist with true entropy calculation; the extension popup reuses the same module.
+
+### Browser Extension Credential Update & Metadata-Only Search
+
+- The native messaging protocol remains `PROTOCOL_VERSION = 1` and adds `UPDATE_ITEM` / `SEARCH_ITEMS` plus their responses additively; both requests are validated by the JSON schema and runtime validators before dispatch.
+- `UPDATE_ITEM` validates session and input, archives the previous password into encrypted `item_password_history` (max 20 entries), encrypts the new password under the active DEK, updates `password_updated_at`, calls `saveDatabase()`, updates the in-memory search index, wipes all password buffers/strings in `finally`, and pushes `vault:itemsChanged` to the desktop renderer. Passwords are never logged.
+- `SEARCH_ITEMS` queries the RAM search index (`includeNotes: false, includeCustomFields: true`, limit default 20 / max 30) and returns **metadata only** (title, username, URL, folder, tags); passwords, OTP secrets, notes, password history, and hidden custom-field values are never included.
+- The content script prompts to update only when the submitted username matches and the password differs from the stored item for the active domain; dismissal stays silent.
+
+### v0.4.0 Invariant Verification
+
+Final audit (Fase 6) confirmed: zero sensitive logging (central `logger` redacts sensitive fields and call sites log only IDs/titles/error messages), zero `dangerouslySetInnerHTML` in `src/`, zero plaintext `temp/` leftovers (purge tested at unit, integration, and E2E levels), zero modulo bias (rejection-sampling tests), and every `ObjectURL` is revoked (`AttachmentPreviewModal` cleanup + `OtpSection` SVG download). Full pipeline at audit time: typecheck/lint/format clean, 102 unit/integration files (2,110 tests), 55 Playwright E2E tests, and 8 extension test files (201 tests) passing.
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**
@@ -207,6 +241,7 @@ If you discover a security vulnerability in SecurePass Manager, please report it
 | Date | Version | Auditor | Findings |
 |------|---------|---------|----------|
 | 2026-06-14 | 0.1.0 | Automated + manual review | No critical/high findings. 4 medium recommendations addressed: sandbox enabled, base-uri CSP added, old key zeroing, connect-src note. |
+| 2026-12-17 | 0.4.0 | Automated + manual review | Final v0.4.0 security-invariant audit passed: zero sensitive logging, zero `dangerouslySetInnerHTML`, zero `temp/` leftovers (purge on startup/lock/quit), zero modulo bias, all `ObjectURL`s revoked. |
 
 ---
 
@@ -225,3 +260,8 @@ If you discover a security vulnerability in SecurePass Manager, please report it
 - [x] Auth metadata: salt + SHA-256 hash only (no raw key)
 - [x] Constant-time hash comparison via `timingSafeEqual`
 - [x] Source maps excluded from production builds (Vite conditional + electron-builder negation + postbuild strip script)
+- [x] Attachment preview decrypts in RAM only; `temp/` purged (overwrite + unlink) on startup, lock, and quit
+- [x] All `ObjectURL`s revoked on modal close, unmount, and vault lock
+- [x] `app-preferences.json` stores only three non-sensitive booleans
+- [x] Extension `SEARCH_ITEMS` is metadata-only; `UPDATE_ITEM` archives password history and wipes buffers
+- [x] Passwords/passphrases generated with unbiased CSPRNG rejection sampling (desktop + extension)

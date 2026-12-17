@@ -1,10 +1,24 @@
-import { ipcMain } from 'electron';
-import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync, statSync } from 'node:fs';
+import { ipcMain, app, dialog, BrowserWindow } from 'electron';
+import { randomBytes } from 'node:crypto';
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  unlinkSync,
+  mkdirSync,
+  statSync,
+  openSync,
+  writeSync,
+  fsyncSync,
+  closeSync,
+  readdirSync,
+} from 'node:fs';
 import { join, basename } from 'node:path';
-import { app } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
+import { ATTACHMENT_PREVIEW_LIMITS } from '../../shared/constants';
+import type { Attachment, AttachmentPreviewPayload } from '../../shared/types';
 import { FileAttachmentRepository } from '../database/repositories/FileAttachmentRepository';
-import { isDatabaseOpen, getActiveVaultId } from '../database/connection';
+import { isDatabaseOpen, getActiveVaultId, atomicWriteFile } from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { encryptAES256GCM, decryptAES256GCM } from '../crypto/encryption';
 import {
@@ -70,6 +84,87 @@ function getTempDir(): string {
 }
 
 /**
+ * Securely deletes a single file: overwrites its contents with random
+ * bytes (1 pass), fsyncs, then unlinks it. No-ops when the file is
+ * missing. Throws only on unexpected I/O errors during the overwrite;
+ * the unlink is attempted only after a successful overwrite.
+ */
+export function secureOverwriteAndUnlink(filePath: string): void {
+  if (!existsSync(filePath)) {
+    return;
+  }
+  const stats = statSync(filePath);
+  if (!stats.isFile()) {
+    return;
+  }
+
+  if (stats.size > 0) {
+    const fd = openSync(filePath, 'r+');
+    try {
+      const chunkSize = 64 * 1024;
+      let offset = 0;
+      while (offset < stats.size) {
+        const length = Math.min(chunkSize, stats.size - offset);
+        const random = randomBytes(length);
+        try {
+          writeSync(fd, random, 0, length, offset);
+        } finally {
+          secureClear(random);
+        }
+        offset += length;
+      }
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  unlinkSync(filePath);
+}
+
+/**
+ * Securely wipes every file in the `{userData}/temp/` directory.
+ *
+ * Best-effort by design: called on vault lock, app quit, and startup
+ * (crash leftovers), so it must never throw into those lifecycle flows.
+ * Individual failures are swallowed and the remaining files are still
+ * purged.
+ */
+export function purgeTempDirectorySecurely(): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(getTempDir());
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    const fullPath = join(getTempDir(), entry);
+    try {
+      const stats = statSync(fullPath);
+      if (stats.isFile()) {
+        secureOverwriteAndUnlink(fullPath);
+      }
+    } catch {
+      // File may have vanished mid-purge or be locked; continue best-effort.
+    }
+  }
+}
+
+/**
+ * Whether a MIME type may be rendered through the in-memory preview.
+ * `image/svg+xml` is deliberately excluded: SVG can carry active script
+ * content and must never be rendered as an active image/document.
+ */
+export function isPreviewableMime(mimeType: string): boolean {
+  return (
+    (ATTACHMENT_PREVIEW_LIMITS.PREVIEWABLE_IMAGE_MIMES as readonly string[]).includes(mimeType) ||
+    (ATTACHMENT_PREVIEW_LIMITS.PREVIEWABLE_TEXT_MIMES as readonly string[]).includes(mimeType) ||
+    mimeType === ATTACHMENT_PREVIEW_LIMITS.PREVIEWABLE_PDF_MIME
+  );
+}
+
+/**
  * Resolves the on-disk path of an attachment's encrypted file.
  *
  * Restoring a vault backup (or moving the vault) can leave the absolute
@@ -115,6 +210,49 @@ function decryptFileData(encryptedBlob: Buffer, key: Buffer): Buffer {
   const ciphertext = encryptedBlob.subarray(offset);
 
   return decryptAES256GCM({ ciphertext, iv, tag }, key);
+}
+
+type AttachmentDecryptContext =
+  | { ok: true; attachment: Attachment; resolvedStoragePath: string; key: Buffer }
+  | { ok: false; error: string };
+
+/**
+ * Shared preamble for handlers that decrypt an attachment in RAM
+ * (preview / save-as): vault must be unlocked, the attachment must
+ * exist, and its storage path must resolve inside the vault directory.
+ */
+function loadAttachmentForDecryption(attachmentId: string): AttachmentDecryptContext {
+  if (!isDatabaseOpen()) {
+    return { ok: false, error: 'Database is not open.' };
+  }
+
+  const vaultId = getActiveVaultId();
+  if (!vaultId) {
+    return { ok: false, error: 'No active vault.' };
+  }
+
+  const key = getMasterKey();
+  if (!key) {
+    return { ok: false, error: 'No master key available. Unlock first.' };
+  }
+
+  const attachment = fileRepo.getById(attachmentId);
+  if (!attachment) {
+    return { ok: false, error: 'Attachment not found.' };
+  }
+
+  // Validate storage path for traversal, then resolve against the
+  // current vault directory (with basename fallback for restores).
+  if (containsPathTraversal(attachment.storagePath)) {
+    return { ok: false, error: 'Invalid attachment storage path.' };
+  }
+
+  const resolvedStoragePath = resolveAttachmentStoragePath(vaultId, attachment.storagePath);
+  if (!resolvedStoragePath) {
+    return { ok: false, error: 'Encrypted file not found on disk.' };
+  }
+
+  return { ok: true, attachment, resolvedStoragePath, key };
 }
 
 export function registerFileHandlers(): void {
@@ -274,6 +412,115 @@ export function registerFileHandlers(): void {
   );
 
   ipcMain.handle(
+    IPC_CHANNELS.FILE_PREVIEW,
+    async (_event, { attachmentId }: { attachmentId: string }) => {
+      try {
+        const ctx = loadAttachmentForDecryption(attachmentId);
+        if (!ctx.ok) {
+          return { success: false, error: ctx.error };
+        }
+        const { attachment, resolvedStoragePath, key } = ctx;
+
+        // SECURITY: Only preview allow-listed MIME types. Active content
+        // such as image/svg+xml is never rendered as a live document.
+        if (!isPreviewableMime(attachment.mimeType)) {
+          return { success: false, error: 'Preview is not available for this file type.' };
+        }
+
+        if (attachment.fileSize > ATTACHMENT_PREVIEW_LIMITS.MAX_PREVIEW_BYTES) {
+          return { success: false, error: 'File is too large to preview.' };
+        }
+
+        let encryptedBlob: Buffer | null = null;
+        let decrypted: Buffer | null = null;
+        try {
+          // SECURITY: Decrypt in RAM only — preview must never write
+          // plaintext to disk (in particular, temp/ stays untouched).
+          encryptedBlob = readFileSync(resolvedStoragePath);
+          decrypted = decryptFileData(encryptedBlob, key);
+
+          if (decrypted.length > ATTACHMENT_PREVIEW_LIMITS.MAX_PREVIEW_BYTES) {
+            return { success: false, error: 'File is too large to preview.' };
+          }
+
+          const payload: AttachmentPreviewPayload = {
+            attachmentId: attachment.id,
+            fileName: sanitizeFileName(attachment.fileName),
+            mimeType: attachment.mimeType,
+            fileSize: attachment.fileSize,
+            dataBase64: decrypted.toString('base64'),
+          };
+
+          return { success: true, data: payload };
+        } finally {
+          if (encryptedBlob) {
+            secureClear(encryptedBlob);
+          }
+          if (decrypted) {
+            secureClear(decrypted);
+          }
+        }
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_SAVE_AS,
+    async (_event, { attachmentId }: { attachmentId: string }) => {
+      try {
+        const ctx = loadAttachmentForDecryption(attachmentId);
+        if (!ctx.ok) {
+          return { success: false, error: ctx.error };
+        }
+        const { attachment, resolvedStoragePath, key } = ctx;
+
+        const safeFileName = sanitizeFileName(attachment.fileName);
+        const win = BrowserWindow.getFocusedWindow();
+        const dialogResult = win
+          ? await dialog.showSaveDialog(win, { defaultPath: safeFileName })
+          : await dialog.showSaveDialog({ defaultPath: safeFileName });
+
+        if (dialogResult.canceled || !dialogResult.filePath) {
+          return { success: true, data: null };
+        }
+
+        let encryptedBlob: Buffer | null = null;
+        let decrypted: Buffer | null = null;
+        try {
+          // SECURITY: Decrypt in RAM, then atomically write only to the
+          // path the user explicitly chose in the save dialog.
+          encryptedBlob = readFileSync(resolvedStoragePath);
+          decrypted = decryptFileData(encryptedBlob, key);
+
+          atomicWriteFile(dialogResult.filePath, decrypted);
+
+          return {
+            success: true,
+            data: { filePath: dialogResult.filePath, fileName: safeFileName },
+          };
+        } finally {
+          if (encryptedBlob) {
+            secureClear(encryptedBlob);
+          }
+          if (decrypted) {
+            secureClear(decrypted);
+          }
+        }
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
     IPC_CHANNELS.FILE_DELETE,
     async (_event, { attachmentId }: { attachmentId: string }) => {
       try {
@@ -300,7 +547,9 @@ export function registerFileHandlers(): void {
         const resolvedStoragePath = resolveAttachmentStoragePath(vaultId, attachment.storagePath);
         if (resolvedStoragePath) {
           try {
-            unlinkSync(resolvedStoragePath);
+            // SECURITY: overwrite the encrypted blob with random bytes
+            // before unlinking so its ciphertext does not linger on disk.
+            secureOverwriteAndUnlink(resolvedStoragePath);
           } catch {
             // File may have already been deleted
           }

@@ -1,5 +1,5 @@
 import { getDatabase } from '../connection';
-import { Tag } from '../../../shared/types';
+import { Tag, TagWithCount } from '../../../shared/types';
 import { MAX_FIELD_LENGTHS } from '../../../shared/constants';
 import { nanoid } from 'nanoid';
 import { assertValidId } from '../../../shared/sqlSafety';
@@ -35,6 +35,33 @@ export class TagRepository {
         id: row.id as string,
         name: row.name as string,
         color: (row.color as string) ?? '#6366f1',
+      });
+    }
+
+    stmt.free();
+    return tags;
+  }
+
+  getAllWithCounts(): TagWithCount[] {
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const stmt = db.prepare(
+      `SELECT t.id, t.name, t.color, COUNT(it.item_id) AS item_count
+       FROM tags t
+       LEFT JOIN item_tags it ON t.id = it.tag_id
+       GROUP BY t.id
+       ORDER BY t.name COLLATE NOCASE ASC`,
+    );
+    const tags: TagWithCount[] = [];
+
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as Record<string, unknown>;
+      tags.push({
+        id: row.id as string,
+        name: row.name as string,
+        color: (row.color as string) ?? '#6366f1',
+        itemCount: Number(row.item_count ?? 0),
       });
     }
 

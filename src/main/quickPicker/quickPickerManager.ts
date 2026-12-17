@@ -128,6 +128,7 @@ function focusMainWindow(): void {
   }
   mainWindow.show();
   mainWindow.focus();
+  updateTrayMenu();
 }
 
 // ---------------------------------------------------------------------------
@@ -687,6 +688,7 @@ function createTrayIcon(): Tray {
   const tray = new Tray(createTrayIconImage(null));
   tray.setToolTip('SecurePass Manager - Locked');
 
+  state.tray = tray;
   updateTrayMenu();
 
   tray.on('click', () => {
@@ -701,22 +703,31 @@ function createTrayIcon(): Tray {
     focusMainWindow();
   });
 
-  state.tray = tray;
   return tray;
 }
 
 /**
- * Update the tray context menu based on current state.
+ * Update the tray context menu based on current state. The first item
+ * toggles between Open/Hide depending on main window visibility, so it
+ * must be rebuilt whenever the window is shown or hidden.
  */
-function updateTrayMenu(): void {
+export function updateTrayMenu(): void {
   if (!state.tray || state.tray.isDestroyed()) {
     return;
   }
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open SecurePass',
-      click: () => focusMainWindow(),
+      label: getMainWindow()?.isVisible() ? 'Hide Window' : 'Open SecurePass',
+      click: () => {
+        const win = getMainWindow();
+        if (win && win.isVisible()) {
+          win.hide();
+          updateTrayMenu();
+        } else {
+          focusMainWindow();
+        }
+      },
     },
     { type: 'separator' },
     {

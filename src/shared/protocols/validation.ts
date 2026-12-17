@@ -27,12 +27,16 @@ import {
   type CopyToClipboardRequest,
   type LockVaultRequest,
   type CreateItemRequest,
+  type UpdateItemRequest,
+  type SearchItemsRequest,
   type CredentialsResponse,
   type MatchingItemsResponse,
   type NoMatchFoundResponse,
   type VaultLockedResponse,
   type ClipboardConfirmationResponse,
   type CreateItemResponse,
+  type UpdateItemResponse,
+  type SearchItemsResponse,
   type ErrorResponse,
 } from './nativeMessaging';
 
@@ -343,6 +347,74 @@ function validateCreateItemRequest(
   };
 }
 
+function validateUpdateItemRequest(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<UpdateItemRequest> {
+  if (!isNonEmptyString(raw.itemId)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "itemId" field.',
+        field: 'itemId',
+      },
+    };
+  }
+
+  if (!isNonEmptyString(raw.password)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "password" field.',
+        field: 'password',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: HostRequestType.UPDATE_ITEM,
+      itemId: raw.itemId,
+      password: raw.password,
+    },
+  };
+}
+
+function validateSearchItemsRequest(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<SearchItemsRequest> {
+  if (typeof raw.query !== 'string') {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "query" field.',
+        field: 'query',
+      },
+    };
+  }
+
+  const limit =
+    typeof raw.limit === 'number' && raw.limit > 0
+      ? Math.min(Math.trunc(raw.limit), PROTOCOL_MAX_MATCHING_ITEMS)
+      : PROTOCOL_MAX_MATCHING_ITEMS;
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: HostRequestType.SEARCH_ITEMS,
+      query: raw.query,
+      limit,
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Public request validator
 // ---------------------------------------------------------------------------
@@ -386,6 +458,12 @@ export function validateIncomingRequest(data: unknown): ValidationResult<HostReq
 
     case HostRequestType.CREATE_ITEM:
       return validateCreateItemRequest(base, raw);
+
+    case HostRequestType.UPDATE_ITEM:
+      return validateUpdateItemRequest(base, raw);
+
+    case HostRequestType.SEARCH_ITEMS:
+      return validateSearchItemsRequest(base, raw);
 
     default:
       return {
@@ -606,6 +684,86 @@ function validateCreateItemResponse(
   };
 }
 
+function validateUpdateItemResponse(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<UpdateItemResponse> {
+  if (typeof raw.success !== 'boolean') {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "success" field.',
+        field: 'success',
+      },
+    };
+  }
+
+  if (!isNonEmptyString(raw.message)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "message" field.',
+        field: 'message',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: ExtensionResponseType.UPDATE_ITEM_RESPONSE,
+      success: raw.success,
+      itemId: typeof raw.itemId === 'string' ? raw.itemId : undefined,
+      message: raw.message,
+    },
+  };
+}
+
+function validateSearchItemsResponse(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<SearchItemsResponse> {
+  if (!Array.isArray(raw.items)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "items" array.',
+        field: 'items',
+      },
+    };
+  }
+
+  const items: SearchItemsResponse['items'] = [];
+  for (const entry of raw.items) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (!isNonEmptyString(item.id) || typeof item.title !== 'string') continue;
+    items.push({
+      id: item.id,
+      title: item.title,
+      username: typeof item.username === 'string' ? item.username : '',
+      url: typeof item.url === 'string' ? item.url : '',
+      emoji: typeof item.emoji === 'string' ? item.emoji : null,
+      isFavorite: item.isFavorite === true,
+      hasOtp: item.hasOtp === true,
+    });
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: ExtensionResponseType.SEARCH_ITEMS_RESPONSE,
+      items,
+      totalCount: typeof raw.totalCount === 'number' ? raw.totalCount : items.length,
+    },
+  };
+}
+
 function validateErrorResponse(
   base: ProtocolMessage,
   raw: Record<string, unknown>,
@@ -681,6 +839,12 @@ export function validateIncomingResponse(data: unknown): ValidationResult<Extens
 
     case ExtensionResponseType.CREATE_ITEM_RESPONSE:
       return validateCreateItemResponse(base, raw);
+
+    case ExtensionResponseType.UPDATE_ITEM_RESPONSE:
+      return validateUpdateItemResponse(base, raw);
+
+    case ExtensionResponseType.SEARCH_ITEMS_RESPONSE:
+      return validateSearchItemsResponse(base, raw);
 
     case ExtensionResponseType.ERROR:
       return validateErrorResponse(base, raw);

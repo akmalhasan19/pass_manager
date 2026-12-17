@@ -35,6 +35,8 @@ export enum HostRequestType {
   COPY_TO_CLIPBOARD = 'COPY_TO_CLIPBOARD',
   LOCK_VAULT = 'LOCK_VAULT',
   CREATE_ITEM = 'CREATE_ITEM',
+  UPDATE_ITEM = 'UPDATE_ITEM',
+  SEARCH_ITEMS = 'SEARCH_ITEMS',
   UPDATE_EXTENSION_SETTINGS = 'UPDATE_EXTENSION_SETTINGS',
 }
 
@@ -46,6 +48,8 @@ export enum ExtensionResponseType {
   VAULT_LOCKED = 'VAULT_LOCKED',
   CLIPBOARD_CONFIRMATION = 'CLIPBOARD_CONFIRMATION',
   CREATE_ITEM_RESPONSE = 'CREATE_ITEM_RESPONSE',
+  UPDATE_ITEM_RESPONSE = 'UPDATE_ITEM_RESPONSE',
+  SEARCH_ITEMS_RESPONSE = 'SEARCH_ITEMS_RESPONSE',
   EXTENSION_SETTINGS_RESPONSE = 'EXTENSION_SETTINGS_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
@@ -157,6 +161,28 @@ export interface CreateItemRequest extends ProtocolMessage {
   password: string;
   url: string;
   notes?: string;
+}
+
+/**
+ * Request to update the password of an existing vault item (Fase 5).
+ * Sent over the encrypted session channel after the user confirms the
+ * "Update password?" prompt in the content script.
+ */
+export interface UpdateItemRequest extends ProtocolMessage {
+  type: HostRequestType.UPDATE_ITEM;
+  itemId: string;
+  password: string;
+}
+
+/**
+ * Request a metadata-only vault search (title/username/url/tags/notes
+ * via the in-memory search index). Passwords and notes content are
+ * never included in the response.
+ */
+export interface SearchItemsRequest extends ProtocolMessage {
+  type: HostRequestType.SEARCH_ITEMS;
+  query: string;
+  limit?: number;
 }
 
 /**
@@ -281,6 +307,35 @@ export interface CreateItemResponse extends ProtocolMessage {
   message: string;
 }
 
+/** Response confirming that an existing item's password was updated. */
+export interface UpdateItemResponse extends ProtocolMessage {
+  type: ExtensionResponseType.UPDATE_ITEM_RESPONSE;
+  success: boolean;
+  itemId?: string;
+  message: string;
+}
+
+/**
+ * Metadata-only projection of a vault item returned by SEARCH_ITEMS.
+ * Deliberately excludes password material and notes content.
+ */
+export interface SearchItemMetadata {
+  id: string;
+  title: string;
+  username: string;
+  url: string;
+  emoji: string | null;
+  isFavorite: boolean;
+  hasOtp: boolean;
+}
+
+/** Response to SEARCH_ITEMS containing metadata-only search results. */
+export interface SearchItemsResponse extends ProtocolMessage {
+  type: ExtensionResponseType.SEARCH_ITEMS_RESPONSE;
+  items: SearchItemMetadata[];
+  totalCount: number;
+}
+
 /** Response confirming browser extension preferences were synced. */
 export interface ExtensionSettingsResponse extends ProtocolMessage {
   type: ExtensionResponseType.EXTENSION_SETTINGS_RESPONSE;
@@ -394,6 +449,8 @@ export type HostRequest =
   | CopyToClipboardRequest
   | LockVaultRequest
   | CreateItemRequest
+  | UpdateItemRequest
+  | SearchItemsRequest
   | UpdateExtensionSettingsRequest;
 
 /** All response message types that can be sent from the host to the extension. */
@@ -404,6 +461,8 @@ export type ExtensionResponse =
   | VaultLockedResponse
   | ClipboardConfirmationResponse
   | CreateItemResponse
+  | UpdateItemResponse
+  | SearchItemsResponse
   | ExtensionSettingsResponse
   | HostShutdownResponse
   | ErrorResponse;
@@ -437,6 +496,14 @@ export function isLockVaultRequest(msg: HostRequest): msg is LockVaultRequest {
 
 export function isCreateItemRequest(msg: HostRequest): msg is CreateItemRequest {
   return msg.type === HostRequestType.CREATE_ITEM;
+}
+
+export function isUpdateItemRequest(msg: HostRequest): msg is UpdateItemRequest {
+  return msg.type === HostRequestType.UPDATE_ITEM;
+}
+
+export function isSearchItemsRequest(msg: HostRequest): msg is SearchItemsRequest {
+  return msg.type === HostRequestType.SEARCH_ITEMS;
 }
 
 export function isUpdateExtensionSettingsRequest(
@@ -475,6 +542,14 @@ export function isClipboardConfirmationResponse(
 
 export function isCreateItemResponse(msg: ExtensionResponse): msg is CreateItemResponse {
   return msg.type === ExtensionResponseType.CREATE_ITEM_RESPONSE;
+}
+
+export function isUpdateItemResponse(msg: ExtensionResponse): msg is UpdateItemResponse {
+  return msg.type === ExtensionResponseType.UPDATE_ITEM_RESPONSE;
+}
+
+export function isSearchItemsResponse(msg: ExtensionResponse): msg is SearchItemsResponse {
+  return msg.type === ExtensionResponseType.SEARCH_ITEMS_RESPONSE;
 }
 
 export function isExtensionSettingsResponse(

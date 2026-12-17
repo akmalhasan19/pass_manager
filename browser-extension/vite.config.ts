@@ -45,6 +45,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@shared': resolve(__dirname, 'src/shared'),
+      '@app-shared': resolve(__dirname, '../src/shared'),
     },
   },
   plugins: [

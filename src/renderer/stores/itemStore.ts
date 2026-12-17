@@ -42,6 +42,12 @@ export interface ItemState {
   ) => Promise<void>;
   deleteItem: (id: string) => Promise<void>;
   toggleFavorite: (id: string) => Promise<void>;
+  moveItem: (
+    itemId: string,
+    targetFolderId: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  loadFavorites: () => Promise<void>;
+  loadItemsByTag: (tagId: string) => Promise<void>;
   setSelectedItem: (id: string | null) => void;
   searchItems: (query: string) => Promise<void>;
   clearSearch: () => void;
@@ -178,6 +184,83 @@ export const useItemStore = create<ItemState>((set, get) => ({
     }
   },
 
+  moveItem: async (itemId, targetFolderId) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.move(itemId, targetFolderId);
+      if (!result.success) {
+        const message = result.error || 'Failed to move item';
+        set({ error: message });
+        return { success: false, error: message };
+      }
+      const moved = result.data;
+      if (moved) {
+        set(
+          produce((state: ItemState) => {
+            state.items[moved.id] = moved;
+            // In a folder-scoped list, an item moved elsewhere leaves the list.
+            // In favorites/tag views (currentFolderId === null) it stays.
+            if (state.currentFolderId && moved.folderId !== state.currentFolderId) {
+              state.itemIds = state.itemIds.filter((id) => id !== moved.id);
+              if (state.selectedItemId === moved.id) {
+                state.selectedItemId = null;
+              }
+            }
+          }),
+        );
+      }
+      return { success: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to move item';
+      set({ error: message });
+      return { success: false, error: message };
+    }
+  },
+
+  loadFavorites: async () => {
+    set({ isLoading: true, error: null, currentFolderId: null });
+    try {
+      const result = await window.electron.items.getFavorites();
+      if (!result.success) throw new Error(result.error || 'Failed to load favorites');
+      set(
+        produce((state: ItemState) => {
+          state.items = {};
+          state.itemIds = [];
+          for (const item of result.data) {
+            state.items[item.id] = item;
+            state.itemIds.push(item.id);
+          }
+          state.isLoading = false;
+        }),
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load favorites';
+      set({ isLoading: false, error: message });
+    }
+  },
+
+  loadItemsByTag: async (tagId) => {
+    set({ isLoading: true, error: null, currentFolderId: null });
+    try {
+      const result = await window.electron.items.searchByTag(tagId);
+      if (!result.success) throw new Error(result.error || 'Failed to load items by tag');
+      set(
+        produce((state: ItemState) => {
+          state.items = {};
+          state.itemIds = [];
+          for (const item of result.data) {
+            state.items[item.id] = item;
+            state.itemIds.push(item.id);
+          }
+          state.isLoading = false;
+        }),
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load items by tag';
+      set({ isLoading: false, error: message });
+    }
+  },
+
   setSelectedItem: (id) => set({ selectedItemId: id }),
 
   searchItems: async (query) => {
@@ -225,15 +308,20 @@ export const useItemStore = create<ItemState>((set, get) => ({
     const { items } = get();
     for (const id of Object.keys(items)) {
       const item = items[id];
-      if ('password' in item && typeof item.password === 'string') {
-        (item as ItemDecrypted).password = '';
-      }
-      if ('notes' in item && typeof item.notes === 'string') {
-        (item as ItemDecrypted).notes = null;
-      }
-      // SECURITY: Ensure OTP secret is wiped even if somehow present
-      if ('otp' in item && item.otp && typeof item.otp.secret === 'string' && item.otp.secret) {
-        item.otp.secret = '';
+      try {
+        if ('password' in item && typeof item.password === 'string') {
+          (item as ItemDecrypted).password = '';
+        }
+        if ('notes' in item && typeof item.notes === 'string') {
+          (item as ItemDecrypted).notes = null;
+        }
+        // SECURITY: Ensure OTP secret is wiped even if somehow present
+        if ('otp' in item && item.otp && typeof item.otp.secret === 'string' && item.otp.secret) {
+          item.otp.secret = '';
+        }
+      } catch {
+        // Immer-frozen state snapshots are immutable; reset() below drops
+        // every reference so the plaintext is still released for GC.
       }
     }
     get().reset();

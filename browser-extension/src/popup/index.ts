@@ -10,6 +10,7 @@
 import {
   HostRequestType,
   ExtensionResponseType,
+  ErrorCode,
   type GetMatchingItemsRequest,
   type CopyToClipboardRequest,
   type EncryptedCredentialItem,
@@ -17,9 +18,13 @@ import {
   type NoMatchFoundResponse,
   type VaultLockedResponse,
   type ClipboardConfirmationResponse,
+  type SearchItemsRequest,
+  type SearchItemsResponse,
+  type SearchItemMetadata,
   type ErrorResponse,
   type ExtensionResponse,
 } from '../shared/protocol';
+import { generatePassword, generatePassphrase } from '@app-shared/passwordGenerator';
 import {
   getExtensionPreferences,
   type ExtensionPreferences,
@@ -43,6 +48,20 @@ const refreshBtn = document.getElementById('refreshBtn')!;
 const openAppBtn = document.getElementById('openAppBtn')!;
 const settingsBtn = document.getElementById('settingsBtn')!;
 const toast = document.getElementById('toast')!;
+const generatorBtn = document.getElementById('generatorBtn')!;
+const generatorSection = document.getElementById('generatorSection')!;
+const genTabPassword = document.getElementById('genTabPassword')!;
+const genTabPassphrase = document.getElementById('genTabPassphrase')!;
+const generatorOutput = document.getElementById('generatorOutput') as HTMLInputElement;
+const genLength = document.getElementById('genLength') as HTMLInputElement;
+const genLengthValue = document.getElementById('genLengthValue')!;
+const genLengthLabel = document.getElementById('genLengthLabel')!;
+const genWords = document.getElementById('genWords') as HTMLInputElement;
+const genWordsValue = document.getElementById('genWordsValue')!;
+const genWordsLabel = document.getElementById('genWordsLabel')!;
+const genRegenerateBtn = document.getElementById('genRegenerateBtn')!;
+const genCopyBtn = document.getElementById('genCopyBtn')!;
+const genFillBtn = document.getElementById('genFillBtn')!;
 
 let allItems: EncryptedCredentialItem[] = [];
 let expandedItemId: string | null = null;
@@ -257,8 +276,10 @@ function showVaultLockedState(message?: string): void {
 }
 
 function showNoMatchState(domain?: string, url?: string): void {
-  searchWrapper.style.display = 'none';
-  searchSeparator.style.display = 'none';
+  // Fase 5: keep the vault search box visible so users can search the
+  // whole vault even when nothing matches the current site.
+  searchWrapper.style.display = '';
+  searchSeparator.style.display = '';
   const searched = domain ? ` for ${escapeHtml(domain)}` : '';
   const targetUrl = url || '';
   const safeTargetUrl = targetUrl ? escapeHtml(targetUrl) : '';
@@ -322,6 +343,7 @@ function showErrorState(message: string): void {
 }
 
 function renderItems(items: EncryptedCredentialItem[]): void {
+  removeVaultSearchResults();
   if (items.length === 0) {
     showNoMatchState();
     return;
@@ -585,7 +607,188 @@ settingsBtn.addEventListener('click', () => {
 });
 
 searchInput.addEventListener('input', () => {
-  filterItems(searchInput.value);
+  const query = searchInput.value.trim();
+  if (vaultSearchTimer) clearTimeout(vaultSearchTimer);
+
+  if (!query) {
+    removeVaultSearchResults();
+    filterItems('');
+    return;
+  }
+
+  vaultSearchTimer = setTimeout(() => {
+    void runVaultSearch(query);
+  }, 180);
 });
+
+// ---------------------------------------------------------------------------
+// Fase 5: vault-wide search (SEARCH_ITEMS) -> "Other Vault Items"
+// ---------------------------------------------------------------------------
+
+let vaultSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function runVaultSearch(query: string): Promise<void> {
+  const request: SearchItemsRequest = {
+    type: HostRequestType.SEARCH_ITEMS,
+    query,
+    requestId: crypto.randomUUID(),
+    timestamp: Date.now(),
+    protocolVersion: 1,
+  };
+
+  try {
+    const response = (await chrome.runtime.sendMessage(request)) as ExtensionResponse | undefined;
+    if (response?.type === ExtensionResponseType.SEARCH_ITEMS_RESPONSE) {
+      renderVaultSearchResults((response as SearchItemsResponse).items);
+    } else if (response?.type === ExtensionResponseType.VAULT_LOCKED) {
+      showToast('Vault is locked. Unlock in the desktop app.');
+    }
+  } catch {
+    // Keep the local domain-filter state on transport errors.
+  }
+}
+
+function removeVaultSearchResults(): void {
+  document.getElementById('vaultSearchResults')?.remove();
+}
+
+function renderVaultSearchResults(items: SearchItemMetadata[]): void {
+  removeVaultSearchResults();
+
+  const knownIds = new Set(allItems.map((item) => item.id));
+  const others = items.filter((item) => !knownIds.has(item.id));
+  if (others.length === 0) return;
+
+  const section = document.createElement('div');
+  section.id = 'vaultSearchResults';
+  section.className = 'vault-search-results';
+
+  const heading = document.createElement('div');
+  heading.className = 'vault-search-heading';
+  heading.textContent = 'Other Vault Items';
+  section.appendChild(heading);
+
+  for (const item of others) {
+    const row = document.createElement('div');
+    row.className = 'credential-item';
+    row.dataset.id = item.id;
+
+    const faviconSrc = getFaviconUrl(item.url);
+    const faviconHtml = faviconSrc
+      ? `<img src="${escapeHtml(faviconSrc)}" alt="" />`
+      : '<span class="favicon-fallback" aria-hidden="true">SP</span>';
+
+    row.innerHTML = `
+      <div class="credential-favicon">${faviconHtml}</div>
+      <div class="credential-info">
+        <div class="credential-title">${escapeHtml(item.title || 'Untitled')}</div>
+        <div class="credential-username">${escapeHtml(item.username)}</div>
+      </div>
+      <div></div>
+      <div class="credential-chevron" aria-hidden="true">></div>
+    `;
+
+    row.addEventListener('click', () => {
+      void triggerAutofill({
+        id: item.id,
+        title: item.title,
+        username: item.username,
+        url: item.url,
+      } as EncryptedCredentialItem);
+    });
+
+    section.appendChild(row);
+  }
+
+  content.appendChild(section);
+}
+
+// ---------------------------------------------------------------------------
+// Fase 5: popup password/passphrase generator (shared generator module)
+// ---------------------------------------------------------------------------
+
+let generatorMode: 'password' | 'passphrase' = 'password';
+
+function refreshGenerator(): void {
+  generatorOutput.value = generateCurrentValue();
+}
+
+function setGeneratorMode(mode: 'password' | 'passphrase'): void {
+  generatorMode = mode;
+  const isPassword = mode === 'password';
+  genTabPassword.classList.toggle('active', isPassword);
+  genTabPassphrase.classList.toggle('active', !isPassword);
+  genTabPassword.setAttribute('aria-selected', String(isPassword));
+  genTabPassphrase.setAttribute('aria-selected', String(!isPassword));
+  genLengthLabel.style.display = isPassword ? '' : 'none';
+  genWordsLabel.style.display = isPassword ? 'none' : '';
+  refreshGenerator();
+}
+
+generatorBtn.addEventListener('click', () => {
+  const isHidden = generatorSection.style.display === 'none';
+  generatorSection.style.display = isHidden ? '' : 'none';
+  if (isHidden && !generatorOutput.value) {
+    refreshGenerator();
+  }
+});
+
+genTabPassword.addEventListener('click', () => setGeneratorMode('password'));
+genTabPassphrase.addEventListener('click', () => setGeneratorMode('passphrase'));
+
+genLength.addEventListener('input', () => {
+  genLengthValue.textContent = genLength.value;
+  refreshGenerator();
+});
+
+genWords.addEventListener('input', () => {
+  genWordsValue.textContent = genWords.value;
+  refreshGenerator();
+});
+
+genRegenerateBtn.addEventListener('click', () => {
+  refreshGenerator();
+});
+
+genCopyBtn.addEventListener('click', () => {
+  const value = generatorOutput.value;
+  if (!value) {
+    refreshGenerator();
+    return;
+  }
+  navigator.clipboard
+    .writeText(generatorOutput.value)
+    .then(() => showToast('Copied!'))
+    .catch(() => showToast('Copy failed. Select the value and copy manually.'));
+});
+
+genFillBtn.addEventListener('click', () => {
+  void (async () => {
+    const value = generatorOutput.value || generateCurrentValue();
+    generatorOutput.value = value;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) {
+        showToast('No active tab.');
+        return;
+      }
+      await chrome.tabs.sendMessage(tab.id, {
+        action: 'autofill',
+        username: '',
+        password: value,
+        otp: '',
+      });
+      showToast('Generated credential filled.');
+    } catch {
+      showToast('Fill failed. Is the page loaded?');
+    }
+  })();
+});
+
+function generateCurrentValue(): string {
+  return generatorMode === 'passphrase'
+    ? generatePassphrase({ wordCount: Number(genWords.value) }).value
+    : generatePassword({ length: Number(genLength.value) });
+}
 
 fetchMatchingItems();

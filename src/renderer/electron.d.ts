@@ -25,6 +25,9 @@ import {
   VaultConflictInfo,
   VaultConflictResolution,
   VaultRegistryEntry,
+  AttachmentPreviewPayload,
+  AppLifecyclePreferences,
+  TagWithCount,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -134,10 +137,15 @@ export interface ElectronItemsAPI {
   getPasswordHistory(itemId: string): Promise<IpcResult<PasswordHistoryEntryDecrypted[]>>;
   restorePasswordHistory(itemId: string, historyId: string): Promise<IpcResult<ItemDecrypted>>;
   clearPasswordHistory(itemId: string): Promise<IpcResult<void>>;
+  move(itemId: string, targetFolderId: string): Promise<IpcResult<Item | null>>;
+  getFavorites(): Promise<IpcResult<Item[]>>;
+  onItemsChanged(callback: (payload: { reason?: string; itemId?: string }) => void): void;
+  removeItemsChangedListener(): void;
 }
 
 export interface ElectronTagsAPI {
   getAll(): Promise<Tag[]>;
+  getAllWithCounts(): Promise<TagWithCount[]>;
   create(name: string, color?: string): Promise<Tag>;
   attach(itemId: string, tagId: string): Promise<void>;
   detach(itemId: string, tagId: string): Promise<void>;
@@ -150,6 +158,8 @@ export interface ElectronFilesAPI {
   download(
     attachmentId: string,
   ): Promise<IpcResult<{ filePath: string; fileName: string; mimeType: string }>>;
+  preview(attachmentId: string): Promise<IpcResult<AttachmentPreviewPayload>>;
+  saveAs(attachmentId: string): Promise<IpcResult<{ filePath: string; fileName: string } | null>>;
   delete(attachmentId: string): Promise<IpcResult<Attachment | null>>;
 }
 
@@ -168,6 +178,13 @@ export interface ElectronSettingsAPI {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
   getAll(): Promise<AppSettings>;
+}
+
+export interface ElectronAppAPI {
+  getLifecyclePrefs(): Promise<IpcResult<AppLifecyclePreferences>>;
+  setLifecyclePrefs(
+    prefs: Partial<AppLifecyclePreferences>,
+  ): Promise<IpcResult<AppLifecyclePreferences>>;
 }
 
 export interface ElectronTrashAPI {
@@ -391,6 +408,7 @@ export interface ElectronAPI {
   covers: ElectronCoversAPI;
   search: ElectronSearchAPI;
   settings: ElectronSettingsAPI;
+  app: ElectronAppAPI;
   trash: ElectronTrashAPI;
   health: ElectronHealthAPI;
   otp: ElectronOtpAPI;

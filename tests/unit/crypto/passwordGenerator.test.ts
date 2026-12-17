@@ -1,9 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   generatePassword,
   calculateEntropy,
   evaluateStrength,
 } from '../../../src/main/crypto/passwordGenerator';
+import {
+  randomIntUnbiased,
+  generatePassphrase,
+  calculatePassphraseEntropy,
+  normalizePassphraseOptions,
+} from '../../../src/shared/passwordGenerator';
+import { EFF_SHORT_WORDLIST } from '../../../src/shared/wordlists/effShortWordlist';
 
 describe('generatePassword', () => {
   it('should return a password of default length (20)', () => {
@@ -188,3 +195,214 @@ describe('evaluateStrength', () => {
     expect(result.score).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Fase 4: unbiased randomness, guaranteed classes, passphrase generation
+// ---------------------------------------------------------------------------
+
+describe('randomIntUnbiased (Fase 4)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns 0 for maxExclusive <= 1', () => {
+    expect(randomIntUnbiased(1)).toBe(0);
+    expect(randomIntUnbiased(0)).toBe(0);
+  });
+
+  it('always stays within [0, maxExclusive)', () => {
+    for (const max of [2, 3, 10, 100, 1296, 100000]) {
+      for (let i = 0; i < 250; i++) {
+        const value = randomIntUnbiased(max);
+        expect(value).toBeGreaterThanOrEqual(0);
+        expect(value).toBeLessThan(max);
+      }
+    }
+  });
+
+  it('rejects values at or above the rejection limit instead of modding them', () => {
+    // For max=10: limit = 2^32 - (2^32 % 10) = 4294967290.
+    // 0xFFFFFFFF (4294967295) must be rejected; the next draw wins.
+    const draws = [0xffffffff, 7];
+    let call = 0;
+    const spy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(((
+      arr: Uint32Array,
+    ) => {
+      arr[0] = draws[Math.min(call, draws.length - 1)];
+      call += 1;
+      return arr;
+    }) as typeof globalThis.crypto.getRandomValues);
+
+    expect(randomIntUnbiased(10)).toBe(7);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('distributes roughly uniformly over a large sample', () => {
+    const buckets = new Array<number>(10).fill(0);
+    const samples = 20000;
+    for (let i = 0; i < samples; i++) {
+      buckets[randomIntUnbiased(10)] += 1;
+    }
+    for (const count of buckets) {
+      // Expected 2000 per bucket; generous bounds keep this non-flaky.
+      expect(count).toBeGreaterThan(1500);
+      expect(count).toBeLessThan(2500);
+    }
+  });
+});
+
+describe('generatePassword guaranteed character classes (Fase 4)', () => {
+  it('guarantees every active class for lengths 4..16', () => {
+    for (let length = 4; length <= 16; length++) {
+      for (let i = 0; i < 40; i++) {
+        const pw = generatePassword({ length });
+        expect(pw).toHaveLength(length);
+        expect(pw).toMatch(/[A-Z]/);
+        expect(pw).toMatch(/[a-z]/);
+        expect(pw).toMatch(/[0-9]/);
+        expect(pw).toMatch(/[!@#$%^&*()_+\-=[\]{}|;:,.<>?~]/);
+      }
+    }
+  });
+
+  it('guarantees only the active classes when a subset is selected', () => {
+    for (let i = 0; i < 40; i++) {
+      const pw = generatePassword({
+        length: 6,
+        uppercase: true,
+        lowercase: true,
+        numbers: false,
+        symbols: false,
+      });
+      expect(pw).toMatch(/[A-Z]/);
+      expect(pw).toMatch(/[a-z]/);
+      expect(pw).not.toMatch(/[0-9]/);
+    }
+  });
+});
+
+describe('EFF short wordlist (Fase 4)', () => {
+  it('contains exactly 1296 unique words', () => {
+    expect(EFF_SHORT_WORDLIST).toHaveLength(1296);
+    expect(new Set(EFF_SHORT_WORDLIST).size).toBe(1296);
+    for (const word of EFF_SHORT_WORDLIST) {
+      expect(word).toMatch(/^[a-z]+(-[a-z]+)*$/);
+    }
+  });
+});
+
+describe('generatePassphrase (Fase 4)', () => {
+  it('generates the default 5-word capitalized passphrase with exactly one number', () => {
+    const result = generatePassphrase({ separator: '_' });
+    const words = result.value.split('_');
+
+    expect(words).toHaveLength(5);
+    for (const word of words) {
+      expect(word).toMatch(/^[A-Z][a-z-]*\d*$/);
+    }
+    const withNumber = words.filter((word) => /\d$/.test(word));
+    expect(withNumber).toHaveLength(1);
+
+    const expectedEntropy = writeExpectedEntropy(5, true);
+    expect(result.entropyBits).toBe(Math.round(expectedEntropy));
+    // 5 * log2(1296) + log2(100) + log2(5) ≈ 60.7 bits -> Strong band.
+    expect(result.score).toBe(3);
+    expect(result.label).toBe('Strong');
+  });
+
+  it('clamps wordCount into the 3..10 range', () => {
+    expect(generatePassphrase({ wordCount: 100, separator: '_' }).value.split('_')).toHaveLength(
+      10,
+    );
+    expect(generatePassphrase({ wordCount: 1, separator: '_' }).value.split('_')).toHaveLength(3);
+    expect(generatePassphrase({ wordCount: 7, separator: '_' }).value.split('_')).toHaveLength(7);
+  });
+
+  it('honors capitalize=false and includeNumber=false', () => {
+    const result = generatePassphrase({
+      wordCount: 4,
+      separator: '_',
+      capitalize: false,
+      includeNumber: false,
+    });
+    const words = result.value.split('_');
+
+    expect(words).toHaveLength(4);
+    for (const word of words) {
+      expect(word).toMatch(/^[a-z]/);
+    }
+    expect(result.value).not.toMatch(/[0-9]/);
+    expect(result.entropyBits).toBe(Math.round(writeExpectedEntropy(4, false)));
+  });
+
+  it('supports the empty separator', () => {
+    const result = generatePassphrase({
+      wordCount: 5,
+      separator: '',
+      capitalize: false,
+      includeNumber: false,
+    });
+    expect(result.value).toMatch(/^[a-z-]+$/);
+    expect(result.entropyBits).toBe(Math.round(writeExpectedEntropy(5, false)));
+  });
+
+  it('produces varied passphrases across calls', () => {
+    const values = new Set<string>();
+    for (let i = 0; i < 20; i++) {
+      values.add(generatePassphrase().value);
+    }
+    expect(values.size).toBeGreaterThan(15);
+  });
+});
+
+describe('passphrase entropy & normalization (Fase 4)', () => {
+  it('matches wordCount * log2(1296) (+ log2(100) + log2(wordCount) with a number)', () => {
+    expect(
+      calculatePassphraseEntropy({
+        wordCount: 5,
+        separator: '-',
+        capitalize: true,
+        includeNumber: false,
+      }),
+    ).toBeCloseTo(5 * Math.log2(1296), 10);
+    expect(
+      calculatePassphraseEntropy({
+        wordCount: 5,
+        separator: '-',
+        capitalize: true,
+        includeNumber: true,
+      }),
+    ).toBeCloseTo(5 * Math.log2(1296) + Math.log2(100) + Math.log2(5), 10);
+    expect(
+      calculatePassphraseEntropy({
+        wordCount: 7,
+        separator: ' ',
+        capitalize: false,
+        includeNumber: true,
+      }),
+    ).toBeCloseTo(7 * Math.log2(1296) + Math.log2(100) + Math.log2(7), 10);
+  });
+
+  it('normalizes invalid options to safe defaults', () => {
+    expect(normalizePassphraseOptions({ wordCount: 999 })).toMatchObject({ wordCount: 10 });
+    expect(normalizePassphraseOptions({ wordCount: Number.NaN })).toMatchObject({ wordCount: 5 });
+    expect(normalizePassphraseOptions({ wordCount: 4.9 })).toMatchObject({ wordCount: 4 });
+    // @ts-expect-error runtime garbage must fall back to the default separator
+    expect(normalizePassphraseOptions({ separator: '|' }).separator).toBe('-');
+    expect(normalizePassphraseOptions({}).separator).toBe('-');
+    expect(normalizePassphraseOptions({ separator: '' }).separator).toBe('');
+    expect(normalizePassphraseOptions({}).capitalize).toBe(true);
+    expect(normalizePassphraseOptions({}).includeNumber).toBe(true);
+    // @ts-expect-error runtime garbage must fall back to defaults
+    expect(normalizePassphraseOptions({ capitalize: 'yes' }).capitalize).toBe(true);
+  });
+});
+
+/** Reference entropy used by the assertions above (design formula). */
+function writeExpectedEntropy(wordCount: number, includeNumber: boolean): number {
+  let entropy = wordCount * Math.log2(1296);
+  if (includeNumber) {
+    entropy += Math.log2(100) + Math.log2(wordCount);
+  }
+  return entropy;
+}

@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 
-export type ActiveView = 'home' | 'folder' | 'item' | 'health' | 'trash' | 'settings';
+export type ActiveView =
+  | 'home'
+  | 'folder'
+  | 'item'
+  | 'health'
+  | 'trash'
+  | 'settings'
+  | 'favorites'
+  | 'tag';
 
 interface UIState {
   sidebarOpen: boolean;
@@ -8,6 +16,8 @@ interface UIState {
   darkMode: boolean;
   quickFindOpen: boolean;
   activeView: ActiveView;
+  /** Tag being browsed when `activeView === 'tag'` (Fase 3). */
+  selectedTagId: string | null;
   centerPanelVisible: boolean;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
@@ -17,6 +27,7 @@ interface UIState {
   toggleQuickFind: () => void;
   setQuickFindOpen: (open: boolean) => void;
   setActiveView: (view: ActiveView) => void;
+  setSelectedTagId: (tagId: string | null) => void;
   toggleCenterPanel: () => void;
   setCenterPanelVisible: (visible: boolean) => void;
   reset: () => void;
@@ -32,6 +43,7 @@ export const useUIStore = create<UIState>((set) => ({
   darkMode: getInitialDarkMode(),
   quickFindOpen: false,
   activeView: 'home',
+  selectedTagId: null,
   centerPanelVisible: true,
 
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -48,6 +60,8 @@ export const useUIStore = create<UIState>((set) => ({
 
   setActiveView: (view: ActiveView) => set({ activeView: view }),
 
+  setSelectedTagId: (tagId: string | null) => set({ selectedTagId: tagId }),
+
   toggleCenterPanel: () => set((state) => ({ centerPanelVisible: !state.centerPanelVisible })),
 
   setCenterPanelVisible: (visible: boolean) => set({ centerPanelVisible: visible }),
@@ -55,6 +69,7 @@ export const useUIStore = create<UIState>((set) => ({
   reset: () =>
     set({
       activeView: 'home',
+      selectedTagId: null,
       centerPanelVisible: true,
       quickFindOpen: false,
     }),

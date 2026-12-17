@@ -62,6 +62,8 @@ import {
   type CopyToClipboardRequest,
   type LockVaultRequest,
   type CreateItemRequest,
+  type UpdateItemRequest,
+  type SearchItemsRequest,
   type UpdateExtensionSettingsRequest,
   type MatchingItemsResponse,
 } from '../shared/protocol';
@@ -81,6 +83,8 @@ const RATE_LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   [HostRequestType.GET_CREDENTIALS]: { maxRequests: 10, windowMs: 60_000 },
   [HostRequestType.COPY_TO_CLIPBOARD]: { maxRequests: 10, windowMs: 60_000 },
   [HostRequestType.CREATE_ITEM]: { maxRequests: 5, windowMs: 60_000 },
+  [HostRequestType.UPDATE_ITEM]: { maxRequests: 5, windowMs: 60_000 },
+  [HostRequestType.SEARCH_ITEMS]: { maxRequests: 20, windowMs: 60_000 },
   [HostRequestType.LOCK_VAULT]: { maxRequests: 3, windowMs: 60_000 },
   [HostRequestType.UPDATE_EXTENSION_SETTINGS]: { maxRequests: 5, windowMs: 60_000 },
 };
@@ -741,6 +745,18 @@ async function handleContentMessage(
     case HostRequestType.CREATE_ITEM:
       response = await sendEncryptedRequest<ExtensionResponse>(
         message as CreateItemRequest,
+      );
+      break;
+
+    case HostRequestType.UPDATE_ITEM:
+      response = await sendEncryptedRequest<ExtensionResponse>(
+        message as UpdateItemRequest,
+      );
+      break;
+
+    case HostRequestType.SEARCH_ITEMS:
+      response = await sendEncryptedRequest<ExtensionResponse>(
+        message as SearchItemsRequest,
       );
       break;
 

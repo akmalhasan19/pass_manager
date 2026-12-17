@@ -94,24 +94,29 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
   │   └── YES → <MainAppPage>
   │              ├── <TitleBar>           (frameless drag region)
   │              ├── <Sidebar>
-  │              │    ├── <TreeNode>      (recursive, DnD)
+  │              │    ├── <TreeNode>      (recursive, DnD folders/items)
   │              │    ├── "New Folder" btn
-  │              │    ├── Favorites
+  │              │    ├── Favorites       (counter)
+  │              │    ├── Tags            (collapsible, colors + item counts)
+  │              │    ├── Password Health (live A-F grade)
   │              │    ├── Trash link
   │              │    └── Settings link
   │              ├── <MainPanel>
   │              │    ├── Breadcrumb
   │              │    ├── Toolbar (sort, new item)
   │              │    └── Active View:
-  │              │         ├── <FolderView>     (grid/list)
+  │              │         ├── <FolderView>     (grid/list, filters)
+  │              │         │    └── <MoveItemModal> (menu + DnD payload)
   │              │         ├── <ItemDetailView>
   │              │         │    ├── CoverImage
   │              │         │    ├── EmojiPicker
   │              │         │    ├── RichTextEditor (TipTap)
   │              │         │    │    ├── SlashCommandMenu
   │              │         │    │    └── MarkdownToolbar
-  │              │         │    ├── PasswordGenerator (modal)
-  │              │         │    └── Attachments
+  │              │         │    ├── PasswordGenerator (modal: Password | Passphrase)
+  │              │         │    ├── Attachments
+  │              │         │    │    └── <AttachmentPreviewModal> (in-memory)
+  │              │         │    └── OtpSection / OtpWidget / QrScannerModal
   │              │         ├── <PasswordHealthView>
   │              │         ├── <TrashView>
   │              │         └── <SettingsView>
@@ -129,11 +134,14 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
 │ isAuth'd     │  │ selectedId   │  │ itemIds[]  │  │ darkMode     │  │ isLoaded      │
 │ error        │  │ expandedSet  │  │ selectedId │  │ quickFind    │  │ error         │
 │              │  │ isLoading    │  │ isLoading  │  │ activeView   │  │               │
-│ checkAuth()  │  │              │  │            │  │              │  │ loadSettings()│
-│ initApp()    │  │ loadTree()   │  │ loadItems()│  │ toggleX()    │  │ updateSetting()│
-│ unlock()     │  │ createFolder │  │ createItem │  │ setActiveView│  │               │
-│ lock()       │  │ moveFolder   │  │ updateItem │  │              │  │               │
-│ changePw()   │  │ deleteFolder │  │ deleteItem │  │              │  │               │
+│ checkAuth()  │  │              │  │            │  │ ('folder' |  │  │ loadSettings()│
+│ initApp()    │  │ loadTree()   │  │ loadItems()│  │ 'favorites'  │  │ updateSetting()│
+│ unlock()     │  │ createFolder │  │ createItem │  │ 'tag' | ...) │  │               │
+│ lock()       │  │ moveFolder   │  │ updateItem │  │ selectedTagId│  │               │
+│ changePw()   │  │ deleteFolder │  │ deleteItem │  │ toggleX()    │  │               │
+│              │  │              │  │ moveItem,  │  │ setActiveView│  │               │
+│              │  │              │  │ loadFavs,  │  │              │  │               │
+│              │  │              │  │ loadByTag  │  │              │  │               │
 └─────────────┘  └──────────────┘  └───────────┘  └──────────────┘  └───────────────┘
 ```
 
@@ -145,11 +153,12 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
 |----------|----------|-------------|
 | **Auth** | `auth:init`, `auth:unlock`, `auth:lock`, `auth:change-password`, `auth:check` | `authHandlers.ts` |
 | **Folders** | `folder:getTree`, `folder:create`, `folder:update`, `folder:move`, `folder:delete`, `folder:restore` | `folderHandlers.ts` |
-| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory` | `itemHandlers.ts` |
+| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory`, `item:move` (v6), `item:getFavorites` (v6) | `itemHandlers.ts` |
 | **Search** | `item:search`, `item:searchByTag` | `searchHandlers.ts` |
-| **Tags** | `tag:getAll`, `tag:create`, `tag:attach`, `tag:detach`, `tag:delete` | (via itemHandlers) |
-| **Files** | `file:getByItem`, `file:attach`, `file:download`, `file:delete` | `fileHandlers.ts` |
+| **Tags** | `tag:getAll`, `tag:create`, `tag:attach`, `tag:detach`, `tag:delete`, `tag:getAllWithCounts` (v6) | (via itemHandlers) |
+| **Files** | `file:getByItem`, `file:attach`, `file:download`, `file:delete`, `file:preview` (v6, RAM-only), `file:saveAs` (v6) | `fileHandlers.ts` |
 | **Settings** | `settings:get`, `settings:set`, `settings:getAll` | `settingsHandlers.ts` |
+| **App Lifecycle** | `app:getLifecyclePrefs`, `app:setLifecyclePrefs` (v6) | `settingsHandlers.ts` + `appLifecycleService.ts` |
 | **Trash** | `trash:get`, `trash:restore`, `trash:permanent-delete`, `trash:empty`, `trash:purge` | (via itemHandlers) |
 | **Health** | `health:analyze`, `health:checkBreaches` | `healthHandlers.ts` |
 | **Clipboard** | `clipboard:copy`, `clipboard:clear`, `clipboard:status`, `clipboard:clearStatusListener` | `clipboardHandlers.ts` |
@@ -175,10 +184,22 @@ Custom fields have no dedicated channels: they are carried in the
 | `health:breachProgress` | Main → Renderer | HIBP breach-check progress (`{ completed, total }` unique prefixes) |
 | `clipboard:onStatusChange` | Main → Renderer | Secure-clipboard auto-clear countdown status |
 | `shortcut:action` | Main → Renderer | Global shortcut triggered (action name) |
+| `vault:itemsChanged` | Main → Renderer | Extension `CREATE_ITEM`/`UPDATE_ITEM` succeeded; renderer refreshes item lists (v6) |
+| `vault:conflict-detected` | Main → Renderer | Sync conflict guard detected external DB modification |
 
 ## Database Schema
 
-Current schema version: **v4** (tracked in `settings.schema_version`).
+Current schema version: **v6** (tracked in `settings.schema_version`).
+v5 added auto-backup/deep-search setting defaults; v6 adds eight setting
+defaults for background lifecycle and the generator (no table structure
+changes):
+
+```
+closeToTray=true, startMinimized=false, launchAtStartup=false,
+defaultGeneratorMode='password', defaultPassphraseWords=5,
+defaultPassphraseSeparator='-', defaultPassphraseCapitalize=true,
+defaultPassphraseIncludeNumber=true
+```
 
 ```
 folders ───────────┐
@@ -241,7 +262,9 @@ trash
 
 settings
   key (PK), value
-  (v4 seeds `clipboardAutoClearSeconds=45` and `globalShortcuts=''`)
+  (v4 seeds `clipboardAutoClearSeconds=45` and `globalShortcuts=''`;
+   v5 seeds auto-backup + deep-search toggles; v6 seeds the eight
+   lifecycle/generator defaults listed above)
 
 auth_metadata (stored as auth.json, not in DB)
   salt, kdf_algorithm, kdf_iterations, verificationHash, createdAt
@@ -299,6 +322,82 @@ settings, with repository search as fallback for pre-index states.
 | `vault:restore-file-dialog`, `vault:resolve-conflict` | Restore picker; sync-conflict resolution (`reload_disk` / `save_as_copy` / `overwrite_disk`) |
 | Push: `vault:conflict-detected` | DB changed on disk externally; carries `VaultConflictInfo` |
 
+## Core UX, Security Lifecycle & Extension Parity (v0.4.0)
+
+### Secure Attachment Lifecycle (`fileHandlers.ts`, `AttachmentPreviewModal.tsx`)
+
+- `file:preview` decrypts an attachment entirely in RAM, enforces the
+  10 MB `ATTACHMENT_PREVIEW_LIMITS.MAX_PREVIEW_BYTES` cap, and rejects
+  active `image/svg+xml` (as well as other non-allowlisted MIME types). It
+  returns a base64 `AttachmentPreviewPayload` without writing to `temp/`.
+- `AttachmentPreviewModal` renders images/PDFs through `ObjectURL`s that
+  are revoked on close, unmount, and vault lock; text/JSON/PEM previews
+  use React text nodes and `useSecureClipboard`.
+- `file:saveAs` opens `dialog.showSaveDialog` with a sanitized default file
+  name and writes the decrypted bytes atomically to the user-picked path.
+- `secureOverwriteAndUnlink()` overwrites then unlinks deleted encrypted
+  attachment blobs; `purgeTempDirectorySecurely()` wipes `{userData}/temp/`
+  on `lockCurrentVault()`, `before-quit`, and `whenReady` (crash cleanup).
+
+### Background Lifecycle (`appLifecycleService.ts`, `index.ts`, `quickPickerManager.ts`)
+
+- `{userData}/app-preferences.json` stores only `closeToTray`,
+  `startMinimized`, and `launchAtStartup` (atomic write, no secrets) so
+  startup code can read them synchronously before any vault unlock.
+- `app:getLifecyclePrefs` / `app:setLifecyclePrefs` expose prefs to
+  Settings; `syncLoginItemSettings()` maps them to
+  `app.setLoginItemSettings()` (Windows/macOS) with a `.desktop` autostart
+  fallback on Linux. `startMinimized` passes `--hidden`.
+- Closing the window with `closeToTray` enabled prevents default and hides
+  to tray (once-per-session notification); `before-quit` sets `isQuitting`
+  so tray Quit genuinely exits. `second-instance` restores/focuses the
+  window; tray menu toggles Open/Hide and Quit.
+
+### Item Organization (`itemHandlers.ts`, `Sidebar.tsx`, `MoveItemModal.tsx`)
+
+- `item:move` validates the target folder and duplicate titles, preserves
+  `password_updated_at`, computes a new `sort_order`, saves the DB, and
+  refreshes the in-memory search index.
+- `FolderView` and `Sidebar` share the `application/x-securepass-drag`
+  payload (`{ type: 'folder' | 'item', id }`) so items can be moved by
+  drag-and-drop or the `MoveItemModal` context action.
+- `item:getFavorites`, `tag:getAllWithCounts`, and the live
+  `health:analyze()` sidebar grade replace the earlier placeholder
+  sections (`uiStore.activeView` gains `favorites` and `tag` +
+  `selectedTagId`).
+
+### Unified Generator (`src/shared/passwordGenerator.ts`)
+
+- Pure shared module used by main, renderer, and the extension popup:
+  `randomIntUnbiased(maxExclusive)` performs rejection sampling over
+  32-bit `crypto.getRandomValues`, eliminating modulo bias and
+  `Math.random()`.
+- `generatePassword()` guarantees at least one character from every active
+  class (when length permits) and shuffles with Fisher-Yates;
+  `generatePassphrase()` draws 3-10 words from the 1,296-word
+  `EFF_SHORT_WORDLIST` with separator/capitalize/include-number options and
+  true entropy calculation. `src/main/crypto/passwordGenerator.ts` is a
+  re-export wrapper.
+
+### Browser Extension Lifecycle (`extensionService.ts`, `browser-extension/`)
+
+- Native messaging protocol v1 adds `UPDATE_ITEM` / `SEARCH_ITEMS`
+  requests and their responses (additive, validated by JSON schema and
+  protocol validators).
+- `UPDATE_ITEM` verifies the session, archives the old password into
+  encrypted `item_password_history` (cap 20), re-encrypts the new password,
+  updates `password_updated_at`, saves the DB, refreshes the search index,
+  wipes buffers/strings in `finally`, and broadcasts `vault:itemsChanged`.
+- `SEARCH_ITEMS` queries the RAM search index metadata-only
+  (`includeNotes: false, includeCustomFields: true`) and never returns
+  passwords, OTP secrets, notes, or hidden custom-field values.
+- Content script shows an "Update password?" prompt when a submitted
+  credential differs from the stored item for the active domain. Popup
+  keeps the search box on no-match and lists debounced "Other Vault Items"
+  results, and exposes a Generator tab (Password | Passphrase) with
+  Regenerate, Copy, and Fill Active Password Field.
+- `MainAppPage` listens for `vault:itemsChanged` and refreshes stores.
+
 ## Build Pipeline
 
 ```
@@ -331,14 +430,21 @@ tests/
 │   ├── authFlow            # Init → Unlock → Lock → Change password
 │   ├── fileAttachment      # Encrypt/decrypt round-trip
 │   └── autoLock            # Timer lifecycle (jsdom)
-├── e2e/                    # Full Electron app tests (Playwright)
+├── e2e/                    # Full Electron app tests (Playwright, shared isolated helper launcher)
 │   ├── auth                # Setup, lock, unlock
 │   ├── crud                # Folder/Item create, search, delete
 │   ├── generator           # Password generator interaction
-│   └── settings            # Theme, auto-lock, persistence
+│   ├── settings            # Theme, auto-lock, persistence
+│   ├── core-ux-lifecycle   # Tray close/quit, attachment preview + lock purge, DnD move, filters, passphrase
+│   └── totp-integration    # OTP config, generation, privacy, QR modal/import, stability
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation
     ├── 50MB encryption     # Large file streaming
     └── bundle size         # Build output analysis
 ```
+
+`browser-extension/tests/` (Vitest, 8 files / 201 tests) covers extension
+crypto, native messaging, anti-phishing, sanitization, suspicious-activity
+detection, content-script update prompts, and the popup generator; the
+extension builds to `browser-extension/dist/chrome/` via `npm run build`.

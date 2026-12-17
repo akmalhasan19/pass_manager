@@ -25,6 +25,8 @@ export enum HostRequestType {
   COPY_TO_CLIPBOARD = 'COPY_TO_CLIPBOARD',
   LOCK_VAULT = 'LOCK_VAULT',
   CREATE_ITEM = 'CREATE_ITEM',
+  UPDATE_ITEM = 'UPDATE_ITEM',
+  SEARCH_ITEMS = 'SEARCH_ITEMS',
   UPDATE_EXTENSION_SETTINGS = 'UPDATE_EXTENSION_SETTINGS',
 }
 
@@ -35,6 +37,8 @@ export enum ExtensionResponseType {
   VAULT_LOCKED = 'VAULT_LOCKED',
   CLIPBOARD_CONFIRMATION = 'CLIPBOARD_CONFIRMATION',
   CREATE_ITEM_RESPONSE = 'CREATE_ITEM_RESPONSE',
+  UPDATE_ITEM_RESPONSE = 'UPDATE_ITEM_RESPONSE',
+  SEARCH_ITEMS_RESPONSE = 'SEARCH_ITEMS_RESPONSE',
   EXTENSION_SETTINGS_RESPONSE = 'EXTENSION_SETTINGS_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
@@ -108,6 +112,18 @@ export interface CreateItemRequest extends ProtocolMessage {
   notes?: string;
 }
 
+export interface UpdateItemRequest extends ProtocolMessage {
+  type: HostRequestType.UPDATE_ITEM;
+  itemId: string;
+  password: string;
+}
+
+export interface SearchItemsRequest extends ProtocolMessage {
+  type: HostRequestType.SEARCH_ITEMS;
+  query: string;
+  limit?: number;
+}
+
 export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
   type: HostRequestType.UPDATE_EXTENSION_SETTINGS;
   settings: {
@@ -125,6 +141,8 @@ export type HostRequest =
   | CopyToClipboardRequest
   | LockVaultRequest
   | CreateItemRequest
+  | UpdateItemRequest
+  | SearchItemsRequest
   | UpdateExtensionSettingsRequest;
 
 // ---------------------------------------------------------------------------
@@ -198,6 +216,29 @@ export interface CreateItemResponse extends ProtocolMessage {
   message: string;
 }
 
+export interface UpdateItemResponse extends ProtocolMessage {
+  type: ExtensionResponseType.UPDATE_ITEM_RESPONSE;
+  success: boolean;
+  itemId?: string;
+  message: string;
+}
+
+export interface SearchItemMetadata {
+  id: string;
+  title: string;
+  username: string;
+  url: string;
+  emoji: string | null;
+  isFavorite: boolean;
+  hasOtp: boolean;
+}
+
+export interface SearchItemsResponse extends ProtocolMessage {
+  type: ExtensionResponseType.SEARCH_ITEMS_RESPONSE;
+  items: SearchItemMetadata[];
+  totalCount: number;
+}
+
 export interface ExtensionSettingsResponse extends ProtocolMessage {
   type: ExtensionResponseType.EXTENSION_SETTINGS_RESPONSE;
   success: boolean;
@@ -224,6 +265,8 @@ export type ExtensionResponse =
   | VaultLockedResponse
   | ClipboardConfirmationResponse
   | CreateItemResponse
+  | UpdateItemResponse
+  | SearchItemsResponse
   | ExtensionSettingsResponse
   | HostShutdownResponse
   | ErrorResponse;

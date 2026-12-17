@@ -1,7 +1,20 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { AUTO_BACKUP_DEFAULTS, CLIPBOARD_DEFAULTS } from '../../shared/constants';
+import {
+  AUTO_BACKUP_DEFAULTS,
+  CLIPBOARD_DEFAULTS,
+  PASSPHRASE_DEFAULTS,
+} from '../../shared/constants';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
+import {
+  parseLifecyclePreferences,
+  readEffectiveLifecyclePreferences,
+  readLifecyclePreferences,
+  sanitizeLifecyclePreferencePatch,
+  syncLoginItemSettings,
+  writeLifecyclePreferences,
+} from '../services/appLifecycleService';
+import type { AppLifecyclePreferences } from '../../shared/types';
 
 /**
  * Parse a stored `clipboardAutoClearSeconds` settings value.
@@ -36,22 +49,62 @@ export const VAULT_HARDENING_SETTINGS_KEYS = [
 
 export type VaultHardeningSettingsKey = (typeof VAULT_HARDENING_SETTINGS_KEYS)[number];
 
+/** Settings added in Schema v6 (Background Lifecycle & Passphrase Generator). */
+export const SCHEMA_V6_SETTINGS_KEYS = [
+  'closeToTray',
+  'startMinimized',
+  'launchAtStartup',
+  'defaultGeneratorMode',
+  'defaultPassphraseWords',
+  'defaultPassphraseSeparator',
+  'defaultPassphraseCapitalize',
+  'defaultPassphraseIncludeNumber',
+] as const;
+
+export type SchemaV6SettingsKey = (typeof SCHEMA_V6_SETTINGS_KEYS)[number];
+
+/** Clamp a prospective passphrase word-count value into the supported range (3–10). */
+export function clampPassphraseWords(value: number): number {
+  if (!Number.isFinite(value)) {
+    return PASSPHRASE_DEFAULTS.DEFAULT_WORDS;
+  }
+  return Math.min(
+    PASSPHRASE_DEFAULTS.MAX_WORDS,
+    Math.max(PASSPHRASE_DEFAULTS.MIN_WORDS, Math.trunc(value)),
+  );
+}
+
 /**
- * Validate a Schema v5 hardening setting before it is persisted.
+ * Validate a Schema v5/v6 hardening setting before it is persisted.
  * Returns `null` when valid, otherwise a safe validation error message.
- * `autoBackupMaxSnapshots` is clamped into the supported retention range.
+ * `autoBackupMaxSnapshots` and `defaultPassphraseWords` are clamped into
+ * their supported ranges by {@link normalizeVaultHardeningSetting}.
  */
 export function validateVaultHardeningSetting(key: string, value: string): string | null {
   switch (key) {
     case 'autoBackupEnabled':
     case 'searchIncludeNotes':
     case 'searchIncludeCustomFields':
+    case 'closeToTray':
+    case 'startMinimized':
+    case 'launchAtStartup':
+    case 'defaultPassphraseCapitalize':
+    case 'defaultPassphraseIncludeNumber':
       return value === 'true' || value === 'false' ? null : `Invalid boolean value for ${key}.`;
     case 'autoBackupFrequency':
       return (AUTO_BACKUP_DEFAULTS.VALID_FREQUENCIES as readonly string[]).includes(value)
         ? null
         : `Invalid auto-backup frequency: ${value}.`;
+    case 'defaultGeneratorMode':
+      return value === 'password' || value === 'passphrase'
+        ? null
+        : `Invalid generator mode: ${value}.`;
+    case 'defaultPassphraseSeparator':
+      return (PASSPHRASE_DEFAULTS.VALID_SEPARATORS as readonly string[]).includes(value)
+        ? null
+        : 'Invalid passphrase separator.';
     case 'autoBackupMaxSnapshots':
+    case 'defaultPassphraseWords':
     case 'autoBackupDir':
       return null;
     default:
@@ -70,10 +123,13 @@ export function clampAutoBackupMaxSnapshots(value: number): number {
   );
 }
 
-/** Normalize a Schema v5 hardening setting value before persistence. */
+/** Normalize a Schema v5/v6 hardening setting value before persistence. */
 export function normalizeVaultHardeningSetting(key: string, value: string): string {
   if (key === 'autoBackupMaxSnapshots') {
     return String(clampAutoBackupMaxSnapshots(Number.parseInt(value, 10)));
+  }
+  if (key === 'defaultPassphraseWords') {
+    return String(clampPassphraseWords(Number.parseInt(value, 10)));
   }
   return value;
 }
@@ -113,6 +169,8 @@ export function getConfiguredClipboardAutoClearSeconds(): number | null {
 }
 
 export function registerSettingsHandlers(): void {
+  registerAppLifecycleHandlers();
+
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (_event, { key }: { key: string }) => {
     try {
       if (!isDatabaseOpen()) {
@@ -207,4 +265,77 @@ export function registerSettingsHandlers(): void {
       };
     }
   });
+}
+
+/**
+ * Best-effort mirror of lifecycle preferences into the vault settings
+ * table (Schema v6 keys) so `settingsStore` stays in sync with the
+ * app-level `{userData}/app-preferences.json` source of truth.
+ * Silently skipped while the database is closed.
+ */
+function persistLifecyclePreferencesToDb(prefs: AppLifecyclePreferences): void {
+  if (!isDatabaseOpen()) {
+    return;
+  }
+  try {
+    const db = getDatabase();
+    if (!db) {
+      return;
+    }
+    const entries: Array<[string, boolean]> = [
+      ['closeToTray', prefs.closeToTray],
+      ['startMinimized', prefs.startMinimized],
+      ['launchAtStartup', prefs.launchAtStartup],
+    ];
+    for (const [key, value] of entries) {
+      db.run(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        [key, String(value)],
+      );
+    }
+  } catch {
+    // The preferences file remains authoritative.
+  }
+}
+
+/**
+ * IPC handlers for app-level background lifecycle preferences.
+ * GET merges the actual OS login-item state; SET persists the file,
+ * syncs the OS login item, and mirrors to the vault settings table.
+ */
+export function registerAppLifecycleHandlers(): void {
+  ipcMain.handle(IPC_CHANNELS.APP_GET_LIFECYCLE_PREFS, () => {
+    try {
+      return { success: true, data: readEffectiveLifecyclePreferences() };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.APP_SET_LIFECYCLE_PREFS,
+    (_event, { prefs }: { prefs?: Partial<AppLifecyclePreferences> }) => {
+      try {
+        const current = readLifecyclePreferences();
+        const next = parseLifecyclePreferences({
+          ...current,
+          ...sanitizeLifecyclePreferencePatch(prefs ?? {}),
+        });
+
+        writeLifecyclePreferences(next);
+        syncLoginItemSettings(next);
+        persistLifecyclePreferencesToDb(next);
+
+        return { success: true, data: next };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
 }

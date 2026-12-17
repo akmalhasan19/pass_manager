@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react'
 import type { Item, ItemDecrypted, TotpConfig } from '../../../shared/types';
 import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { useTranslation } from '../../i18n/useTranslation';
+import MoveItemModal from '../items/MoveItemModal';
 
 type SortOption = 'name' | 'createdAt' | 'updatedAt' | 'sortOrder';
 
@@ -58,6 +59,7 @@ export default function FolderView({
   const [sortBy, setSortBy] = useState<SortOption>('sortOrder');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [moveItemId, setMoveItemId] = useState<string | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [copiedOtpItemId, setCopiedOtpItemId] = useState<string | null>(null);
   const copiedOtpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -225,6 +227,14 @@ export default function FolderView({
               return (
                 <button
                   key={item.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      'application/x-securepass-drag',
+                      JSON.stringify({ type: 'item', id: item.id }),
+                    );
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
                   className="flex w-full items-center gap-4 rounded-xl p-4 text-left transition-all duration-200 hover:bg-surface-50 dark:hover:bg-surface-800/50"
                   onClick={() => onSelectItem(item.id)}
                   onContextMenu={(e) => handleContextMenu(e, item.id)}
@@ -432,6 +442,30 @@ export default function FolderView({
           )}
           <div className="my-1 h-px bg-surface-200 dark:bg-surface-700" />
           <button
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+            onClick={() => {
+              setMoveItemId(contextMenu.itemId);
+              closeContextMenu();
+            }}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"
+              />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 11v6m0 0l-2-2m2 2l2-2" />
+            </svg>
+            {t('item.moveToFolder')}
+          </button>
+          <button
             className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-danger-600 transition-colors hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-500/10"
             onClick={() => {
               onDeleteItem(contextMenu.itemId);
@@ -455,6 +489,14 @@ export default function FolderView({
             Delete
           </button>
         </div>
+      )}
+
+      {moveItemId && (
+        <MoveItemModal
+          itemId={moveItemId}
+          currentFolderId={items[moveItemId]?.folderId ?? null}
+          onClose={() => setMoveItemId(null)}
+        />
       )}
     </div>
   );

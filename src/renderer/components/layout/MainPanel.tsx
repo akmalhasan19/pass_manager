@@ -1,12 +1,15 @@
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Breadcrumb from './Breadcrumb';
-import { useUIStore } from '../../stores/uiStore';
+import { useUIStore, type ActiveView } from '../../stores/uiStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useFolderStore } from '../../stores/folderStore';
 import { useItemStore } from '../../stores/itemStore';
 import { logger } from '../../../shared/logger';
+import { useToast } from '../../hooks/useToast';
+import { useTranslation } from '../../i18n/useTranslation';
 import ItemDetailView from '../views/ItemDetailView';
+import MoveItemModal from '../items/MoveItemModal';
 import type { Folder, Item, Tag, ItemDecrypted } from '../../../shared/types';
 
 function formatDateShort(ts: number): string {
@@ -24,8 +27,11 @@ function formatDateShort(ts: number): string {
 }
 
 export default function MainPanel(): React.ReactElement {
-  const { activeView, setActiveView, toggleQuickFind, centerPanelVisible } = useUIStore();
+  const { activeView, setActiveView, selectedTagId, toggleQuickFind, centerPanelVisible } =
+    useUIStore();
   const { lock } = useAuthStore();
+  const { showSuccess, showError, showInfo } = useToast();
+  const { t } = useTranslation();
   const { folders, selectedFolderId, setSelectedFolder } = useFolderStore();
   const {
     items,
@@ -44,6 +50,15 @@ export default function MainPanel(): React.ReactElement {
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [isItemLoading, setIsItemLoading] = useState(false);
   const [isNewItem, setIsNewItem] = useState(false);
+  const [listContextMenu, setListContextMenu] = useState<{
+    itemId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [moveItemId, setMoveItemId] = useState<string | null>(null);
+  const listContextMenuRef = useRef<HTMLDivElement>(null);
+  /** List view to return to after closing an item opened from favorites/tag. */
+  const returnViewRef = useRef<ActiveView>('folder');
 
   const currentFolder = useMemo(() => {
     if (!selectedFolderId) return null;
@@ -106,20 +121,40 @@ export default function MainPanel(): React.ReactElement {
     (id: string) => {
       if (id === selectedItemId) {
         setSelectedItem(null);
-        setActiveView('folder');
+        setActiveView(returnViewRef.current);
         return;
       }
+      returnViewRef.current =
+        activeView === 'favorites' || activeView === 'tag' ? activeView : 'folder';
       setIsNewItem(false);
       setSelectedItem(id);
       setActiveView('item');
     },
-    [selectedItemId, setSelectedItem, setActiveView],
+    [activeView, selectedItemId, setSelectedItem, setActiveView],
   );
 
   const handleBackToFolder = useCallback(() => {
-    setActiveView('folder');
+    setActiveView(returnViewRef.current);
     setSelectedItem(null);
   }, [setActiveView, setSelectedItem]);
+
+  useEffect(() => {
+    if (!listContextMenu) return;
+    const handleClick = (e: MouseEvent) => {
+      if (listContextMenuRef.current && !listContextMenuRef.current.contains(e.target as Node)) {
+        setListContextMenu(null);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setListContextMenu(null);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [listContextMenu]);
 
   useEffect(() => {
     if (activeView === 'item' && selectedItemId) {
@@ -222,13 +257,25 @@ export default function MainPanel(): React.ReactElement {
     input.click();
   }, []);
 
-  const handleFileDownload = useCallback(async (attachmentId: string) => {
-    try {
-      await window.electron.files.download(attachmentId);
-    } catch (err) {
-      logger.error('Failed to download file:', err);
-    }
-  }, []);
+  const handleFileSaveAs = useCallback(
+    async (attachmentId: string) => {
+      try {
+        const result = await window.electron.files.saveAs(attachmentId);
+        if (!result.success) {
+          showError(t('item.attachments.saveAsFailed'));
+          return;
+        }
+        if (result.data) {
+          showSuccess(t('item.attachments.savedTo', { path: result.data.filePath }));
+          showInfo(t('item.attachments.saveAsWarning'));
+        }
+      } catch (err) {
+        logger.error('Failed to save file:', err);
+        showError(t('item.attachments.saveAsFailed'));
+      }
+    },
+    [showError, showInfo, showSuccess, t],
+  );
 
   const handleFileDelete = useCallback(async (attachmentId: string) => {
     try {
@@ -240,6 +287,13 @@ export default function MainPanel(): React.ReactElement {
 
   const showDetailPanel = activeView === 'item' && selectedItemId;
   const showFolderList = activeView !== 'home';
+  const selectedTag = selectedTagId ? allTags.find((tag) => tag.id === selectedTagId) : undefined;
+  const listTitle =
+    activeView === 'favorites'
+      ? t('sidebar.favorites')
+      : activeView === 'tag'
+        ? `#${selectedTag?.name ?? ''}`
+        : currentFolder?.name || 'All Items';
   const currentItem = selectedItemId
     ? (items[selectedItemId] as Item | ItemDecrypted | undefined)
     : null;
@@ -286,7 +340,7 @@ export default function MainPanel(): React.ReactElement {
               {/* Title Row */}
               <div className="flex h-14 shrink-0 items-center justify-between border-b border-surface-200 px-4 dark:border-surface-700">
                 <h1 className="truncate text-lg font-semibold text-surface-800 dark:text-surface-200">
-                  {currentFolder?.name || 'All Items'}
+                  {listTitle}
                 </h1>
                 <div className="flex items-center gap-1">
                   <button
@@ -358,6 +412,19 @@ export default function MainPanel(): React.ReactElement {
                     return (
                       <button
                         key={item.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            'application/x-securepass-drag',
+                            JSON.stringify({ type: 'item', id: item.id }),
+                          );
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setListContextMenu({ itemId: item.id, x: e.clientX, y: e.clientY });
+                        }}
                         className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-all duration-200 ${
                           isActive
                             ? 'bg-surface-100 dark:bg-surface-800'
@@ -396,10 +463,14 @@ export default function MainPanel(): React.ReactElement {
                   <div className="flex flex-col items-center justify-center py-12 text-center">
                     <div className="mb-3 text-4xl"></div>
                     <p className="text-sm font-medium text-surface-600 dark:text-surface-400">
-                      No items yet
+                      {activeView === 'favorites' ? t('favorites.empty.title') : 'No items yet'}
                     </p>
                     <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
-                      Click &quot;+&quot; above to add your first password
+                      {activeView === 'favorites'
+                        ? t('favorites.empty.description')
+                        : currentFolderId
+                          ? 'Click "+" above to add your first password'
+                          : 'Select a folder from the sidebar to view its items.'}
                     </p>
                   </div>
                 )}
@@ -511,7 +582,7 @@ export default function MainPanel(): React.ReactElement {
                 onAttachTag={handleAttachTag}
                 onDetachTag={handleDetachTag}
                 onFileAttach={handleFileAttach}
-                onFileDownload={handleFileDownload}
+                onFileSaveAs={handleFileSaveAs}
                 onFileDelete={handleFileDelete}
               />
             </div>
@@ -615,6 +686,53 @@ export default function MainPanel(): React.ReactElement {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Item list context menu (Move to Folder) */}
+      {listContextMenu && (
+        <div
+          ref={listContextMenuRef}
+          className="fixed z-50 min-w-[180px] rounded-lg border border-surface-200 bg-white py-1 shadow-lg dark:border-surface-700 dark:bg-surface-800"
+          style={{
+            top: listContextMenu.y,
+            left: listContextMenu.x,
+            animation: 'fadeIn 0.1s ease-out',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+            onClick={() => {
+              setMoveItemId(listContextMenu.itemId);
+              setListContextMenu(null);
+            }}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"
+              />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 11v6m0 0l-2-2m2 2l2-2" />
+            </svg>
+            {t('item.moveToFolder')}
+          </button>
+        </div>
+      )}
+
+      {moveItemId && (
+        <MoveItemModal
+          itemId={moveItemId}
+          currentFolderId={items[moveItemId]?.folderId ?? null}
+          onClose={() => setMoveItemId(null)}
+        />
+      )}
     </div>
   );
 }

@@ -588,6 +588,79 @@
       grid-template-columns: 1fr 1.2fr 1fr;
     }
 
+    .footer.four-buttons {
+      grid-template-columns: repeat(4, 1fr);
+    }
+
+    .generator-section {
+      display: grid;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--border-color);
+      background: var(--bg-primary);
+      flex-shrink: 0;
+    }
+
+    .generator-tabs {
+      display: flex;
+      gap: 6px;
+    }
+
+    .generator-tab {
+      flex: 1;
+      min-height: 30px;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .generator-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .generator-output {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+
+    .generator-controls label {
+      display: grid;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .generator-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+    }
+
+    .vault-search-results {
+      border-top: 1px solid var(--border-color);
+    }
+
+    .vault-search-heading {
+      padding: 10px 14px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
     /* Separator */
     .separator {
       height: 1px;
@@ -637,10 +710,32 @@
     </div>
   </main>
 
-  <div class="footer" id="footer">
+  <section class="generator-section" id="generatorSection" style="display:none;" aria-label="Password generator">
+    <div class="generator-tabs" role="tablist" aria-label="Generator mode">
+      <button type="button" class="generator-tab active" id="genTabPassword" role="tab" aria-selected="true">Password</button>
+      <button type="button" class="generator-tab" id="genTabPassphrase" role="tab" aria-selected="false">Passphrase</button>
+    </div>
+    <input type="text" class="generator-output" id="generatorOutput" readonly aria-label="Generated credential" />
+    <div class="generator-controls">
+      <label id="genLengthLabel">Length: <span id="genLengthValue">20</span>
+        <input type="range" id="genLength" min="4" max="64" value="20" />
+      </label>
+      <label id="genWordsLabel" style="display:none;">Words: <span id="genWordsValue">5</span>
+        <input type="range" id="genWords" min="3" max="10" value="5" />
+      </label>
+    </div>
+    <div class="generator-actions">
+      <button type="button" class="btn btn-secondary" id="genRegenerateBtn">Regenerate</button>
+      <button type="button" class="btn btn-secondary" id="genCopyBtn">Copy</button>
+      <button type="button" class="btn btn-primary" id="genFillBtn">Fill Field</button>
+    </div>
+  </section>
+
+  <div class="footer four-buttons" id="footer">
     <button class="btn btn-secondary" id="refreshBtn">Refresh</button>
+    <button class="btn btn-secondary" id="generatorBtn">Generator</button>
     <button class="btn btn-primary" id="openAppBtn">Open App</button>
-    <button class="btn btn-secondary" id="settingsBtn" title="Settings">⚙️ Settings</button>
+    <button class="btn btn-secondary" id="settingsBtn" title="Settings">Settings</button>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
