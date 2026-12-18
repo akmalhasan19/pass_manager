@@ -23,6 +23,7 @@ import {
   updateTrayMenu,
 } from './quickPicker/quickPickerManager';
 import { readLifecyclePreferences } from './services/appLifecycleService';
+import { stopVaultSyncWatcher } from './services/vaultSyncWatcher';
 import {
   initAutoUpdater,
   checkForUpdates,
@@ -311,6 +312,8 @@ if (!gotTheLock) {
     isQuitting = true;
     // SECURITY: Wipe plaintext temp/ leftovers before the process exits
     purgeTempDirectorySecurely();
+    // Release the portable vault file watcher before exit.
+    stopVaultSyncWatcher();
     // SECURITY: Wipe decryption keys from memory before process exits
     clearKeys();
     cleanupClipboardHandlers();

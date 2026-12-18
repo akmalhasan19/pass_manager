@@ -20,6 +20,7 @@ import type {
   RecoveryKitInfo,
   AutoBackupSnapshotInfo,
   AppLifecyclePreferences,
+  AppLocale,
   GeneratorMode,
   PassphraseSeparator,
 } from '../../../shared/types';
@@ -40,7 +41,7 @@ type ThemeOption = 'light' | 'dark' | 'system';
 export default function SettingsView(): React.ReactElement {
   const { settings, loadSettings, updateSetting } = useSettingsStore();
   const { changePassword, activeVaultName } = useAuthStore();
-  const { t } = useTranslation();
+  const { t, locale, setLocale } = useTranslation();
   const { status: extStatus, isLoading: extLoading, install, openStore } = useExtensionStatus();
 
   const [activeSection, setActiveSection] = useState<string>('general');
@@ -69,6 +70,7 @@ export default function SettingsView(): React.ReactElement {
     closeToTray: true,
     startMinimized: false,
     launchAtStartup: false,
+    locale: 'en',
   });
   const [lifecycleError, setLifecycleError] = useState('');
   const passwordErrorId = useId();
@@ -134,6 +136,24 @@ export default function SettingsView(): React.ReactElement {
       updateSetting('theme', theme);
     },
     [updateSetting],
+  );
+
+  const handleLocaleChange = useCallback(
+    async (nextLocale: AppLocale) => {
+      setLifecycleError('');
+      await setLocale(nextLocale);
+      try {
+        const result = await window.electron.app.setLifecyclePrefs({ locale: nextLocale });
+        if (result.success && result.data) {
+          setLifecyclePrefs(result.data);
+        } else {
+          setLifecycleError(t('settings.desktop.updateFailed'));
+        }
+      } catch {
+        setLifecycleError(t('settings.desktop.updateFailed'));
+      }
+    },
+    [setLocale, t],
   );
 
   const handleChangePassword = useCallback(async () => {
@@ -527,6 +547,33 @@ export default function SettingsView(): React.ReactElement {
                         </svg>
                       )}
                       <span className="capitalize">{theme}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Language */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('settings.general.language')}
+                </label>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { value: 'en', labelKey: 'settings.language.en' },
+                      { value: 'id', labelKey: 'settings.language.id' },
+                    ] as const
+                  ).map((option) => (
+                    <button
+                      key={option.value}
+                      onClick={() => void handleLocaleChange(option.value)}
+                      className={`rounded-lg border px-4 py-2.5 text-sm font-medium transition-all ${
+                        locale === option.value
+                          ? 'border-accent-400 bg-accent-50 text-accent-700 ring-1 ring-accent-400 dark:bg-accent-900/20 dark:text-accent-300'
+                          : 'border-surface-200 text-surface-600 hover:border-surface-300 dark:border-surface-700 dark:text-surface-400 dark:hover:border-surface-600'
+                      }`}
+                    >
+                      {t(option.labelKey)}
                     </button>
                   ))}
                 </div>

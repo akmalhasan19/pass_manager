@@ -1,5 +1,7 @@
 import { ipcMain, dialog, BrowserWindow, shell } from 'electron';
 import {
+  accessSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   readFileSync,
@@ -7,6 +9,8 @@ import {
   readdirSync,
   statSync,
   mkdirSync,
+  rmSync,
+  unlinkSync,
 } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -19,6 +23,8 @@ import type {
   VaultRestoreResult,
   VaultConflictResolution,
   PortableVaultManifest,
+  ConvertToPortableInput,
+  ConvertToPortableResult,
 } from '../../shared/types';
 import {
   VaultRegistryError,
@@ -51,6 +57,8 @@ import {
   readPortableManifest,
   writePortableManifest,
   resolveVaultAttachmentsDir,
+  resolveVaultAuthPath,
+  resolveVaultCoversDir,
   resolvePortableDirectory,
 } from '../file-system/vaultPathResolver';
 import { hashKeyForVerification } from '../crypto/keyDerivation';
@@ -66,8 +74,10 @@ import {
   exportEncryptedDatabaseBytes,
   closeDatabaseWithoutSave,
   atomicWriteFile,
+  repointActiveDatabasePath,
 } from '../database/connection';
 import { createVaultSnapshot } from '../services/autoBackupService';
+import { startVaultSyncWatcher } from '../services/vaultSyncWatcher';
 import { buildSearchIndex } from '../services/searchIndexService';
 import {
   lockCurrentVault,
@@ -193,6 +203,264 @@ function cleanupFailedVaultCreation(vault: VaultRegistryEntry): void {
  * Collects the vault's encrypted attachment files (raw `.enc` bytes, never
  * decrypted) for inclusion in a `.spmv` v2 backup.
  */
+function hasValidSpdbHeader(buffer: Buffer): boolean {
+  const magic = Buffer.from(DB_ENVELOPE.MAGIC, 'utf-8');
+  return buffer.length >= magic.length && buffer.subarray(0, magic.length).equals(magic);
+}
+
+/** Copies one file and verifies the destination SHA-256 (and SPDB header when required). */
+function copyAndVerifyFile(sourcePath: string, destPath: string, requireSpdb: boolean): void {
+  if (!existsSync(sourcePath)) {
+    throw new VaultRegistryError(
+      `Missing source file: ${basename(sourcePath)}`,
+      'MIGRATION_SOURCE_MISSING',
+      {
+        sourcePath,
+      },
+    );
+  }
+  const sourceBuffer = readFileSync(sourcePath);
+  if (requireSpdb && !hasValidSpdbHeader(sourceBuffer)) {
+    throw new VaultRegistryError(
+      'Vault database is not a valid SPDB encrypted database.',
+      'MIGRATION_INVALID_DATABASE',
+    );
+  }
+  const sourceHash = sha256Hex(sourceBuffer);
+  copyFileSync(sourcePath, destPath);
+  const destBuffer = readFileSync(destPath);
+  if (requireSpdb && !hasValidSpdbHeader(destBuffer)) {
+    throw new VaultRegistryError(
+      'Copied vault database failed SPDB header verification.',
+      'MIGRATION_VERIFY_FAILED',
+    );
+  }
+  if (sha256Hex(destBuffer) !== sourceHash) {
+    throw new VaultRegistryError(
+      `SHA-256 verification failed for copied file: ${basename(sourcePath)}`,
+      'MIGRATION_VERIFY_FAILED',
+    );
+  }
+}
+
+function removeFileBestEffort(filePath: string): void {
+  try {
+    if (existsSync(filePath)) {
+      unlinkSync(filePath);
+    }
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+/**
+ * Converts an existing managed vault into a portable vault folder atomically:
+ * validates the target, snapshots an active vault, copies + verifies every
+ * file, writes the manifest, updates the registry last, and only then
+ * removes the old managed files when requested.
+ */
+function convertVaultToPortable(input: ConvertToPortableInput): ConvertToPortableResult {
+  const vaultId = requireVaultId(input?.vaultId);
+  const vault = getVaultById(vaultId);
+  if (!vault) {
+    throw new VaultRegistryError(`Vault not found: ${vaultId}`, 'VAULT_NOT_FOUND', { vaultId });
+  }
+  if (vault.storageMode === 'portable') {
+    throw new VaultRegistryError('Vault is already a portable vault.', 'VAULT_ALREADY_PORTABLE', {
+      vaultId,
+    });
+  }
+
+  const targetDirectory = resolvePortableDirectory(input.targetDirectory);
+  const targetExisted = existsSync(targetDirectory);
+  if (targetExisted) {
+    if (!statSync(targetDirectory).isDirectory()) {
+      throw new VaultRegistryError('Target path is not a directory.', 'INVALID_VAULT_DIRECTORY', {
+        targetDirectory,
+      });
+    }
+    if (
+      existsSync(join(targetDirectory, PORTABLE_VAULT.META_FILENAME)) ||
+      existsSync(join(targetDirectory, PORTABLE_VAULT.DB_FILENAME))
+    ) {
+      throw new VaultRegistryError(
+        'Selected folder already contains a portable vault.',
+        'TARGET_ALREADY_CONTAINS_VAULT',
+        { targetDirectory },
+      );
+    }
+  } else {
+    mkdirSync(targetDirectory, { recursive: true });
+  }
+  try {
+    accessSync(targetDirectory, fsConstants.W_OK);
+  } catch {
+    throw new VaultRegistryError('Target folder is not writable.', 'TARGET_NOT_WRITABLE', {
+      targetDirectory,
+    });
+  }
+
+  // Capture old managed locations before the registry changes.
+  const oldDatabasePath = vault.databasePath;
+  const oldAuthPath = resolveVaultAuthPath(vaultId);
+  const oldAttachmentsDir = resolveVaultAttachmentsDir(vaultId);
+  const oldCoversDir = resolveVaultCoversDir(vaultId);
+
+  const isActive = getActiveAuthVaultId() === vaultId && isDatabaseOpen();
+  let backupSnapshotPath: string | null = null;
+  if (isActive) {
+    saveDatabase();
+    const snapshot = createVaultSnapshot(vaultId, 'pre_migration');
+    backupSnapshotPath = snapshot.filePath;
+  }
+
+  const targetDbPath = join(targetDirectory, PORTABLE_VAULT.DB_FILENAME);
+  const targetAuthPath = join(targetDirectory, PORTABLE_VAULT.AUTH_FILENAME);
+  const targetAttachmentsDir = join(targetDirectory, PORTABLE_VAULT.ATTACHMENTS_DIRNAME);
+  const targetCoversDir = join(targetDirectory, PORTABLE_VAULT.COVERS_DIRNAME);
+  const targetManifestPath = join(targetDirectory, PORTABLE_VAULT.META_FILENAME);
+  const createdFiles: string[] = [];
+  let createdAttachmentsDir = false;
+  let createdCoversDir = false;
+  let registryUpdated = false;
+
+  const cleanupPartial = (): void => {
+    if (registryUpdated) return;
+    for (const filePath of createdFiles) {
+      removeFileBestEffort(filePath);
+    }
+    if (targetExisted) {
+      if (createdAttachmentsDir) {
+        try {
+          rmSync(targetAttachmentsDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+      if (createdCoversDir) {
+        try {
+          rmSync(targetCoversDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    } else {
+      try {
+        rmSync(targetDirectory, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  };
+
+  try {
+    // 1. Database (must be SPDB).
+    copyAndVerifyFile(oldDatabasePath, targetDbPath, true);
+    createdFiles.push(targetDbPath);
+
+    // 2. Auth metadata.
+    copyAndVerifyFile(oldAuthPath, targetAuthPath, false);
+    createdFiles.push(targetAuthPath);
+
+    // 3. Attachments (raw encrypted .enc files).
+    let attachmentsCount = 0;
+    if (existsSync(oldAttachmentsDir) && statSync(oldAttachmentsDir).isDirectory()) {
+      mkdirSync(targetAttachmentsDir, { recursive: true });
+      createdAttachmentsDir = true;
+      for (const fileName of readdirSync(oldAttachmentsDir)) {
+        if (!fileName.toLowerCase().endsWith('.enc')) continue;
+        const sourcePath = join(oldAttachmentsDir, fileName);
+        if (!statSync(sourcePath).isFile()) continue;
+        const destPath = join(targetAttachmentsDir, basename(fileName));
+        copyAndVerifyFile(sourcePath, destPath, false);
+        createdFiles.push(destPath);
+        attachmentsCount++;
+      }
+    }
+
+    // 4. Cover images.
+    let coversCount = 0;
+    if (existsSync(oldCoversDir) && statSync(oldCoversDir).isDirectory()) {
+      mkdirSync(targetCoversDir, { recursive: true });
+      createdCoversDir = true;
+      for (const fileName of readdirSync(oldCoversDir)) {
+        const sourcePath = join(oldCoversDir, fileName);
+        if (!statSync(sourcePath).isFile()) continue;
+        const destPath = join(targetCoversDir, basename(fileName));
+        copyAndVerifyFile(sourcePath, destPath, false);
+        createdFiles.push(destPath);
+        coversCount++;
+      }
+    }
+
+    // 5. Manifest.
+    writePortableManifest(targetDirectory, {
+      magic: PORTABLE_VAULT.META_MAGIC,
+      formatVersion: PORTABLE_VAULT.META_FORMAT_VERSION,
+      vaultId,
+      name: vault.name,
+      createdAt: vault.createdAt,
+    });
+    createdFiles.push(targetManifestPath);
+
+    // 6. Registry update is the commit point.
+    const updatedVault = updateVault(vaultId, {
+      storageMode: 'portable',
+      vaultDirectory: targetDirectory,
+      databasePath: targetDbPath,
+      isCustomLocation: true,
+    });
+    registryUpdated = true;
+
+    // 7. Re-point the open database and start the live watcher when active.
+    if (isActive) {
+      repointActiveDatabasePath(targetDbPath);
+      startVaultSyncWatcher(vaultId, targetDbPath);
+    }
+
+    // 8. Optionally remove the old managed copy only after everything succeeded.
+    if (input.removeOldManagedFiles === true) {
+      removeFileBestEffort(oldDatabasePath);
+      removeFileBestEffort(oldAuthPath);
+      try {
+        if (existsSync(oldAttachmentsDir)) {
+          rmSync(oldAttachmentsDir, { recursive: true, force: true });
+        }
+      } catch {
+        logger.warn('Failed to remove old managed attachments after migration', { vaultId });
+      }
+      try {
+        if (existsSync(oldCoversDir)) {
+          rmSync(oldCoversDir, { recursive: true, force: true });
+        }
+      } catch {
+        logger.warn('Failed to remove old managed covers after migration', { vaultId });
+      }
+    }
+
+    logger.info('Vault converted to portable', {
+      vaultId,
+      attachmentsCount,
+      coversCount,
+      removeOldManagedFiles: input.removeOldManagedFiles === true,
+    });
+
+    return {
+      vault: serializeVaultEntry(updatedVault),
+      migratedFiles: {
+        database: true,
+        auth: true,
+        attachmentsCount,
+        coversCount,
+      },
+      backupSnapshotPath,
+    };
+  } catch (error) {
+    cleanupPartial();
+    throw error;
+  }
+}
+
 function collectBackupAttachments(vaultId: string): VaultBackupAttachmentEntry[] {
   const attachmentsDir = getVaultAttachmentsDir(vaultId);
   if (!existsSync(attachmentsDir)) {
@@ -456,6 +724,44 @@ export function registerVaultHandlers(): void {
    * Links an existing portable vault folder into the local registry without
    * copying or modifying any files.
    */
+  ipcMain.handle(
+    IPC_CHANNELS.VAULT_CONVERT_TO_PORTABLE,
+    (_event, input: ConvertToPortableInput) => {
+      try {
+        const result = convertVaultToPortable(input);
+        return { success: true, data: result };
+      } catch (error) {
+        const msg =
+          error instanceof VaultRegistryError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : 'Unknown error converting vault to portable';
+        return { success: false, error: msg };
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.VAULT_RELOAD_FROM_DISK, () => {
+    try {
+      const activeVaultId = getActiveAuthVaultId();
+      const dek = getMasterKey();
+      if (!activeVaultId || !isDatabaseOpen() || !dek) {
+        return { success: false, error: 'No vault is currently unlocked.' };
+      }
+      closeDatabaseWithoutSave();
+      openDatabaseForVault(activeVaultId, dek);
+      void buildSearchIndex(dek).catch(() => undefined);
+      logger.info('Vault reloaded from disk', { vaultId: activeVaultId });
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error reloading vault from disk',
+      };
+    }
+  });
+
   ipcMain.handle(
     IPC_CHANNELS.VAULT_LINK_PORTABLE,
     (

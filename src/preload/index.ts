@@ -5,14 +5,22 @@ import type {
   VaultConflictInfo,
   VaultConflictResolution,
   AppLifecyclePreferences,
+  ConvertToPortableInput,
+  VaultExternalChangeInfo,
 } from '../shared/types';
 
 const api = {
   import: {
     openFileDialog: (format: ImportFormat) =>
       ipcRenderer.invoke(IPC_CHANNELS.IMPORT_OPEN_FILE_DIALOG, { format }),
-    parseFile: (params: { format: ImportFormat; filePath: string; content: string }) =>
-      ipcRenderer.invoke(IPC_CHANNELS.IMPORT_PARSE_FILE, params),
+    parseFile: (params: {
+      format: ImportFormat;
+      filePath: string;
+      content: string;
+      passphrase?: string;
+    }) => ipcRenderer.invoke(IPC_CHANNELS.IMPORT_PARSE_FILE, params),
+    inspectEncrypted: (content: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.IMPORT_INSPECT_ENCRYPTED, { content }),
     getCsvHeaders: (content: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.IMPORT_GET_CSV_HEADERS, { content }),
     parseGenericCsv: (params: {
@@ -28,8 +36,8 @@ const api = {
   },
 
   export: {
-    exportData: (format: 'encrypted-json' | 'json-plain' | 'csv') =>
-      ipcRenderer.invoke(IPC_CHANNELS.EXPORT_DATA, { format }),
+    exportData: (format: 'encrypted-json' | 'json-plain' | 'csv', exportPassphrase?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXPORT_DATA, { format, exportPassphrase }),
     onProgress: (callback: (progress: { percent: number; phase: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.EXPORT_PROGRESS, (_event, progress) => callback(progress)),
     removeProgressListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.EXPORT_PROGRESS),
@@ -107,6 +115,13 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_INSPECT_PORTABLE_DIR, { directoryPath }),
     linkPortable: (params: { directoryPath: string; displayName?: string }) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_LINK_PORTABLE, params),
+    convertToPortable: (params: ConvertToPortableInput) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_CONVERT_TO_PORTABLE, params),
+    reloadFromDisk: () => ipcRenderer.invoke(IPC_CHANNELS.VAULT_RELOAD_FROM_DISK),
+    onExternalChangeDetected: (callback: (info: VaultExternalChangeInfo) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED, (_event, info) => callback(info)),
+    removeExternalChangeDetectedListener: () =>
+      ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED),
   },
 
   backup: {
@@ -402,6 +417,8 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_CONFLICT_DETECTED);
   // Remove vault items-changed listener (extension sync push events)
   ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_ITEMS_CHANGED);
+  // Remove external sync watcher listener
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

@@ -117,7 +117,7 @@ export function applyResolutionMap(
   };
 }
 
-function appendSuffix(title: string, allItems: ImportItem[]): string {
+export function appendSuffix(title: string, allItems: ImportItem[]): string {
   const existingTitles = new Set(allItems.map((i) => i.title.toLowerCase()));
   let counter = 2;
   let newTitle = `${title} (${counter})`;

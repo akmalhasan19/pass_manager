@@ -71,6 +71,19 @@ export function resolveVaultAttachmentsDir(vaultId: string): string {
 }
 
 /**
+ * Resolves the absolute path to a vault's covers directory.
+ * Portable vaults keep `covers/` beside the database; managed vaults
+ * keep `{userData}/covers/{vaultId}/`.
+ */
+export function resolveVaultCoversDir(vaultId: string): string {
+  const portable = getPortableEntry(vaultId);
+  if (portable?.vaultDirectory) {
+    return join(portable.vaultDirectory, PORTABLE_VAULT.COVERS_DIRNAME);
+  }
+  return join(getUserDataPath(), 'covers', vaultId);
+}
+
+/**
  * Validates and resolves a portable vault directory path.
  * Rejects relative paths and traversal sequences.
  */

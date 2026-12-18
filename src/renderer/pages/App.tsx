@@ -4,6 +4,7 @@ import { useItemStore } from '../stores/itemStore';
 import { useFolderStore } from '../stores/folderStore';
 import { useTheme } from '../hooks/useTheme';
 import { useAuthNotifications } from '../hooks/useAuthNotifications';
+import { useTranslationStore } from '../i18n/useTranslation';
 import LockScreenPage from './LockScreenPage';
 import MainAppPage from './MainAppPage';
 import DebugPanel from '../components/debug/DebugPanel';
@@ -19,6 +20,23 @@ export default function App(): React.ReactElement {
 
   // Listen for auth state changes and show notifications
   useAuthNotifications();
+
+  // Bootstrap the saved UI locale before the lock screen renders.
+  useEffect(() => {
+    let cancelled = false;
+    window.electron?.app
+      ?.getLifecyclePrefs?.()
+      .then((result) => {
+        if (cancelled || !result?.success || !result.data) return;
+        void useTranslationStore.getState().setLocale(result.data.locale);
+      })
+      .catch(() => {
+        // Keep the default locale when preferences cannot be read.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (authError) captureError(authError, 'authStore');

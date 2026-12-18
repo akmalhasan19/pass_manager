@@ -33,7 +33,12 @@ import { getVaultById } from '../file-system/vaultRegistry';
 import { readVaultAuthMetadata } from '../file-system/vaultAuthStorage';
 import { resolveVaultAttachmentsDir } from '../file-system/vaultPathResolver';
 
-export type AutoBackupTrigger = 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
+export type AutoBackupTrigger =
+  | 'manual'
+  | 'scheduled'
+  | 'pre_import'
+  | 'pre_conflict'
+  | 'pre_migration';
 
 /** Subset of AppSettings that drives scheduled backups. */
 export interface AutoBackupSettingsInput {
@@ -59,7 +64,7 @@ export interface CreateVaultSnapshotOptions {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 const SNAPSHOT_FILENAME_PATTERN =
-  /^backup-(\d{8})-(\d{6})-(manual|scheduled|pre_import|pre_conflict)\.spmv$/;
+  /^backup-(\d{8})-(\d{6})-(manual|scheduled|pre_import|pre_conflict|pre_migration)\.spmv$/;
 
 function getUserDataPath(): string {
   return app?.getPath?.('userData') ?? join(process.cwd(), 'data');

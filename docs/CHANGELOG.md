@@ -10,6 +10,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Portable Export (`.spm` v2), Managed→Portable Migration & Live Sync Watcher, Language Switcher (EN/ID) & Browser CSV Importer (v0.6.0)
+
+- **Passphrase-protected portable encrypted export (`.spm` v2) & full-fidelity import round-trip**:
+  - `export:data` (`encrypted-json`) now derives a dedicated `exportKey` from a user-supplied export passphrase (min. 8 characters) using Argon2id + random 32-byte salt and encrypts the portable payload with AES-256-GCM + AAD `SPM:v2:export`.
+  - All transient plaintext and key buffers are wiped via `secureClear()` in `finally` blocks; files are written atomically.
+  - `import:inspectEncrypted` detects `.spm` v1 vs v2; `EncryptedJsonImporter` decrypts v2 via passphrase while retaining backward compatibility for `.spm` v1 on the originating vault.
+  - `IMPORT_COMMIT` now persists hierarchical folders (`uuidMapping`), tags & `item_tags`, `isFavorite`, re-encrypted OTP configs, password history, custom fields, sanitized attachments, and functional `'replace'` duplicate resolution (`replacedCount`).
+  - `ExportDialog` and `ImportDialog` add passphrase creation/strength/generator and passphrase decryption prompts with immediate state clearing on submit, close, and unmount.
+- **Managed → Portable in-app migration & live external sync watcher**:
+  - Co-located cover images via `resolveVaultCoversDir()` (`{vaultDirectory}/covers` for portable vaults) while keeping path-traversal and size guards in `coverImageStorage.ts`.
+  - Atomic `vault:convertToPortable` handler with pre-migration `.spmv` snapshot, SHA-256 & `SPDB` header verification for `vault.db`, `vault.auth.json`, attachments, and covers, best-effort rollback on failure, optional local backup retention, and UI flow in `VaultManagementDialog`.
+  - `vaultSyncWatcher.ts` monitors portable `vault.db` with `600ms` debounce, self-write guard (`1500ms` grace + SHA-256 comparison), and `SPDB` magic check; pushes `vault:externalChangeDetected` to `MainAppPage` with a non-intrusive banner and one-click `vault:reloadFromDisk` (reloads & reindexes using active DEK without re-prompting for Master Password). Always stops watcher on lock, close, and `before-quit`.
+- **Multi-language switcher (English / Bahasa Indonesia)**:
+  - Persists non-sensitive `locale: 'en' | 'id'` in `{userData}/app-preferences.json` via `appLifecycleService.ts` and bootstraps locale in `App.tsx` on cold start.
+  - Added Language selector in `SettingsView` (General) and compact `EN | ID` toggle on `LockScreenPage`.
+  - Achieved 100% key and `{placeholder}` parity between `en.json` and `id.json`, enforced by `tests/unit/i18n/localeParity.test.ts`.
+- **Dedicated Browser CSV Importer & smart header auto-detection**:
+  - Added `ChromeCsvImporter` (`chrome-csv` for Chrome/Edge/Brave/Opera/Vivaldi, including `android://` package title extraction and multiline notes) and `FirefoxCsvImporter` (`firefox-csv` with URL-derived titles, epoch timestamp preservation, and `chrome://FirefoxAccounts` filtering) in `src/main/import-export/parsers/browserCsvParser.ts`.
+  - Added CSV header auto-detection in `ImportDialog` / `DropZone` and alias-based auto-mapping in `ColumnMapper.tsx`.
+- **Tests, bugfixes & verification**:
+  - Added unit, integration, and E2E suites (`exportV2.test.ts`, `importCommitRoundTrip.test.ts`, `crossVaultSpmV2RoundTrip.test.ts`, `localeParity.test.ts`, `convertToPortable.test.ts`, `vaultSyncWatcher.test.ts`, `managedToPortableFlow.test.ts`, `browserCsvParser.test.ts`, `columnMapperAutoMap.test.ts`, and `tests/e2e/v06-export-migration-i18n-import.spec.ts`).
+  - Fixed `EXPORT_DATA` IPC response shape (`data.filePath`) and added resilient `BrowserWindow` fallback in `exportHandlers.ts` / `importHandlers.ts`.
+  - Verified `typecheck`, `lint`, `format:check` (0 errors), 118 unit/integration test files (2,176 tests), and 60 E2E tests passing; design document marked `Implemented`.
+
 #### Portable Vault Sync, Extension Multi-URL/2FA, Bulk Operations & Actionable Home Dashboard (v0.5.0)
 
 - **Portable / co-located vault folder**: vault files can live in a

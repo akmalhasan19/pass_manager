@@ -1,12 +1,20 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useId } from 'react';
 import Modal from '../ui/Modal';
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../i18n/useTranslation';
 import { renderRichText } from '../../utils/richText';
+import { EXPORT_V2 } from '../../../shared/constants';
+import { generatePassphrase } from '../../../shared/passwordGenerator';
+import {
+  evaluateStrength,
+  getStrengthBarColor,
+  getStrengthTextColor,
+  STRENGTH_I18N_KEYS,
+} from '../../utils/passwordStrength';
 
 type ExportFormat = 'encrypted-json' | 'json-plain' | 'csv';
 
-type DialogStep = 'select-format' | 'warning' | 'exporting' | 'success' | 'error';
+type DialogStep = 'select-format' | 'passphrase' | 'warning' | 'exporting' | 'success' | 'error';
 
 interface ExportDialogProps {
   isOpen: boolean;
@@ -25,8 +33,21 @@ export default function ExportDialog({
   const [errorMessage, setErrorMessage] = useState('');
   const [exportedFilePath, setExportedFilePath] = useState('');
   const [progress, setProgress] = useState({ percent: 0, phase: 'preparing' });
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [confirmPassphrase, setConfirmPassphrase] = useState('');
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [passphraseError, setPassphraseError] = useState('');
+  const passphraseInputId = useId();
+  const confirmPassphraseInputId = useId();
   const cleanupRef = useRef<(() => void) | null>(null);
   const { showSuccess, showError } = useToast();
+
+  const clearPassphraseState = useCallback(() => {
+    setExportPassphrase('');
+    setConfirmPassphrase('');
+    setShowPassphrase(false);
+    setPassphraseError('');
+  }, []);
 
   const resetDialog = useCallback(() => {
     setSelectedFormat('encrypted-json');
@@ -34,11 +55,12 @@ export default function ExportDialog({
     setErrorMessage('');
     setExportedFilePath('');
     setProgress({ percent: 0, phase: 'preparing' });
+    clearPassphraseState();
     if (cleanupRef.current) {
       cleanupRef.current();
       cleanupRef.current = null;
     }
-  }, []);
+  }, [clearPassphraseState]);
 
   const handleClose = useCallback(() => {
     resetDialog();
@@ -47,6 +69,9 @@ export default function ExportDialog({
 
   useEffect(() => {
     return () => {
+      // SECURITY: Clear transient export passphrase state on unmount
+      setExportPassphrase('');
+      setConfirmPassphrase('');
       if (cleanupRef.current) {
         cleanupRef.current();
         cleanupRef.current = null;
@@ -57,12 +82,20 @@ export default function ExportDialog({
   const handleFormatSelect = useCallback((format: ExportFormat) => {
     setSelectedFormat(format);
     if (format === 'encrypted-json') {
-      setStep('exporting');
-      performExport(format);
+      setPassphraseError('');
+      setStep('passphrase');
     } else {
       setStep('warning');
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- performExport is defined below with stable deps
+  }, []);
+
+  const handleGeneratePassphrase = useCallback(() => {
+    const result = generatePassphrase();
+    setExportPassphrase(result.value);
+    setConfirmPassphrase(result.value);
+    setShowPassphrase(true);
+    setPassphraseError('');
+  }, []);
 
   const handleConfirmWarning = useCallback(() => {
     setStep('exporting');
@@ -70,11 +103,12 @@ export default function ExportDialog({
   }, [selectedFormat]); // eslint-disable-line react-hooks/exhaustive-deps -- performExport is defined below with stable deps
 
   const handleBackToFormat = useCallback(() => {
+    clearPassphraseState();
     setStep('select-format');
-  }, []);
+  }, [clearPassphraseState]);
 
   const performExport = useCallback(
-    async (format: ExportFormat) => {
+    async (format: ExportFormat, passphrase?: string) => {
       try {
         setProgress({ percent: 0, phase: 'preparing' });
 
@@ -82,7 +116,7 @@ export default function ExportDialog({
           setProgress(p);
         });
 
-        const result = await window.electron.export.exportData(format);
+        const result = await window.electron.export.exportData(format, passphrase);
 
         if (cleanupRef.current) {
           cleanupRef.current();
@@ -112,6 +146,30 @@ export default function ExportDialog({
     },
     [showSuccess, showError, t],
   );
+
+  const handlePassphraseSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (exportPassphrase.length < EXPORT_V2.MIN_PASSPHRASE_LENGTH) {
+        setPassphraseError(
+          t('export.passphrase.error.tooShort', { min: EXPORT_V2.MIN_PASSPHRASE_LENGTH }),
+        );
+        return;
+      }
+      if (exportPassphrase !== confirmPassphrase) {
+        setPassphraseError(t('export.passphrase.error.mismatch'));
+        return;
+      }
+      const passphraseToUse = exportPassphrase;
+      // SECURITY: Clear passphrase state immediately upon submit
+      clearPassphraseState();
+      setStep('exporting');
+      void performExport('encrypted-json', passphraseToUse);
+    },
+    [exportPassphrase, confirmPassphrase, clearPassphraseState, performExport, t],
+  );
+
+  const passphraseStrength = evaluateStrength(exportPassphrase);
 
   const handleExportAnother = useCallback(() => {
     resetDialog();
@@ -226,6 +284,127 @@ export default function ExportDialog({
               ))}
             </div>
           </div>
+        )}
+
+        {step === 'passphrase' && (
+          <form onSubmit={handlePassphraseSubmit} className="space-y-4">
+            <div className="rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-800 dark:border-accent-800 dark:bg-accent-900/20 dark:text-accent-200">
+              <p className="font-semibold">{t('export.passphrase.title')}</p>
+              <p className="mt-1 opacity-90">{t('export.passphrase.description')}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor={passphraseInputId}
+                  className="text-xs font-medium text-surface-700 dark:text-surface-300"
+                >
+                  {t('export.passphrase.label')}
+                </label>
+                <button
+                  type="button"
+                  onClick={handleGeneratePassphrase}
+                  className="text-xs font-medium text-accent-600 hover:text-accent-700 dark:text-accent-400"
+                >
+                  {t('export.passphrase.generate')}
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  id={passphraseInputId}
+                  type={showPassphrase ? 'text' : 'password'}
+                  value={exportPassphrase}
+                  onChange={(e) => {
+                    setExportPassphrase(e.target.value);
+                    setPassphraseError('');
+                  }}
+                  placeholder={t('export.passphrase.placeholder', {
+                    min: EXPORT_V2.MIN_PASSPHRASE_LENGTH,
+                  })}
+                  autoFocus
+                  autoComplete="new-password"
+                  className="w-full rounded-lg border border-surface-300 bg-white px-3 py-2 pr-16 text-sm text-surface-900 outline-none focus:border-accent-500 dark:border-surface-600 dark:bg-surface-800 dark:text-surface-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassphrase((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-2 py-0.5 text-xs text-surface-500 hover:text-surface-700 dark:text-surface-400 dark:hover:text-surface-200"
+                  aria-label={t(
+                    showPassphrase ? 'export.passphrase.hide' : 'export.passphrase.show',
+                  )}
+                >
+                  {t(showPassphrase ? 'export.passphrase.hide' : 'export.passphrase.show')}
+                </button>
+              </div>
+
+              {exportPassphrase.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-surface-500 dark:text-surface-400">
+                      {t('export.passphrase.strengthLabel')}
+                    </span>
+                    <span
+                      className={`font-medium ${getStrengthTextColor(passphraseStrength.score)}`}
+                    >
+                      {t(STRENGTH_I18N_KEYS[passphraseStrength.score])}
+                    </span>
+                  </div>
+                  <div className="flex gap-1">
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div
+                        key={i}
+                        className={`h-1 flex-1 rounded-full transition-all duration-300 ${
+                          i <= passphraseStrength.score
+                            ? getStrengthBarColor(passphraseStrength.score)
+                            : 'bg-surface-200 dark:bg-surface-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={confirmPassphraseInputId}
+                className="text-xs font-medium text-surface-700 dark:text-surface-300"
+              >
+                {t('export.passphrase.confirmLabel')}
+              </label>
+              <input
+                id={confirmPassphraseInputId}
+                type={showPassphrase ? 'text' : 'password'}
+                value={confirmPassphrase}
+                onChange={(e) => {
+                  setConfirmPassphrase(e.target.value);
+                  setPassphraseError('');
+                }}
+                placeholder={t('export.passphrase.confirmPlaceholder')}
+                autoComplete="new-password"
+                className="w-full rounded-lg border border-surface-300 bg-white px-3 py-2 text-sm text-surface-900 outline-none focus:border-accent-500 dark:border-surface-600 dark:bg-surface-800 dark:text-surface-100"
+              />
+            </div>
+
+            {passphraseError && (
+              <p className="text-xs text-danger-600 dark:text-danger-400" role="alert">
+                {passphraseError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleBackToFormat}
+                className="notion-button-ghost rounded-lg px-4 py-2 text-sm"
+              >
+                {t('export.warning.cancel')}
+              </button>
+              <button type="submit" className="notion-button-primary rounded-lg px-4 py-2 text-sm">
+                {t('export.passphrase.submit')}
+              </button>
+            </div>
+          </form>
         )}
 
         {step === 'warning' && (

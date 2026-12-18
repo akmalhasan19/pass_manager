@@ -296,10 +296,15 @@ export interface AppSettings {
 
 // --- Fitur 2: App-level Background Preferences (v0.4.0) ---
 
+/** Bahasa UI yang didukung (v0.6.0). */
+export type AppLocale = 'en' | 'id';
+
 export interface AppLifecyclePreferences {
   closeToTray: boolean;
   startMinimized: boolean;
   launchAtStartup: boolean;
+  /** Bahasa UI aktif (default 'en'); non-sensitif agar aktif sejak Lock Screen. */
+  locale: AppLocale;
 }
 
 // --- Fitur 5: Passphrase & Unified Generator (v0.4.0) ---
@@ -514,6 +519,74 @@ export interface ExportPayload {
   attachments: ExportAttachment[];
 }
 
+// --- `.spm` v2 payload (plaintext fields inside a single passphrase-derived AES-GCM envelope) ---
+
+export interface ExportOtpV2 {
+  secret: string;
+  period: number;
+  digits: number;
+  algorithm: string;
+}
+
+export interface ExportPasswordHistoryEntryV2 {
+  password: string;
+  changedAt: number;
+}
+
+export interface ExportCustomFieldV2 {
+  label: string;
+  fieldType: CustomFieldType;
+  value: string;
+  sortOrder: number;
+}
+
+/**
+ * Item as stored inside the encrypted envelope of a `.spm` v2 export.
+ * Secrets are plaintext here because the whole payload is encrypted with the
+ * export-passphrase-derived key; they are NEVER bound to a vault DEK.
+ */
+export interface ExportItemV2 {
+  id: string;
+  folderId: string;
+  title: string;
+  username: string;
+  password: string | null;
+  url: string;
+  notes: string | null;
+  emoji?: string | null;
+  coverImage?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  passwordUpdatedAt?: number | null;
+  isFavorite: boolean;
+  sortOrder: number;
+  tagIds: string[];
+  otp: ExportOtpV2 | null;
+  passwordHistory?: ExportPasswordHistoryEntryV2[];
+  customFields?: ExportCustomFieldV2[];
+}
+
+export interface ExportAttachmentV2 {
+  id: string;
+  itemId: string | null;
+  folderId: string | null;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  /** Raw (decrypted) file bytes, base64-encoded. */
+  dataBase64: string;
+  createdAt: number;
+}
+
+export interface ExportPayloadV2 {
+  formatVersion: 2;
+  metadata: ExportMetadata;
+  folders: ExportFolder[];
+  items: ExportItemV2[];
+  tags: ExportTag[];
+  attachments: ExportAttachmentV2[];
+}
+
 export interface EncryptedExportFile {
   magic: string;
   formatVersion: number;
@@ -521,6 +594,29 @@ export interface EncryptedExportFile {
   iv: string;
   authTag: string;
   ciphertext: string;
+}
+
+/** Format file `.spm` v2: dienkripsi dengan kunci turunan dari export passphrase. */
+export interface EncryptedExportFileV2 extends EncryptedExportFile {
+  formatVersion: 2;
+  kdfAlgorithm: 'argon2id' | 'pbkdf2';
+  kdfParams: KdfParams;
+  /** Base64 32-byte random salt untuk derivasi kunci ekspor. */
+  salt: string;
+  /** Base64 UTF-8 AAD identifier ("SPM:v2:export"). */
+  aad: string;
+}
+
+export interface ExportDataRequest {
+  format: 'encrypted-json' | 'json-plain' | 'csv';
+  /** Wajib saat format === 'encrypted-json' untuk menghasilkan .spm v2 portabel. */
+  exportPassphrase?: string;
+}
+
+export interface ExportInspectResult {
+  formatVersion: 1 | 2;
+  requiresPassphrase: boolean;
+  kdfAlgorithm?: 'argon2id' | 'pbkdf2';
 }
 
 export interface PlainTextExportItem {
@@ -555,6 +651,8 @@ export type ImportFormat =
   | 'keepass-xml'
   | 'bitwarden-json'
   | '1password-csv'
+  | 'chrome-csv'
+  | 'firefox-csv'
   | 'generic-csv'
   | 'encrypted-json';
 
@@ -562,6 +660,8 @@ export const IMPORT_FORMATS: ImportFormat[] = [
   'keepass-xml',
   'bitwarden-json',
   '1password-csv',
+  'chrome-csv',
+  'firefox-csv',
   'generic-csv',
   'encrypted-json',
 ];
@@ -570,6 +670,8 @@ export const IMPORT_FORMAT_LABELS: Record<ImportFormat, string> = {
   'keepass-xml': 'KeePass XML',
   'bitwarden-json': 'Bitwarden JSON',
   '1password-csv': '1Password CSV',
+  'chrome-csv': 'Chrome / Edge / Brave CSV',
+  'firefox-csv': 'Firefox CSV',
   'generic-csv': 'Generic CSV',
   'encrypted-json': 'Encrypted JSON (.spm)',
 };
@@ -578,6 +680,8 @@ export const IMPORT_FORMAT_EXTENSIONS: Record<ImportFormat, string[]> = {
   'keepass-xml': ['.xml'],
   'bitwarden-json': ['.json'],
   '1password-csv': ['.csv'],
+  'chrome-csv': ['.csv'],
+  'firefox-csv': ['.csv'],
   'generic-csv': ['.csv'],
   'encrypted-json': ['.spm', '.json.encr'],
 };
@@ -586,6 +690,8 @@ export const IMPORT_FORMAT_MIME_TYPES: Record<ImportFormat, string[]> = {
   'keepass-xml': ['text/xml', 'application/xml'],
   'bitwarden-json': ['application/json'],
   '1password-csv': ['text/csv', 'text/comma-separated-values'],
+  'chrome-csv': ['text/csv', 'text/comma-separated-values'],
+  'firefox-csv': ['text/csv', 'text/comma-separated-values'],
   'generic-csv': ['text/csv', 'text/comma-separated-values'],
   'encrypted-json': ['application/octet-stream', 'application/json'],
 };
@@ -683,6 +789,8 @@ export interface ImportItem {
   passwordHistory?: ImportPasswordHistoryEntry[];
   /** Optional; plaintext values, encrypted on commit. Absent in older payloads. */
   customFields?: CustomFieldInput[];
+  /** Optional; TOTP config in transient plaintext during import, encrypted on commit. */
+  otp?: TotpConfig | null;
 }
 
 export interface ImportTag {
@@ -707,6 +815,34 @@ export interface ImportPayload {
   items: ImportItem[];
   tags: ImportTag[];
   attachments: ImportAttachment[];
+}
+
+// --- Managed -> Portable Migration & Live Sync Watcher (v0.6.0) ---
+
+export interface ConvertToPortableInput {
+  vaultId: string;
+  targetDirectory: string;
+  /** Default: false (keep the old copy under userData as a backup until the user removes it). */
+  removeOldManagedFiles?: boolean;
+}
+
+export interface ConvertToPortableResult {
+  vault: VaultRegistryEntry;
+  migratedFiles: {
+    database: boolean;
+    auth: boolean;
+    attachmentsCount: number;
+    coversCount: number;
+  };
+  backupSnapshotPath: string | null;
+}
+
+export interface VaultExternalChangeInfo {
+  vaultId: string;
+  vaultName: string;
+  databasePath: string;
+  detectedAt: number;
+  diskModifiedAt: number;
 }
 
 /**

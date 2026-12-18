@@ -38,9 +38,19 @@ export class ImportParseError extends ImportError {
   }
 }
 
+export interface ImportParseOptions {
+  /** Export passphrase for passphrase-protected `.spm` v2 backups. */
+  passphrase?: string;
+}
+
 export interface Importer {
   readonly format: ImportFormat;
-  parse(content: string): ImportPayload;
+  parse(content: string, options?: ImportParseOptions): ImportPayload;
+  /**
+   * Optional asynchronous parse for formats that need async work (e.g. the
+   * Argon2id key derivation of `.spm` v2). Callers prefer it when present.
+   */
+  parseAsync?(content: string, options?: ImportParseOptions): Promise<ImportPayload>;
 }
 
 export function createImportPayload(): ImportPayload {
@@ -90,6 +100,7 @@ export function createImportItem(
     tagIds: overrides.tagIds ?? [],
     ...(overrides.passwordHistory ? { passwordHistory: overrides.passwordHistory } : {}),
     ...(overrides.customFields ? { customFields: overrides.customFields } : {}),
+    ...(overrides.otp ? { otp: overrides.otp } : {}),
   };
 }
 

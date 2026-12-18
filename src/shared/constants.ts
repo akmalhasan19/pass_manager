@@ -185,6 +185,25 @@ export const PORTABLE_VAULT = {
   AUTH_FILENAME: 'vault.auth.json',
   DB_FILENAME: 'vault.db',
   ATTACHMENTS_DIRNAME: 'attachments',
+  COVERS_DIRNAME: 'covers',
+} as const;
+
+// ---------------------------------------------------------------------------
+// Portable Export v2, Live Sync Watcher (v0.6.0)
+// ---------------------------------------------------------------------------
+
+/** Konstanta Export .spm v2 yang dilindungi passphrase (Fitur 1) */
+export const EXPORT_V2 = {
+  FORMAT_VERSION: 2,
+  AAD_PREFIX: 'SPM:v2:export',
+  MIN_PASSPHRASE_LENGTH: 8,
+  SALT_BYTES: 32,
+} as const;
+
+/** Konstanta Live External Sync Watcher (Fitur 2) */
+export const SYNC_WATCHER = {
+  DEBOUNCE_MS: 600,
+  SELF_WRITE_GRACE_MS: 1500,
 } as const;
 
 /** Batas keamanan operasi massal (Fitur 3) */

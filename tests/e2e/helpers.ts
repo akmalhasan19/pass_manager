@@ -31,6 +31,16 @@ export interface LaunchOptions {
 export async function launchApp(options: LaunchOptions = {}): Promise<E2EContext> {
   const userDataDir = options.userDataDir ?? createFreshUserDataDir();
 
+  const launchEnv: Record<string, string | undefined> = {
+    ...process.env,
+    NODE_ENV: 'test',
+    // Playwright gives the app a piped stdin, which the main process would
+    // otherwise treat as a native-messaging host launch. Force the GUI flow.
+    SECURE_PASS_FORCE_GUI: '1',
+  };
+  // Ensure an Electron-hosted parent terminal does not force Electron into Node mode.
+  delete launchEnv.ELECTRON_RUN_AS_NODE;
+
   const electronApp = await electron.launch({
     executablePath: getElectronPath(),
     // Launch the project root (not the main entry file): Electron resolves
@@ -38,13 +48,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<E2EContext
     // process needs to locate `public/sql-wasm.wasm`.
     args: ['.', `--user-data-dir=${userDataDir}`, ...(options.extraArgs ?? [])],
     cwd: PROJECT_ROOT,
-    env: {
-      ...process.env,
-      NODE_ENV: 'test',
-      // Playwright gives the app a piped stdin, which the main process would
-      // otherwise treat as a native-messaging host launch. Force the GUI flow.
-      SECURE_PASS_FORCE_GUI: '1',
-    },
+    env: launchEnv as Record<string, string>,
   });
 
   // Wait for the first window to appear

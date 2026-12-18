@@ -34,6 +34,9 @@ export const IPC_CHANNELS = {
   VAULT_SELECT_PORTABLE_DIR_DIALOG: 'vault:selectPortableDirDialog',
   VAULT_INSPECT_PORTABLE_DIR: 'vault:inspectPortableDir',
   VAULT_LINK_PORTABLE: 'vault:linkPortable',
+  VAULT_CONVERT_TO_PORTABLE: 'vault:convertToPortable',
+  VAULT_EXTERNAL_CHANGE_DETECTED: 'vault:externalChangeDetected',
+  VAULT_RELOAD_FROM_DISK: 'vault:reloadFromDisk',
 
   BACKUP_LIST_SNAPSHOTS: 'backup:listSnapshots',
   BACKUP_CREATE_NOW: 'backup:createNow',
@@ -112,6 +115,7 @@ export const IPC_CHANNELS = {
 
   IMPORT_OPEN_FILE_DIALOG: 'import:openFileDialog',
   IMPORT_PARSE_FILE: 'import:parseFile',
+  IMPORT_INSPECT_ENCRYPTED: 'import:inspectEncrypted',
   IMPORT_GET_CSV_HEADERS: 'import:getCsvHeaders',
   IMPORT_PARSE_GENERIC_CSV: 'import:parseGenericCsv',
   IMPORT_CHECK_DUPLICATES: 'import:checkDuplicates',

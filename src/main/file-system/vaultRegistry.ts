@@ -405,7 +405,19 @@ export function createVault(input: CreateVaultInput): VaultRegistryEntry {
 }
 
 export type UpdateVaultInput = Partial<
-  Pick<VaultRegistryEntry, 'name' | 'description' | 'color' | 'icon' | 'isDefault' | 'sortOrder'>
+  Pick<
+    VaultRegistryEntry,
+    | 'name'
+    | 'description'
+    | 'color'
+    | 'icon'
+    | 'isDefault'
+    | 'sortOrder'
+    | 'storageMode'
+    | 'vaultDirectory'
+    | 'databasePath'
+    | 'isCustomLocation'
+  >
 >;
 
 export function updateVault(vaultId: string, updates: UpdateVaultInput): VaultRegistryEntry {
@@ -455,6 +467,10 @@ export function updateVault(vaultId: string, updates: UpdateVaultInput): VaultRe
   if (updates.color !== undefined) entry.color = updates.color;
   if (updates.icon !== undefined) entry.icon = updates.icon;
   if (updates.sortOrder !== undefined) entry.sortOrder = updates.sortOrder;
+  if (updates.storageMode !== undefined) entry.storageMode = updates.storageMode;
+  if (updates.vaultDirectory !== undefined) entry.vaultDirectory = updates.vaultDirectory;
+  if (updates.databasePath !== undefined) entry.databasePath = updates.databasePath;
+  if (updates.isCustomLocation !== undefined) entry.isCustomLocation = updates.isCustomLocation;
 
   if (updates.isDefault === true) {
     for (const v of registry.vaults) {

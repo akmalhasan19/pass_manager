@@ -28,9 +28,10 @@ import {
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import { resolveVaultDatabasePath } from '../file-system/storageManager';
 import { getVaultById } from '../file-system/vaultRegistry';
-import { DB_ENVELOPE } from '../../shared/constants';
+import { DB_ENVELOPE, SYNC_WATCHER } from '../../shared/constants';
 import { secureClear } from '../../shared/secureMemory';
 import { deriveDbSubkey } from '../crypto/envelopeCrypto';
+import { startVaultSyncWatcher, stopVaultSyncWatcher } from '../services/vaultSyncWatcher';
 
 const SQL_INIT_ERRORS = {
   WASM_NOT_FOUND: 'SQL.js WASM binary not found',
@@ -64,6 +65,10 @@ let needsFullDbEncryptionUpgrade = false;
 let lastKnownFileHash: string | null = null;
 let lastKnownMtimeMs: number | null = null;
 let lastKnownSavedAt: number | null = null;
+
+/** Self-write guard for the live external sync watcher. */
+let selfWriteInProgress = false;
+let selfWriteGraceUntil = 0;
 
 const SPDB_IV_BYTES = 12;
 const SPDB_TAG_BYTES = 16;
@@ -201,6 +206,40 @@ function wipeActiveDbKey(): void {
   activeDbKey = null;
   needsFullDbEncryptionUpgrade = false;
   resetKnownFileState();
+  stopVaultSyncWatcher();
+}
+
+/** Marks the start of a self-write so the watcher ignores its own events. */
+export function notifySelfWriteStarted(): void {
+  selfWriteInProgress = true;
+  selfWriteGraceUntil = Date.now() + SYNC_WATCHER.SELF_WRITE_GRACE_MS;
+}
+
+/** Marks the end of a self-write and records the new on-disk identity. */
+export function notifySelfWriteFinished(hash: string, mtimeMs: number): void {
+  selfWriteInProgress = false;
+  selfWriteGraceUntil = 0;
+  lastKnownFileHash = hash;
+  lastKnownMtimeMs = mtimeMs;
+  lastKnownSavedAt = Date.now();
+}
+
+/** Clears the self-write guard after a failed write. */
+export function notifySelfWriteCancelled(): void {
+  selfWriteInProgress = false;
+  selfWriteGraceUntil = 0;
+}
+
+export function isSelfWriteInProgress(): boolean {
+  return selfWriteInProgress;
+}
+
+export function getSelfWriteGraceUntil(): number {
+  return selfWriteGraceUntil;
+}
+
+export function getLastKnownFileHash(): string | null {
+  return lastKnownFileHash;
 }
 
 function sha256Hex(data: Buffer): string {
@@ -471,6 +510,18 @@ function openDatabaseAtPath(path: string, vaultId: string, dek?: Buffer): SqlJsD
     lastKnownMtimeMs = openedFileMtimeMs;
     lastKnownSavedAt = openedFileMtimeMs ?? Date.now();
   }
+
+  // Start the live external sync watcher only for portable vaults.
+  if (vaultId !== LEGACY_SINGLE_VAULT_ID) {
+    try {
+      if (getVaultById(vaultId)?.storageMode === 'portable') {
+        startVaultSyncWatcher(vaultId, path);
+      }
+    } catch {
+      // Watcher startup is best-effort and must never block opening.
+    }
+  }
+
   return db;
 }
 
@@ -535,12 +586,14 @@ export function saveDatabase(options?: { forceOverwrite?: boolean }): void {
     const data = activeDbKey ? encryptDatabaseBlob(rawSqlite, activeDbKey, vaultId) : rawSqlite;
     spdbBuffer = activeDbKey ? data : null;
     const dir = dirname(path);
+    notifySelfWriteStarted();
     try {
       if (!existsSync(dir)) {
         mkdirSync(dir, { recursive: true });
       }
       atomicWriteFile(path, data);
     } catch (cause) {
+      notifySelfWriteCancelled();
       if (cause instanceof Error) {
         if ((cause as NodeJS.ErrnoException).code === 'EACCES') {
           throw new DatabaseIOError('write', path, DB_FILE_ERRORS.PERMISSION_DENIED);
@@ -557,6 +610,7 @@ export function saveDatabase(options?: { forceOverwrite?: boolean }): void {
     // Record the just-written file identity (hash computed from `data`
     // before the finally block wipes the plaintext/ciphertext buffers).
     recordKnownFileState(data, path);
+    notifySelfWriteFinished(lastKnownFileHash ?? sha256Hex(data), lastKnownMtimeMs ?? Date.now());
     needsFullDbEncryptionUpgrade = false;
   } finally {
     secureClear(rawSqlite);
@@ -675,6 +729,29 @@ export function getActiveVaultId(): string | null {
 
 export function getActiveDatabasePath(): string | null {
   return dbPath;
+}
+
+/**
+ * Re-points the open database to a new on-disk path after a managed ->
+ * portable migration. The in-memory database stays open; the known file
+ * identity is refreshed from the verified copy at `newPath`, and the live
+ * sync watcher is restarted for the new location.
+ */
+export function repointActiveDatabasePath(newPath: string): void {
+  assertActiveDatabaseOpen();
+  dbPath = newPath;
+  const data = readFileSync(newPath);
+  recordKnownFileState(data, newPath);
+  secureClear(data);
+  if (activeVaultId && activeVaultId !== LEGACY_SINGLE_VAULT_ID) {
+    try {
+      if (getVaultById(activeVaultId)?.storageMode === 'portable') {
+        startVaultSyncWatcher(activeVaultId, newPath);
+      }
+    } catch {
+      // Watcher startup is best-effort.
+    }
+  }
 }
 
 export function runQuery(sql: string, params: unknown[] = []): void {

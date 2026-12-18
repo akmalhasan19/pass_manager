@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useId } from 'react';
 import Modal from '../ui/Modal';
 import ColumnMapper from './ColumnMapper';
 import DuplicatePreview from './DuplicatePreview';
@@ -13,6 +13,7 @@ import {
   type DuplicateResolutionMap,
 } from '../../../shared/types';
 import type { CsvColumnMapping } from '../../../shared/types';
+import { detectBrowserCsvFormat } from './csvFormatDetect';
 
 interface ImportDialogProps {
   isOpen: boolean;
@@ -28,6 +29,7 @@ interface ImportDialogProps {
 type DialogStep =
   | 'select-format'
   | 'select-file'
+  | 'enter-passphrase'
   | 'column-mapping'
   | 'importing'
   | 'duplicate-preview'
@@ -51,9 +53,26 @@ export default function ImportDialog({
   const [parsedPayload, setParsedPayload] = useState<ImportPayload | null>(null);
   const [duplicateReport, setDuplicateReport] = useState<DuplicateReport | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [passphraseError, setPassphraseError] = useState('');
+  const [showImportPassphrase, setShowImportPassphrase] = useState(false);
+  const passphraseInputId = useId();
   const [importResult, setImportResult] = useState<{ itemCount?: number }>({});
   const { showSuccess, showError } = useToast();
   const initialFileProcessedRef = useRef(false);
+
+  const clearPassphraseState = useCallback(() => {
+    setImportPassphrase('');
+    setPassphraseError('');
+    setShowImportPassphrase(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      // SECURITY: Clear transient import passphrase state on unmount
+      setImportPassphrase('');
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -73,9 +92,10 @@ export default function ImportDialog({
     setParsedPayload(null);
     setDuplicateReport(null);
     setErrorMessage('');
+    clearPassphraseState();
     setImportResult({});
     initialFileProcessedRef.current = false;
-  }, []);
+  }, [clearPassphraseState]);
 
   const handleClose = useCallback(() => {
     resetDialog();
@@ -89,12 +109,21 @@ export default function ImportDialog({
     const fmt = initialFile.format;
     const fPath = initialFile.filePath;
     const content = initialFile.content;
+    const detected = detectBrowserCsvFormat(content);
+    const effectiveFmt =
+      detected &&
+      (fmt === 'generic-csv' ||
+        fmt === '1password-csv' ||
+        fmt === 'chrome-csv' ||
+        fmt === 'firefox-csv')
+        ? detected
+        : fmt;
 
-    setSelectedFormat(fmt);
+    setSelectedFormat(effectiveFmt);
     setSelectedFile(fPath);
     setFileContent(content);
 
-    if (fmt === 'generic-csv') {
+    if (effectiveFmt === 'generic-csv') {
       const parseGeneric = async () => {
         setStep('importing');
         try {
@@ -119,8 +148,24 @@ export default function ImportDialog({
       const parseFile = async () => {
         setStep('importing');
         try {
+          if (effectiveFmt === 'encrypted-json') {
+            const inspectResult = await window.electron.import.inspectEncrypted(content);
+            if (!inspectResult.success) {
+              const msg = inspectResult.error ?? t('import.error.failedParseFile');
+              setErrorMessage(msg);
+              setStep('error');
+              showError(msg);
+              return;
+            }
+            if (inspectResult.data.requiresPassphrase) {
+              clearPassphraseState();
+              setStep('enter-passphrase');
+              return;
+            }
+          }
+
           const parseResult = await window.electron.import.parseFile({
-            format: fmt,
+            format: effectiveFmt,
             filePath: fPath,
             content,
           });
@@ -213,6 +258,18 @@ export default function ImportDialog({
       setSelectedFile(result.data.filePath);
       setFileContent(result.data.content);
 
+      const detected = detectBrowserCsvFormat(result.data.content);
+      if (detected && detected !== selectedFormat) {
+        setSelectedFormat(detected);
+        await parseAndCheckDuplicates(
+          result.data.content,
+          result.data.filePath,
+          undefined,
+          detected,
+        );
+        return;
+      }
+
       if (selectedFormat === 'generic-csv') {
         const headersResult = await window.electron.import.getCsvHeaders(result.data.content);
 
@@ -226,8 +283,23 @@ export default function ImportDialog({
         setCsvHeaders(headersResult.data.headers);
         setCsvSampleRow(headersResult.data.sampleRow);
         setStep('column-mapping');
+      } else if (selectedFormat === 'encrypted-json') {
+        const inspectResult = await window.electron.import.inspectEncrypted(result.data.content);
+        if (!inspectResult.success) {
+          const msg = inspectResult.error ?? t('import.error.failedParseFile');
+          setErrorMessage(msg);
+          setStep('error');
+          showError(msg);
+          return;
+        }
+        if (inspectResult.data.requiresPassphrase) {
+          clearPassphraseState();
+          setStep('enter-passphrase');
+          return;
+        }
+        await parseAndCheckDuplicates(result.data.content, result.data.filePath);
       } else {
-        await parseAndCheckDuplicates(result.data.content);
+        await parseAndCheckDuplicates(result.data.content, result.data.filePath);
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unknown error.');
@@ -237,17 +309,29 @@ export default function ImportDialog({
   }, [selectedFormat]); // eslint-disable-line react-hooks/exhaustive-deps -- parseAndCheckDuplicates is defined below with stable deps
 
   const parseAndCheckDuplicates = useCallback(
-    async (content: string) => {
-      if (!selectedFormat) return;
+    async (
+      content: string,
+      filePathOverride?: string,
+      passphrase?: string,
+      formatOverride?: ImportFormat,
+    ) => {
+      const formatToUse = formatOverride ?? selectedFormat;
+      if (!formatToUse) return;
 
       try {
         const parseResult = await window.electron.import.parseFile({
-          format: selectedFormat,
-          filePath: selectedFile ?? '',
+          format: formatToUse,
+          filePath: filePathOverride ?? selectedFile ?? '',
           content,
+          ...(passphrase !== undefined ? { passphrase } : {}),
         });
 
         if (!parseResult.success) {
+          if (formatToUse === 'encrypted-json' && passphrase !== undefined) {
+            setPassphraseError(parseResult.error ?? t('import.passphrase.error.incorrect'));
+            setStep('enter-passphrase');
+            return;
+          }
           setErrorMessage(parseResult.error ?? 'Failed to parse file.');
           setStep('error');
           showError(parseResult.error ?? 'Failed to parse file.');
@@ -279,13 +363,36 @@ export default function ImportDialog({
           });
         }
       } catch (err) {
+        if (formatToUse === 'encrypted-json' && passphrase !== undefined) {
+          setPassphraseError(
+            err instanceof Error ? err.message : t('import.passphrase.error.incorrect'),
+          );
+          setStep('enter-passphrase');
+          return;
+        }
         setErrorMessage(err instanceof Error ? err.message : 'Unknown error.');
         setStep('error');
         showError(err instanceof Error ? err.message : 'Import failed.');
       }
     },
-    [selectedFormat, selectedFile],
+    [selectedFormat, selectedFile, t],
   ); // eslint-disable-line react-hooks/exhaustive-deps -- commitImport is defined below with stable deps
+
+  const handlePassphraseSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!importPassphrase) {
+        setPassphraseError(t('import.passphrase.error.required'));
+        return;
+      }
+      const passphraseToUse = importPassphrase;
+      // SECURITY: Clear passphrase state immediately upon submit
+      clearPassphraseState();
+      setStep('importing');
+      await parseAndCheckDuplicates(fileContent, selectedFile ?? '', passphraseToUse);
+    },
+    [importPassphrase, clearPassphraseState, parseAndCheckDuplicates, fileContent, selectedFile, t],
+  );
 
   const handleColumnMapping = useCallback(
     async (mapping: CsvColumnMapping) => {
@@ -397,15 +504,20 @@ export default function ImportDialog({
     setParsedPayload(null);
     setDuplicateReport(null);
     setErrorMessage('');
-  }, []);
+    clearPassphraseState();
+  }, [clearPassphraseState]);
 
   const formatIcons: Record<ImportFormat, string> = {
     'keepass-xml': '\u{1F5DD}\u{FE0F}',
     'bitwarden-json': '\u{1F7E6}',
     '1password-csv': '\u{1F511}',
+    'chrome-csv': '\u{1F310}',
+    'firefox-csv': '\u{1F98A}',
     'generic-csv': '\u{1F4C4}',
     'encrypted-json': '\u{1F512}',
   };
+
+  const visibleFormats = IMPORT_FORMATS;
 
   return (
     <Modal
@@ -451,7 +563,7 @@ export default function ImportDialog({
               {t('import.selectFormat.title')}
             </p>
             <div className="grid gap-2">
-              {IMPORT_FORMATS.map((fmt) => (
+              {visibleFormats.map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
@@ -524,6 +636,74 @@ export default function ImportDialog({
               </button>
             </div>
           </div>
+        )}
+
+        {step === 'enter-passphrase' && (
+          <form onSubmit={handlePassphraseSubmit} className="space-y-4">
+            <div className="rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-800 dark:border-accent-800 dark:bg-accent-900/20 dark:text-accent-200">
+              <p className="font-semibold">{t('import.passphrase.title')}</p>
+              <p className="mt-1 opacity-90">{t('import.passphrase.description')}</p>
+            </div>
+
+            {selectedFile && (
+              <p className="truncate text-xs text-surface-500 dark:text-surface-400">
+                {selectedFile.split(/[/\\]/).pop()}
+              </p>
+            )}
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={passphraseInputId}
+                className="text-xs font-medium text-surface-700 dark:text-surface-300"
+              >
+                {t('import.passphrase.label')}
+              </label>
+              <div className="relative">
+                <input
+                  id={passphraseInputId}
+                  type={showImportPassphrase ? 'text' : 'password'}
+                  value={importPassphrase}
+                  onChange={(e) => {
+                    setImportPassphrase(e.target.value);
+                    setPassphraseError('');
+                  }}
+                  placeholder={t('import.passphrase.placeholder')}
+                  autoFocus
+                  autoComplete="current-password"
+                  className="w-full rounded-lg border border-surface-300 bg-white px-3 py-2 pr-16 text-sm text-surface-900 outline-none focus:border-accent-500 dark:border-surface-600 dark:bg-surface-800 dark:text-surface-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowImportPassphrase((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-2 py-0.5 text-xs text-surface-500 hover:text-surface-700 dark:text-surface-400 dark:hover:text-surface-200"
+                >
+                  {t(showImportPassphrase ? 'export.passphrase.hide' : 'export.passphrase.show')}
+                </button>
+              </div>
+            </div>
+
+            {passphraseError && (
+              <p className="text-xs text-danger-600 dark:text-danger-400" role="alert">
+                {passphraseError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  clearPassphraseState();
+                  setStep('select-file');
+                }}
+                className="notion-button-ghost rounded-lg px-4 py-2 text-sm"
+              >
+                {t('import.error.cancel')}
+              </button>
+              <button type="submit" className="notion-button-primary rounded-lg px-4 py-2 text-sm">
+                {t('import.passphrase.submit')}
+              </button>
+            </div>
+          </form>
         )}
 
         {step === 'column-mapping' && selectedFormat === 'generic-csv' && (

@@ -1,14 +1,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { app } from 'electron';
 import { randomBytes } from 'node:crypto';
 import {
   containsPathTraversal,
   isPathWithinDirectory,
   FILE_SIZE_LIMITS,
 } from '../../shared/fileSecurity';
-
-const COVERS_DIR_NAME = 'covers';
+import { resolveVaultCoversDir } from './vaultPathResolver';
 
 const ALLOWED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
 
@@ -22,8 +20,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 export function getCoversDir(vaultId: string): string {
-  const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
-  const dir = join(userDataPath, COVERS_DIR_NAME, vaultId);
+  const dir = resolveVaultCoversDir(vaultId);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }

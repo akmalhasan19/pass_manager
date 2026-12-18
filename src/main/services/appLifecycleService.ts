@@ -3,27 +3,33 @@ import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../database/connection';
-import type { AppLifecyclePreferences } from '../../shared/types';
+import type { AppLifecyclePreferences, AppLocale } from '../../shared/types';
 
 /**
  * App-level background lifecycle preferences (Fase 2).
  *
  * Stored in `{userData}/app-preferences.json` so the main process can
  * honor them before any vault is unlocked (window close / autostart).
- * The file contains ONLY three non-sensitive booleans — never key
- * material, credentials, or vault paths.
+ * The file contains ONLY three non-sensitive booleans and the UI locale —
+ * never key material, credentials, or vault paths.
  */
 
 export const DEFAULT_LIFECYCLE_PREFERENCES: AppLifecyclePreferences = {
   closeToTray: true,
   startMinimized: false,
   launchAtStartup: false,
+  locale: 'en',
 };
 
 const LINUX_AUTOSTART_FILE_NAME = 'securepass-manager.desktop';
 
 function isBoolean(value: unknown): value is boolean {
   return typeof value === 'boolean';
+}
+
+/** Strictly accept only the supported UI locales. */
+export function isSupportedLocale(value: unknown): value is AppLocale {
+  return value === 'en' || value === 'id';
 }
 
 /**
@@ -45,6 +51,7 @@ export function parseLifecyclePreferences(raw: unknown): AppLifecyclePreferences
     launchAtStartup: isBoolean(obj.launchAtStartup)
       ? obj.launchAtStartup
       : DEFAULT_LIFECYCLE_PREFERENCES.launchAtStartup,
+    locale: isSupportedLocale(obj.locale) ? obj.locale : DEFAULT_LIFECYCLE_PREFERENCES.locale,
   };
 }
 
@@ -56,6 +63,7 @@ export function sanitizeLifecyclePreferencePatch(
   if (isBoolean(patch.closeToTray)) sanitized.closeToTray = patch.closeToTray;
   if (isBoolean(patch.startMinimized)) sanitized.startMinimized = patch.startMinimized;
   if (isBoolean(patch.launchAtStartup)) sanitized.launchAtStartup = patch.launchAtStartup;
+  if (isSupportedLocale(patch.locale)) sanitized.locale = patch.locale;
   return sanitized;
 }
 

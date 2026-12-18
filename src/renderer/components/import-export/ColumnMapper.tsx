@@ -9,6 +9,50 @@ interface ColumnMapperProps {
   onBack: () => void;
 }
 
+const CSV_FIELDS: CsvColumn[] = ['title', 'username', 'password', 'url', 'notes', 'tags'];
+
+/** Common header aliases from browser and password-manager CSV exports. */
+export const HEADER_ALIASES: Record<CsvColumn, readonly string[]> = {
+  title: ['title', 'name', 'site', 'service', 'account', 'label', 'website name'],
+  username: ['username', 'user', 'login', 'login_username', 'email', 'account name', 'user name'],
+  password: ['password', 'pass', 'login_password', 'secret', 'pwd'],
+  url: ['url', 'uri', 'login_uri', 'website', 'web address', 'origin', 'hostname', 'domain'],
+  notes: ['notes', 'note', 'extra', 'comment', 'comments', 'description', 'memo'],
+  tags: ['tags', 'tag', 'folder', 'grouping', 'category', 'labels'],
+};
+
+/**
+ * Builds an initial column mapping: exact header matches first, then
+ * aliases in priority order. Each CSV column is mapped at most once.
+ */
+export function buildAutoMapping(csvHeaders: string[]): CsvColumnMapping {
+  const lowerHeaders = csvHeaders.map((header) => header.toLowerCase().trim());
+  const usedIndexes = new Set<number>();
+  const auto: CsvColumnMapping = {};
+
+  for (const field of CSV_FIELDS) {
+    const idx = lowerHeaders.findIndex((header, i) => !usedIndexes.has(i) && header === field);
+    if (idx !== -1) {
+      auto[field] = csvHeaders[idx];
+      usedIndexes.add(idx);
+    }
+  }
+
+  for (const field of CSV_FIELDS) {
+    if (auto[field]) continue;
+    for (const alias of HEADER_ALIASES[field]) {
+      const idx = lowerHeaders.findIndex((header, i) => !usedIndexes.has(i) && header === alias);
+      if (idx !== -1) {
+        auto[field] = csvHeaders[idx];
+        usedIndexes.add(idx);
+        break;
+      }
+    }
+  }
+
+  return auto;
+}
+
 export default function ColumnMapper({
   csvHeaders,
   sampleRow,
@@ -17,19 +61,7 @@ export default function ColumnMapper({
 }: ColumnMapperProps): React.ReactElement {
   const { t } = useTranslation();
   const errorId = useId();
-  const [mapping, setMapping] = useState<CsvColumnMapping>(() => {
-    const auto: CsvColumnMapping = {};
-    const lowerHeaders = csvHeaders.map((h) => h.toLowerCase().trim());
-
-    const fields: CsvColumn[] = ['title', 'username', 'password', 'url', 'notes', 'tags'];
-    for (const key of fields) {
-      const idx = lowerHeaders.indexOf(key);
-      if (idx !== -1) {
-        auto[key] = csvHeaders[idx];
-      }
-    }
-    return auto;
-  });
+  const [mapping, setMapping] = useState<CsvColumnMapping>(() => buildAutoMapping(csvHeaders));
 
   const [error, setError] = useState('');
 

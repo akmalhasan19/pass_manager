@@ -13,7 +13,11 @@ import { useItemStore } from '../stores/itemStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFolderStore } from '../stores/folderStore';
 import { useTranslation } from '../i18n/useTranslation';
-import type { VaultConflictInfo, VaultConflictResolution } from '../../shared/types';
+import type {
+  VaultConflictInfo,
+  VaultConflictResolution,
+  VaultExternalChangeInfo,
+} from '../../shared/types';
 
 export default function MainAppPage(): React.ReactElement {
   const { timeRemaining, showWarning, extendTimer, isEnabled } = useAutoLock();
@@ -21,6 +25,9 @@ export default function MainAppPage(): React.ReactElement {
   const [conflictInfo, setConflictInfo] = useState<VaultConflictInfo | null>(null);
   const [isResolvingConflict, setIsResolvingConflict] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [externalChange, setExternalChange] = useState<VaultExternalChangeInfo | null>(null);
+  const [isReloadingExternal, setIsReloadingExternal] = useState(false);
+  const [externalReloadError, setExternalReloadError] = useState<string | null>(null);
 
   // Listen for cloud-drive sync conflicts pushed from the main process.
   useEffect(() => {
@@ -32,6 +39,48 @@ export default function MainAppPage(): React.ReactElement {
       window.electron.vaults.removeConflictDetectedListener();
     };
   }, []);
+
+  // Listen for live external changes on a portable vault's database file.
+  useEffect(() => {
+    window.electron.vaults.onExternalChangeDetected((info) => {
+      setExternalChange(info);
+      setExternalReloadError(null);
+    });
+    return () => {
+      window.electron.vaults.removeExternalChangeDetectedListener();
+    };
+  }, []);
+
+  const refreshVisibleData = useCallback(() => {
+    const itemState = useItemStore.getState();
+    const { activeView, selectedTagId } = useUIStore.getState();
+    if (activeView === 'favorites') {
+      void itemState.loadFavorites();
+    } else if (activeView === 'tag' && selectedTagId) {
+      void itemState.loadItemsByTag(selectedTagId);
+    } else if (itemState.currentFolderId) {
+      void itemState.loadItems(itemState.currentFolderId);
+    }
+    void useFolderStore.getState().loadTree();
+  }, []);
+
+  const handleReloadFromDisk = useCallback(async () => {
+    setIsReloadingExternal(true);
+    setExternalReloadError(null);
+    try {
+      const result = await window.electron.vaults.reloadFromDisk();
+      if (result.success) {
+        setExternalChange(null);
+        refreshVisibleData();
+      } else {
+        setExternalReloadError(result.error || t('vault.externalChange.reloadFailed'));
+      }
+    } catch {
+      setExternalReloadError(t('vault.externalChange.reloadFailed'));
+    } finally {
+      setIsReloadingExternal(false);
+    }
+  }, [refreshVisibleData, t]);
 
   // Refresh visible lists when the browser extension creates/updates an
   // item (main process pushes `vault:itemsChanged`).
@@ -100,6 +149,35 @@ export default function MainAppPage(): React.ReactElement {
       <TitleBar />
       <OtpOnboardingBanner />
       <ExtensionSetupBanner />
+      {externalChange && (
+        <div className="flex items-center justify-between gap-3 border-b border-accent-200 bg-accent-50 px-4 py-2 text-xs text-accent-800 dark:border-accent-800/50 dark:bg-accent-900/30 dark:text-accent-200">
+          <span>{t('vault.externalChange.banner')}</span>
+          {externalReloadError && (
+            <span className="text-danger-600 dark:text-danger-400">{externalReloadError}</span>
+          )}
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              className="notion-button h-7 text-xs"
+              onClick={() => void handleReloadFromDisk()}
+              disabled={isReloadingExternal}
+            >
+              {t('vault.externalChange.reloadNow')}
+            </button>
+            <button
+              type="button"
+              className="notion-button-ghost h-7 text-xs"
+              onClick={() => {
+                setExternalChange(null);
+                setExternalReloadError(null);
+              }}
+              disabled={isReloadingExternal}
+            >
+              {t('vault.externalChange.dismiss')}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-1 overflow-hidden">
         <Sidebar />
         <MainPanel />

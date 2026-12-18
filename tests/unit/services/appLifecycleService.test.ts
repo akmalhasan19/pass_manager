@@ -41,6 +41,7 @@ import {
   DEFAULT_LIFECYCLE_PREFERENCES,
   getLifecyclePreferencesPath,
   getLinuxAutostartFilePath,
+  isSupportedLocale,
   parseLifecyclePreferences,
   readEffectiveLifecyclePreferences,
   readLifecyclePreferences,
@@ -86,24 +87,35 @@ describe('appLifecycleService preferences persistence', () => {
     expect(readLifecyclePreferences()).toEqual(DEFAULT_LIFECYCLE_PREFERENCES);
   });
 
-  it('round-trips preferences through disk with only the 3 boolean keys', () => {
+  it('round-trips preferences through disk with only the non-sensitive keys', () => {
     const written = writeLifecyclePreferences({
       closeToTray: false,
       startMinimized: true,
       launchAtStartup: true,
+      locale: 'en',
     });
 
-    expect(written).toEqual({ closeToTray: false, startMinimized: true, launchAtStartup: true });
+    expect(written).toEqual({
+      closeToTray: false,
+      startMinimized: true,
+      launchAtStartup: true,
+      locale: 'en',
+    });
     expect(readLifecyclePreferences()).toEqual(written);
 
-    // The file must never carry anything beyond the 3 non-sensitive flags.
+    // The file must never carry anything beyond the 3 boolean flags + locale.
     const raw = JSON.parse(readFileSync(getLifecyclePreferencesPath(), 'utf-8')) as Record<
       string,
       unknown
     >;
-    expect(Object.keys(raw).sort()).toEqual(['closeToTray', 'launchAtStartup', 'startMinimized']);
-    for (const value of Object.values(raw)) {
-      expect(typeof value).toBe('boolean');
+    expect(Object.keys(raw).sort()).toEqual([
+      'closeToTray',
+      'launchAtStartup',
+      'locale',
+      'startMinimized',
+    ]);
+    for (const [key, value] of Object.entries(raw)) {
+      expect(typeof value).toBe(key === 'locale' ? 'string' : 'boolean');
     }
   });
 
@@ -115,18 +127,47 @@ describe('appLifecycleService preferences persistence', () => {
     expect(parseLifecyclePreferences('nope')).toEqual(DEFAULT_LIFECYCLE_PREFERENCES);
     expect(
       parseLifecyclePreferences({ closeToTray: 'yes', startMinimized: 1, launchAtStartup: true }),
-    ).toEqual({ closeToTray: true, startMinimized: false, launchAtStartup: true });
+    ).toEqual({ closeToTray: true, startMinimized: false, launchAtStartup: true, locale: 'en' });
   });
 
-  it('sanitizes patches by keeping only genuine booleans', () => {
+  it('sanitizes patches by keeping only genuine booleans and supported locales', () => {
     expect(
       sanitizeLifecyclePreferencePatch({
         closeToTray: false,
         // @ts-expect-error runtime garbage must be dropped
         startMinimized: 'hidden',
         launchAtStartup: true,
+        locale: 'id',
       }),
-    ).toEqual({ closeToTray: false, launchAtStartup: true });
+    ).toEqual({ closeToTray: false, launchAtStartup: true, locale: 'id' });
+
+    expect(
+      sanitizeLifecyclePreferencePatch({
+        // @ts-expect-error runtime garbage must be dropped
+        locale: 'fr',
+      }),
+    ).toEqual({});
+  });
+
+  it('validates and persists the locale strictly', () => {
+    expect(isSupportedLocale('en')).toBe(true);
+    expect(isSupportedLocale('id')).toBe(true);
+    expect(isSupportedLocale('fr')).toBe(false);
+    expect(isSupportedLocale(undefined)).toBe(false);
+    expect(isSupportedLocale(1)).toBe(false);
+
+    expect(parseLifecyclePreferences({ locale: 'id' }).locale).toBe('id');
+    expect(parseLifecyclePreferences({ locale: 'fr' }).locale).toBe('en');
+    expect(parseLifecyclePreferences({ locale: 42 }).locale).toBe('en');
+
+    const written = writeLifecyclePreferences({
+      closeToTray: true,
+      startMinimized: false,
+      launchAtStartup: false,
+      locale: 'id',
+    });
+    expect(written.locale).toBe('id');
+    expect(readLifecyclePreferences().locale).toBe('id');
   });
 
   it('reflects the actual OS login-item state in effective preferences', () => {

@@ -339,6 +339,26 @@ settings, with repository search as fallback for pre-index states.
   attachment blobs; `purgeTempDirectorySecurely()` wipes `{userData}/temp/`
   on `lockCurrentVault()`, `before-quit`, and `whenReady` (crash cleanup).
 
+## Portable Export (.spm v2), Live Sync Watcher, i18n & Browser Importer (v0.6.0)
+
+### Passphrase-Protected `.spm` v2 Export & Full-Fidelity Import (`exportHandlers.ts`, `encryptedJsonParser.ts`, `importCommit.ts`)
+
+- `.spm` v2 derives a standalone `exportKey` via Argon2id (`SALT_BYTES = 32`) from a user-chosen export passphrase and encrypts a transient portable payload (items, passwords, notes, OTP configs, password history, custom fields, folders, tags, and attachments resolved via `resolveAttachmentFilePath()`) using AES-256-GCM with AAD `SPM:v2:export`.
+- `import:inspectEncrypted` inspects `.spm` files to detect `formatVersion` (1 vs 2) and prompt for a passphrase when required. `.spm` v1 files remain backward-compatible on their originating vault.
+- `IMPORT_COMMIT` executes transactionally with hierarchical folder UUID remapping, case-insensitive tag reuse, `item_tags`, `isFavorite`, re-encrypted OTP secrets, sanitized attachment writes under `resolveVaultAttachmentsDir()`, and `'replace'` duplicate resolution.
+
+### Managed → Portable Migration & Live External Sync Watcher (`vaultHandlers.ts`, `vaultSyncWatcher.ts`, `vaultPathResolver.ts`)
+
+- `resolveVaultCoversDir(vaultId)` co-locates cover images inside `{vaultDirectory}/covers` for portable vaults while preserving `containsPathTraversal()` and `isPathWithinDirectory()` checks in `coverImageStorage.ts`.
+- `vault:convertToPortable` takes a `pre_migration` `.spmv` snapshot, copies `vault.db`, `vault.auth.json`, attachments, and covers to the target directory, verifies `SPDB` headers and SHA-256 checksums, writes `vault.meta.json` atomically, updates `vault-registry.json`, and re-points the active DB connection.
+- `vaultSyncWatcher.ts` watches the parent directory of portable `vault.db` with `600ms` debounce, self-write grace (`1500ms` + SHA-256 hash tracking in `connection.ts`), and `SPDB` header validation before emitting `vault:externalChangeDetected`. `vault:reloadFromDisk` closes without saving, reopens with the active DEK, and rebuilds the search index. Watcher handles are always closed on lock, DB close, and `before-quit`.
+
+### Language Switcher (EN / ID) & Browser CSV Importer (`appLifecycleService.ts`, `browserCsvParser.ts`, `ColumnMapper.tsx`)
+
+- `AppLifecyclePreferences` persists `locale: 'en' | 'id'` in `{userData}/app-preferences.json`, bootstrapped in `App.tsx` on cold start and toggleable from both `SettingsView` and `LockScreenPage`.
+- `browserCsvParser.ts` adds `chrome-csv` (Chrome/Edge/Brave/Opera/Vivaldi with `android://` package title extraction) and `firefox-csv` (URL-derived titles, epoch timestamps, `chrome://FirefoxAccounts` skip), paired with CSV header auto-detection in `ImportDialog` and alias auto-mapping in `ColumnMapper.tsx`.
+- New IPC channels: `import:inspectEncrypted`, `vault:convertToPortable`, `vault:reloadFromDisk`, and push event `vault:externalChangeDetected`.
+
 ### Background Lifecycle (`appLifecycleService.ts`, `index.ts`, `quickPickerManager.ts`)
 
 - `{userData}/app-preferences.json` stores only `closeToTray`,
@@ -436,7 +456,9 @@ tests/
 │   ├── generator           # Password generator interaction
 │   ├── settings            # Theme, auto-lock, persistence
 │   ├── core-ux-lifecycle   # Tray close/quit, attachment preview + lock purge, DnD move, filters, passphrase
-│   └── totp-integration    # OTP config, generation, privacy, QR modal/import, stability
+│   ├── totp-integration    # OTP config, generation, privacy, QR modal/import, stability
+│   ├── v05-portable-bulk-home # Bulk move, HomeView shortcuts, QuickFind tag routing
+│   └── v06-export-migration-i18n-import # EN/ID persistence, Chrome/Firefox CSV import, .spm v2 cross-vault TOTP round-trip
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation

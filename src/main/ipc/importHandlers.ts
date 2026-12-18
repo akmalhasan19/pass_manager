@@ -10,32 +10,20 @@ import {
   type CsvColumnMapping,
   type DuplicateReport,
   type ImportCommitRequest,
+  type ExportInspectResult,
 } from '../../shared/types';
 import {
   createImporterFactoryWithAllDefaults,
   createGenericCsvImporterWithMapping,
 } from '../import-export/registry';
 import { parseCsvLine } from '../import-export/plainTextFormats';
-import {
-  detectDuplicates,
-  buildExistingItemRefs,
-  applyResolutionMap,
-} from '../import-export/duplicateDetection';
+import { detectDuplicates, buildExistingItemRefs } from '../import-export/duplicateDetection';
+import { commitImportPayload } from '../import-export/importCommit';
+import { inspectEncryptedExport } from '../import-export/parsers/encryptedJsonParser';
 import { ItemRepository } from '../database/repositories/ItemRepository';
-import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
-import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
-import { CUSTOM_FIELD_LIMITS, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
-import { isCustomFieldType, sanitizeCustomFieldLabel } from '../../shared/validation';
-import {
-  isDatabaseOpen,
-  getDatabase,
-  getActiveVaultId,
-  saveDatabase,
-} from '../database/connection';
+import { isDatabaseOpen, getActiveVaultId, saveDatabase } from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { getVaultById } from '../file-system/vaultRegistry';
-import { encryptString } from '../crypto/encryption';
-import { secureClear } from '../../shared/secureMemory';
 import { DatabaseConflictError } from '../../shared/types';
 import { logger } from '../../shared/logger';
 import {
@@ -44,14 +32,17 @@ import {
 } from '../services/autoBackupService';
 import { buildSearchIndex } from '../services/searchIndexService';
 
+/** Hard cap on the size of an import file passed over IPC (matches FILE_SIZE_LIMITS.IMPORT). */
+const MAX_IMPORT_CONTENT_CHARS = 100 * 1024 * 1024;
+
 const itemRepo = new ItemRepository();
-const historyRepo = new PasswordHistoryRepository();
-const customFieldRepo = new CustomFieldRepository();
 
 const FORMAT_FILTERS: Record<ImportFormat, Electron.FileFilter> = {
   'keepass-xml': { name: 'KeePass XML', extensions: ['xml'] },
   'bitwarden-json': { name: 'Bitwarden JSON', extensions: ['json'] },
   '1password-csv': { name: '1Password CSV', extensions: ['csv'] },
+  'chrome-csv': { name: 'Chrome / Edge / Brave CSV', extensions: ['csv'] },
+  'firefox-csv': { name: 'Firefox CSV', extensions: ['csv'] },
   'generic-csv': { name: 'CSV Files', extensions: ['csv'] },
   'encrypted-json': { name: 'SecurePass Backup', extensions: ['spm', 'json.encr'] },
 };
@@ -87,11 +78,18 @@ export function registerImportHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.IMPORT_OPEN_FILE_DIALOG,
     async (
-      _event,
+      event,
       { format }: { format: ImportFormat },
     ): Promise<{ success: boolean; data?: ImportDialogResult; error?: string }> => {
       try {
-        const win = BrowserWindow.getFocusedWindow();
+        const win =
+          BrowserWindow.getFocusedWindow() ??
+          (event?.sender && typeof BrowserWindow.fromWebContents === 'function'
+            ? BrowserWindow.fromWebContents(event.sender)
+            : null) ??
+          (typeof BrowserWindow.getAllWindows === 'function'
+            ? (BrowserWindow.getAllWindows()[0] ?? null)
+            : null);
         if (!win) {
           return { success: false, error: 'No active window.' };
         }
@@ -151,15 +149,26 @@ export function registerImportHandlers(): void {
     IPC_CHANNELS.IMPORT_PARSE_FILE,
     async (
       _event,
-      { format, filePath: _filePath, content }: ImportDialogResult,
+      {
+        format,
+        filePath: _filePath,
+        content,
+        passphrase,
+      }: ImportDialogResult & {
+        passphrase?: string;
+      },
     ): Promise<{ success: boolean; data?: ImportPayload; error?: string }> => {
       try {
-        if (!content) {
+        if (!content || typeof content !== 'string') {
           return { success: false, error: 'No file content provided.' };
         }
 
-        if (content.length === 0) {
-          return { success: false, error: 'File is empty.' };
+        if (content.length > MAX_IMPORT_CONTENT_CHARS) {
+          return { success: false, error: 'File is too large to import.' };
+        }
+
+        if (passphrase !== undefined && typeof passphrase !== 'string') {
+          return { success: false, error: 'Invalid export passphrase.' };
         }
 
         const factory = createImporterFactoryWithAllDefaults();
@@ -172,13 +181,39 @@ export function registerImportHandlers(): void {
         }
 
         const importer = factory.get(format);
-        const payload = importer.parse(content);
+        // Prefer the async path (Argon2id derivation for `.spm` v2).
+        const payload = importer.parseAsync
+          ? await importer.parseAsync(content, { passphrase })
+          : importer.parse(content, { passphrase });
 
         return { success: true, data: payload };
       } catch (error) {
         return {
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error parsing file.',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.IMPORT_INSPECT_ENCRYPTED,
+    async (
+      _event,
+      { content }: { content: string },
+    ): Promise<{ success: boolean; data?: ExportInspectResult; error?: string }> => {
+      try {
+        if (!content || typeof content !== 'string') {
+          return { success: false, error: 'No file content provided.' };
+        }
+        if (content.length > MAX_IMPORT_CONTENT_CHARS) {
+          return { success: false, error: 'File is too large to import.' };
+        }
+        return { success: true, data: inspectEncryptedExport(content) };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error inspecting file.',
         };
       }
     },
@@ -299,24 +334,17 @@ export function registerImportHandlers(): void {
           return { success: false, error: 'No master key available. Unlock first.' };
         }
 
-        const finalPayload = applyResolutionMap(payload, resolutionMap);
-        const db = getDatabase();
-
-        if (!db) {
-          return { success: false, error: 'Database not available.' };
+        if (
+          !payload ||
+          !Array.isArray(payload.items) ||
+          !Array.isArray(payload.folders) ||
+          !Array.isArray(payload.tags) ||
+          !Array.isArray(payload.attachments) ||
+          !resolutionMap ||
+          !Array.isArray(resolutionMap.items)
+        ) {
+          return { success: false, error: 'Invalid import payload.' };
         }
-
-        const replaceMap = new Map<number, string>();
-        for (const dup of resolutionMap.items) {
-          const res =
-            resolutionMap.perItemResolutions[dup.importItemIndex] ?? resolutionMap.globalResolution;
-          if (res === 'replace') {
-            replaceMap.set(dup.importItemIndex, dup.existingItemId);
-          }
-        }
-
-        let importedCount = 0;
-        const replacedCount = 0;
 
         // Pre-import safety snapshot: flush pending changes to disk, then
         // bundle a `.spmv` v2 rollback point before mutating anything.
@@ -335,110 +363,32 @@ export function registerImportHandlers(): void {
           });
         }
 
-        db.run('BEGIN TRANSACTION');
+        // Folders, tags, items (create / replace), favorites, TOTP, history,
+        // custom fields and attachments are committed in ONE transaction.
+        const { importedCount, replacedCount } = commitImportPayload({
+          payload,
+          resolutionMap,
+          key,
+          vaultId: ctx.vaultId,
+        });
 
+        // Rebuild the in-memory search index so imported items (notes,
+        // custom fields, tags) are searchable immediately. Best-effort:
+        // a failed rebuild must not fail the committed import.
         try {
-          for (const item of finalPayload.items) {
-            const passwordEncrypted = item.password
-              ? (encryptString(item.password, key) as unknown as ArrayBuffer)
-              : null;
-            const notesEncrypted = item.notes
-              ? (encryptString(item.notes, key) as unknown as ArrayBuffer)
-              : null;
-
-            const created = itemRepo.create(item.folderId, {
-              title: item.title,
-              username: item.username,
-              passwordEncrypted,
-              // Preserve the exported password-change timestamp when present;
-              // otherwise create() stamps "now" for items with a password.
-              passwordUpdatedAt: item.passwordUpdatedAt ?? undefined,
-              url: item.url,
-              notesEncrypted,
-              emoji: item.emoji ?? null,
-              coverImage: item.coverImage ?? null,
-            });
-
-            // SECURITY: Wipe encrypted buffers after storing in database
-            if (passwordEncrypted) secureClear(passwordEncrypted as Buffer);
-            if (notesEncrypted) secureClear(notesEncrypted as Buffer);
-
-            // Re-encrypt and store any imported password history under the
-            // target vault key (inside the same import transaction).
-            if (item.passwordHistory && item.passwordHistory.length > 0) {
-              for (const entry of item.passwordHistory) {
-                if (!entry.password) continue;
-                const entryEncrypted = encryptString(entry.password, key) as unknown as ArrayBuffer;
-                historyRepo.add(created.id, entryEncrypted, entry.changedAt);
-                secureClear(entryEncrypted as Buffer);
-              }
-              historyRepo.prune(created.id, PASSWORD_HISTORY_MAX_ENTRIES);
-            }
-
-            // Re-encrypt and store any imported custom fields under the
-            // target vault key (inside the same import transaction).
-            // Invalid entries (bad type / empty label) are skipped rather
-            // than failing the whole import.
-            if (item.customFields && item.customFields.length > 0) {
-              const encryptedFields = item.customFields
-                .slice(0, CUSTOM_FIELD_LIMITS.MAX_FIELDS_PER_ITEM)
-                .filter(
-                  (field) =>
-                    field &&
-                    typeof field.label === 'string' &&
-                    field.label.trim().length > 0 &&
-                    isCustomFieldType(field.fieldType),
-                )
-                .map((field, index) => ({
-                  label: sanitizeCustomFieldLabel(field.label),
-                  fieldType: field.fieldType,
-                  valueEncrypted: encryptString(
-                    typeof field.value === 'string' ? field.value : '',
-                    key,
-                  ) as unknown as ArrayBuffer,
-                  sortOrder: typeof field.sortOrder === 'number' ? field.sortOrder : index,
-                }));
-              try {
-                if (encryptedFields.length > 0) {
-                  // Join the import transaction instead of nesting a new one.
-                  customFieldRepo.replaceForItem(created.id, encryptedFields, {
-                    transactional: false,
-                  });
-                }
-              } finally {
-                // SECURITY: Wipe encrypted buffers after storing in database
-                for (const field of encryptedFields) {
-                  secureClear(field.valueEncrypted as Buffer);
-                }
-              }
-            }
-
-            importedCount++;
-          }
-
-          db.run('COMMIT');
-
-          // Rebuild the in-memory search index so imported items (notes,
-          // custom fields, tags) are searchable immediately. Best-effort:
-          // a failed rebuild must not fail the committed import.
-          try {
-            saveDatabase();
-            await buildSearchIndex(key);
-          } catch (indexError) {
-            logger.warn('Failed to rebuild search index after import', {
-              vaultId: ctx.vaultId,
-              cause: indexError instanceof Error ? indexError.message : String(indexError),
-            });
-          }
-
-          return {
-            success: true,
-            data: { importedCount, replacedCount },
-          };
-        } catch (err) {
-          db.run('ROLLBACK');
-          throw err;
+          saveDatabase();
+          await buildSearchIndex(key);
+        } catch (indexError) {
+          logger.warn('Failed to rebuild search index after import', {
+            vaultId: ctx.vaultId,
+            cause: indexError instanceof Error ? indexError.message : String(indexError),
+          });
         }
+
+        return {
+          success: true,
+          data: { importedCount, replacedCount },
+        };
       } catch (error) {
         return {
           success: false,

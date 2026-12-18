@@ -1,0 +1,174 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://securepass.manager/schemas/export-v2.schema.json",
+  "title": "SecurePass Manager Passphrase-Protected Export v2",
+  "description": "JSON Schema for the decrypted inner payload of a .spm v2 export (formatVersion 2). Secrets are plaintext inside the payload because the whole payload is wrapped in a single AES-256-GCM envelope keyed from the export passphrase.",
+  "type": "object",
+  "required": ["formatVersion", "metadata", "folders", "items", "tags", "attachments"],
+  "additionalProperties": false,
+  "properties": {
+    "formatVersion": { "type": "integer", "const": 2 },
+    "metadata": { "$ref": "#/definitions/ExportMetadata" },
+    "folders": { "type": "array", "items": { "$ref": "#/definitions/ExportFolder" } },
+    "items": { "type": "array", "items": { "$ref": "#/definitions/ExportItemV2" } },
+    "tags": { "type": "array", "items": { "$ref": "#/definitions/ExportTag" } },
+    "attachments": { "type": "array", "items": { "$ref": "#/definitions/ExportAttachmentV2" } }
+  },
+  "definitions": {
+    "ExportMetadata": {
+      "type": "object",
+      "required": [
+        "appName",
+        "appVersion",
+        "exportedAt",
+        "formatVersion",
+        "schemaVersion",
+        "itemCount",
+        "folderCount",
+        "tagCount",
+        "attachmentCount"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "appName": { "type": "string", "const": "SecurePass Manager" },
+        "appVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[a-zA-Z0-9.]+)?$" },
+        "exportedAt": { "type": "integer", "minimum": 0 },
+        "formatVersion": { "type": "integer", "const": 2 },
+        "schemaVersion": { "type": "integer", "minimum": 1 },
+        "itemCount": { "type": "integer", "minimum": 0 },
+        "folderCount": { "type": "integer", "minimum": 0 },
+        "tagCount": { "type": "integer", "minimum": 0 },
+        "attachmentCount": { "type": "integer", "minimum": 0 },
+        "sourceVaultId": { "type": "string" },
+        "sourceVaultName": { "type": "string" }
+      }
+    },
+    "ExportFolder": {
+      "type": "object",
+      "required": ["id", "parentId", "name", "createdAt", "updatedAt", "sortOrder"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "parentId": { "type": ["string", "null"] },
+        "name": { "type": "string", "minLength": 1 },
+        "emoji": { "type": ["string", "null"] },
+        "coverImage": { "type": ["string", "null"] },
+        "createdAt": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 },
+        "sortOrder": { "type": "integer" }
+      }
+    },
+    "ExportItemV2": {
+      "type": "object",
+      "required": [
+        "id",
+        "folderId",
+        "title",
+        "username",
+        "password",
+        "url",
+        "notes",
+        "createdAt",
+        "updatedAt",
+        "isFavorite",
+        "sortOrder",
+        "tagIds",
+        "otp"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "folderId": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "username": { "type": "string" },
+        "password": { "type": ["string", "null"] },
+        "url": { "type": "string" },
+        "notes": { "type": ["string", "null"] },
+        "emoji": { "type": ["string", "null"] },
+        "coverImage": { "type": ["string", "null"] },
+        "createdAt": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 },
+        "passwordUpdatedAt": { "type": ["integer", "null"], "minimum": 0 },
+        "isFavorite": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "tagIds": { "type": "array", "items": { "type": "string" } },
+        "otp": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["secret", "period", "digits", "algorithm"],
+              "additionalProperties": false,
+              "properties": {
+                "secret": { "type": "string", "minLength": 1 },
+                "period": { "type": "integer", "minimum": 1 },
+                "digits": { "type": "integer", "minimum": 1, "maximum": 10 },
+                "algorithm": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "passwordHistory": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["password", "changedAt"],
+            "additionalProperties": false,
+            "properties": {
+              "password": { "type": "string" },
+              "changedAt": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "customFields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "fieldType", "value", "sortOrder"],
+            "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "fieldType": { "type": "string", "enum": ["text", "hidden", "url", "date"] },
+              "value": { "type": "string" },
+              "sortOrder": { "type": "integer" }
+            }
+          }
+        }
+      }
+    },
+    "ExportTag": {
+      "type": "object",
+      "required": ["id", "name", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      }
+    },
+    "ExportAttachmentV2": {
+      "type": "object",
+      "required": [
+        "id",
+        "itemId",
+        "folderId",
+        "fileName",
+        "mimeType",
+        "fileSize",
+        "dataBase64",
+        "createdAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "itemId": { "type": ["string", "null"] },
+        "folderId": { "type": ["string", "null"] },
+        "fileName": { "type": "string", "minLength": 1 },
+        "mimeType": { "type": "string" },
+        "fileSize": { "type": "integer", "minimum": 0 },
+        "dataBase64": { "type": "string" },
+        "createdAt": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

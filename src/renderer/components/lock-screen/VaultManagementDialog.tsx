@@ -43,6 +43,7 @@ export default function VaultManagementDialog({
     setDefaultVault,
     deleteVault,
     backupVault,
+    loadVaults,
     lock,
   } = useAuthStore();
 
@@ -60,6 +61,18 @@ export default function VaultManagementDialog({
   // --- Backup state ---
   const [showBackupDialog, setShowBackupDialog] = useState(false);
 
+  // --- Convert to portable state ---
+  const [showConvert, setShowConvert] = useState(false);
+  const [convertDir, setConvertDir] = useState('');
+  const [keepOriginal, setKeepOriginal] = useState(true);
+  const [isConverting, setIsConverting] = useState(false);
+  const [isSelectingConvertDir, setIsSelectingConvertDir] = useState(false);
+  const [convertError, setConvertError] = useState<string | null>(null);
+  const [convertSummary, setConvertSummary] = useState<{
+    attachmentsCount: number;
+    coversCount: number;
+  } | null>(null);
+
   const isActiveVault = vault !== null && activeVaultId === vault.id;
 
   // Reset state when vault changes or dialog opens/closes
@@ -73,6 +86,13 @@ export default function VaultManagementDialog({
       setKeepDatabase(false);
       setKeepAttachments(false);
       setShowBackupDialog(false);
+      setShowConvert(false);
+      setConvertDir('');
+      setKeepOriginal(true);
+      setIsConverting(false);
+      setIsSelectingConvertDir(false);
+      setConvertError(null);
+      setConvertSummary(null);
     }
   }, [isOpen, vault]);
 
@@ -167,6 +187,52 @@ export default function VaultManagementDialog({
   const handleCloseBackup = useCallback(() => {
     setShowBackupDialog(false);
   }, []);
+
+  // --- Convert to portable handlers ---
+  const handleChooseConvertFolder = useCallback(async () => {
+    if (!vault || !window.electron) return;
+    setConvertError(null);
+    setConvertSummary(null);
+    setIsSelectingConvertDir(true);
+    try {
+      const result = await window.electron.vaults.selectPortableDirDialog();
+      if (result.success && result.data?.directoryPath) {
+        setConvertDir(result.data.directoryPath);
+        setShowConvert(true);
+      }
+    } catch {
+      setConvertError(t('vault.manage.convertToPortable.error'));
+    } finally {
+      setIsSelectingConvertDir(false);
+    }
+  }, [vault, t]);
+
+  const handleConfirmConvert = useCallback(async () => {
+    if (!vault || !convertDir || !window.electron) return;
+    setIsConverting(true);
+    setConvertError(null);
+    try {
+      const result = await window.electron.vaults.convertToPortable({
+        vaultId: vault.id,
+        targetDirectory: convertDir,
+        removeOldManagedFiles: !keepOriginal,
+      });
+      if (result.success && result.data) {
+        setConvertSummary({
+          attachmentsCount: result.data.migratedFiles.attachmentsCount,
+          coversCount: result.data.migratedFiles.coversCount,
+        });
+        setShowConvert(false);
+        await loadVaults();
+      } else {
+        setConvertError(result.error || t('vault.manage.convertToPortable.error'));
+      }
+    } catch {
+      setConvertError(t('vault.manage.convertToPortable.error'));
+    } finally {
+      setIsConverting(false);
+    }
+  }, [vault, convertDir, keepOriginal, loadVaults, t]);
 
   // --- Delete handlers ---
   const handleOpenDeleteConfirm = useCallback(() => {
@@ -461,6 +527,37 @@ export default function VaultManagementDialog({
               <span>{t('vault.manage.backup.button')}</span>
             </button>
 
+            {/* Move managed vault to a cloud-synced portable folder */}
+            {vault.storageMode !== 'portable' && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 rounded-lg border border-surface-200 px-3 py-2.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:border-surface-700 dark:text-surface-300 dark:hover:bg-surface-700"
+                  onClick={handleChooseConvertFolder}
+                  disabled={isSelectingConvertDir || isConverting}
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    className="h-4 w-4 shrink-0 text-accent-500"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
+                    />
+                  </svg>
+                  <span>{t('vault.manage.convertToPortable.button')}</span>
+                </button>
+                <p className="px-1 text-[11px] text-surface-400 dark:text-surface-500">
+                  {t('vault.manage.convertToPortable.description')}
+                </p>
+              </div>
+            )}
+
             {/* Unlink portable vault (default safe action) */}
             {vault.storageMode === 'portable' && (
               <div className="space-y-1">
@@ -501,6 +598,61 @@ export default function VaultManagementDialog({
               <span>{t('vault.manage.delete.button')}</span>
             </button>
           </div>
+
+          {/* Convert to portable confirmation */}
+          {showConvert && convertDir && (
+            <div className="space-y-3 rounded-lg border border-accent-200 bg-accent-50/50 p-3 dark:border-accent-800/50 dark:bg-accent-900/20">
+              <p className="break-all text-xs text-surface-600 dark:text-surface-300">
+                {convertDir}
+              </p>
+              <label className="flex items-center gap-2 text-xs text-surface-700 dark:text-surface-300">
+                <input
+                  type="checkbox"
+                  checked={keepOriginal}
+                  onChange={(e) => setKeepOriginal(e.target.checked)}
+                  disabled={isConverting}
+                />
+                {t('vault.manage.convertToPortable.keepOriginal')}
+              </label>
+              {convertError && <p className="text-xs text-danger-500">{convertError}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="notion-button-ghost h-8 text-xs"
+                  onClick={() => {
+                    setShowConvert(false);
+                    setConvertError(null);
+                  }}
+                  disabled={isConverting}
+                >
+                  {t('item.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="notion-button h-8 text-xs"
+                  onClick={handleConfirmConvert}
+                  disabled={isConverting}
+                >
+                  {isConverting
+                    ? t('vault.manage.convertToPortable.moving')
+                    : t('vault.manage.convertToPortable.confirm')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Convert to portable result summary */}
+          {convertSummary && (
+            <div className="space-y-1 rounded-lg border border-accent-200 bg-accent-50/50 p-3 text-xs text-accent-700 dark:border-accent-800/50 dark:bg-accent-900/20 dark:text-accent-300">
+              <p>{t('vault.manage.convertToPortable.success')}</p>
+              <p>
+                {t('vault.manage.convertToPortable.summary', {
+                  attachments: convertSummary.attachmentsCount,
+                  covers: convertSummary.coversCount,
+                })}
+              </p>
+            </div>
+          )}
 
           {/* Close button */}
           <div className="flex justify-end">

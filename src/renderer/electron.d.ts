@@ -30,6 +30,10 @@ import {
   TagWithCount,
   BulkOperationResult,
   PortableVaultManifest,
+  ExportInspectResult,
+  ConvertToPortableInput,
+  ConvertToPortableResult,
+  VaultExternalChangeInfo,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -230,7 +234,10 @@ export interface ElectronWindowAPI {
 
 export interface ElectronImportAPI {
   openFileDialog(format: ImportFormat): Promise<IpcResult<ImportDialogResult>>;
-  parseFile(params: ImportDialogResult): Promise<IpcResult<ImportPayload>>;
+  parseFile(
+    params: ImportDialogResult & { passphrase?: string },
+  ): Promise<IpcResult<ImportPayload>>;
+  inspectEncrypted(content: string): Promise<IpcResult<ExportInspectResult>>;
   getCsvHeaders(content: string): Promise<IpcResult<CsvHeaderResult>>;
   parseGenericCsv(params: {
     content: string;
@@ -246,6 +253,7 @@ export interface ElectronImportAPI {
 export interface ElectronExportAPI {
   exportData(
     format: 'encrypted-json' | 'json-plain' | 'csv',
+    exportPassphrase?: string,
   ): Promise<IpcResult<{ filePath: string }>>;
   onProgress(callback: (progress: { percent: number; phase: string }) => void): void;
   removeProgressListener(): void;
@@ -369,6 +377,10 @@ export interface ElectronVaultsAPI {
     directoryPath: string;
     displayName?: string;
   }): Promise<IpcResult<VaultRegistryEntry>>;
+  convertToPortable(params: ConvertToPortableInput): Promise<IpcResult<ConvertToPortableResult>>;
+  reloadFromDisk(): Promise<IpcResult<void>>;
+  onExternalChangeDetected(callback: (info: VaultExternalChangeInfo) => void): void;
+  removeExternalChangeDetectedListener(): void;
 }
 
 export interface PortableVaultInspectResult {

@@ -41,7 +41,7 @@ export default function LockScreenPage(): React.ReactElement {
     vaultError,
     clearVaultError,
   } = useAuthStore();
-  const { t } = useTranslation();
+  const { t, locale, setLocale } = useTranslation();
 
   const isSetup = status === 'setup';
 
@@ -320,6 +320,18 @@ export default function LockScreenPage(): React.ReactElement {
     [selectedVaultId, recoveryKeyInput, newPassword, confirmNewPassword, t, checkAuth],
   );
 
+  const handleLocaleToggle = useCallback(
+    async (nextLocale: 'en' | 'id') => {
+      await setLocale(nextLocale);
+      try {
+        await window.electron.app.setLifecyclePrefs({ locale: nextLocale });
+      } catch {
+        // The UI language still changes for this session.
+      }
+    },
+    [setLocale],
+  );
+
   const isLoading = status === 'checking';
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [droppedFile, setDroppedFile] = useState<{
@@ -345,7 +357,29 @@ export default function LockScreenPage(): React.ReactElement {
   const showVaultSelector = !isSetup && vaults.length > 1;
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-surface-50 dark:bg-surface-900">
+    <div className="relative flex h-screen w-screen items-center justify-center bg-surface-50 dark:bg-surface-900">
+      {/* Compact language toggle (EN | ID) available before unlock/setup */}
+      <div
+        className="absolute right-4 top-4 flex items-center gap-1 rounded-full border border-surface-200 bg-white p-0.5 text-xs dark:border-surface-700 dark:bg-surface-850"
+        role="group"
+        aria-label={t('lockScreen.languageToggleAria')}
+      >
+        {(['en', 'id'] as const).map((option) => (
+          <button
+            key={option}
+            type="button"
+            onClick={() => void handleLocaleToggle(option)}
+            aria-pressed={locale === option}
+            className={`rounded-full px-2 py-0.5 font-medium transition-colors ${
+              locale === option
+                ? 'bg-accent-500 text-white'
+                : 'text-surface-500 hover:text-surface-700 dark:text-surface-400 dark:hover:text-surface-200'
+            }`}
+          >
+            {option.toUpperCase()}
+          </button>
+        ))}
+      </div>
       <div className="w-full max-w-sm animate-fade-in px-6" onKeyDown={handleKeyDown}>
         {/* Logo & Branding */}
         <div className="mb-8 flex flex-col items-center">

@@ -96,6 +96,14 @@
           "type": "integer",
           "minimum": 0,
           "description": "Total number of attachments in this export."
+        },
+        "sourceVaultId": {
+          "type": "string",
+          "description": "Optional ID of the vault this export was created from."
+        },
+        "sourceVaultName": {
+          "type": "string",
+          "description": "Optional display name of the vault this export was created from."
         }
       }
     },

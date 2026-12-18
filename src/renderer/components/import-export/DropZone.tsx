@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { useTranslation } from '../../i18n/useTranslation';
 import { IMPORT_FORMAT_EXTENSIONS, type ImportFormat } from '../../../shared/types';
+import { detectBrowserCsvFormat } from './csvFormatDetect';
 
 interface DropZoneProps {
   onFileDropped: (file: { format: ImportFormat; filePath: string; content: string }) => void;
@@ -93,8 +94,16 @@ export default function DropZone({
           return;
         }
 
+        let effectiveFormat = format;
+        if (file.name.toLowerCase().endsWith('.csv')) {
+          const detected = detectBrowserCsvFormat(content);
+          if (detected) {
+            effectiveFormat = detected;
+          }
+        }
+
         onFileDropped({
-          format,
+          format: effectiveFormat,
           filePath: file.name,
           content,
         });

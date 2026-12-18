@@ -17,14 +17,20 @@ export interface EncryptedData {
  * SECURITY: Callers MUST wipe the `plaintext` buffer after the returned
  * ciphertext is no longer needed. Use `secureClear(plaintext)` to zero
  * the buffer before releasing the reference.
+ *
+ * When `aad` is provided it is authenticated (but not encrypted) with the
+ * ciphertext; decryption fails unless the identical AAD is supplied.
  */
-export function encryptAES256GCM(plaintext: Buffer, key: Buffer): EncryptedData {
+export function encryptAES256GCM(plaintext: Buffer, key: Buffer, aad?: Buffer): EncryptedData {
   if (key.length !== KEY_BYTES) {
     throw new Error(`Key must be ${KEY_BYTES} bytes (got ${key.length})`);
   }
 
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv(ALGORITHM, key, iv);
+  if (aad) {
+    cipher.setAAD(aad);
+  }
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
 
@@ -38,14 +44,19 @@ export function encryptAES256GCM(plaintext: Buffer, key: Buffer): EncryptedData 
  * after the returned plaintext is no longer needed. If these are subarray
  * views, wiping them zeros the underlying buffer. Use `secureClear()` on
  * the original encrypted blob buffer to wipe all components at once.
+ *
+ * `aad` must match the value used at encryption time (if any).
  */
-export function decryptAES256GCM(data: EncryptedData, key: Buffer): Buffer {
+export function decryptAES256GCM(data: EncryptedData, key: Buffer, aad?: Buffer): Buffer {
   if (key.length !== KEY_BYTES) {
     throw new Error(`Key must be ${KEY_BYTES} bytes (got ${key.length})`);
   }
 
   const decipher = createDecipheriv(ALGORITHM, key, data.iv);
   decipher.setAuthTag(data.tag);
+  if (aad) {
+    decipher.setAAD(aad);
+  }
   return Buffer.concat([decipher.update(data.ciphertext), decipher.final()]);
 }
 
@@ -58,6 +69,16 @@ export function encryptString(value: string, key: Buffer): Buffer {
     // SECURITY: Wipe plaintext buffer after encryption
     secureClear(plaintextBuf);
   }
+}
+
+/**
+ * Encrypts raw bytes (e.g. attachment contents) into the standard serialized
+ * blob layout `[ivLen][tagLen][iv][tag][ciphertext]`.
+ *
+ * SECURITY: The caller owns `value` and must wipe it with `secureClear()`.
+ */
+export function encryptBuffer(value: Buffer, key: Buffer): Buffer {
+  return serializeEncrypted(encryptAES256GCM(value, key));
 }
 
 export function decryptString(encryptedBlob: Buffer, key: Buffer): string {
