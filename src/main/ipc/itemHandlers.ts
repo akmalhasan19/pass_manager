@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import {
+  BULK_OPERATION_LIMITS,
   CUSTOM_FIELD_LIMITS,
   MAX_FIELD_LENGTHS,
   OTP_DEFAULTS,
@@ -18,7 +19,9 @@ import {
   validateCustomFieldValue,
 } from '../../shared/validation';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
+import { assertValidId } from '../../shared/sqlSafety';
 import type {
+  BulkOperationResult,
   CustomFieldDecrypted,
   CustomFieldInput,
   CustomFieldType,
@@ -82,6 +85,68 @@ const trashRepo = new TrashRepository();
  * history entries for intermediate keystroke states.
  */
 const PASSWORD_HISTORY_DEBOUNCE_MS = 5000;
+
+/**
+ * Validates and de-duplicates a bulk item-ID list. Rejects non-arrays,
+ * non-string or malformed IDs, empty lists, and batches above the safety
+ * cap. Preserves first-seen order so success/failure reporting is stable.
+ */
+function validateBulkItemIds(input: unknown): { ids: string[] } | { error: string } {
+  if (!Array.isArray(input)) {
+    return { error: 'Item IDs must be an array.' };
+  }
+
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of input) {
+    if (typeof raw !== 'string') {
+      return { error: 'Item IDs must be strings.' };
+    }
+    try {
+      assertValidId(raw, 'item');
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : 'Invalid item ID.' };
+    }
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      ids.push(raw);
+    }
+  }
+
+  if (ids.length === 0) {
+    return { error: 'At least one item must be selected.' };
+  }
+  if (ids.length > BULK_OPERATION_LIMITS.MAX_ITEMS_PER_BATCH) {
+    return {
+      error: `At most ${BULK_OPERATION_LIMITS.MAX_ITEMS_PER_BATCH} items can be processed at once.`,
+    };
+  }
+  return { ids };
+}
+
+/**
+ * Runs a synchronous SQLite mutation as one atomic transaction. Rolls back
+ * on any thrown error so a fatal failure never leaves a partial batch.
+ */
+function runInTransaction<T>(work: () => T): T {
+  const db = getDatabase();
+  if (!db) {
+    throw new Error('Database not open');
+  }
+  db.run('BEGIN TRANSACTION');
+  try {
+    const result = work();
+    db.run('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.run('ROLLBACK');
+    } catch {
+      // Ignore rollback failure; preserve the original error.
+    }
+    throw error;
+  }
+}
 
 /**
  * Populate `item.otp` with OTP config metadata for an Item.
@@ -1458,6 +1523,300 @@ export function registerItemHandlers(): void {
       };
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // Bulk item operation handlers (Fase 3)
+  // All handlers validate the batch, run inside one SQLite transaction,
+  // call saveDatabase() at most once, and sync the search index in batch.
+  // ---------------------------------------------------------------------------
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_BULK_MOVE,
+    (_event, { itemIds, targetFolderId }: { itemIds: string[]; targetFolderId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const validation = validateBulkItemIds(itemIds);
+        if ('error' in validation) {
+          return { success: false, error: validation.error };
+        }
+
+        try {
+          assertValidId(targetFolderId, 'folder');
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Invalid target folder ID.',
+          };
+        }
+        const targetFolder = folderRepo.getById(targetFolderId);
+        if (!targetFolder) {
+          return { success: false, error: 'Target folder not found.' };
+        }
+
+        const result: BulkOperationResult = { succeededIds: [], failed: [] };
+
+        runInTransaction(() => {
+          for (const itemId of validation.ids) {
+            const item = itemRepo.getById(itemId);
+            if (!item) {
+              result.failed.push({ itemId, reason: 'ITEM_NOT_FOUND' });
+              continue;
+            }
+            if (item.folderId === targetFolderId) {
+              // Already in the destination folder: successful no-op.
+              result.succeededIds.push(itemId);
+              continue;
+            }
+            if (itemRepo.existsByFolderIdAndTitle(targetFolderId, item.title, item.id)) {
+              result.failed.push({ itemId, reason: 'DUPLICATE_TITLE' });
+              continue;
+            }
+            // itemRepo.move preserves password_updated_at.
+            itemRepo.move(itemId, targetFolderId);
+            result.succeededIds.push(itemId);
+          }
+        });
+
+        if (result.succeededIds.length > 0) {
+          saveDatabase();
+          for (const itemId of result.succeededIds) {
+            safeUpsertIndexedItem(itemId, key);
+          }
+        }
+
+        return { success: true, data: result };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_BULK_DELETE, (_event, { itemIds }: { itemIds: string[] }) => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+      const key = getMasterKey();
+      if (!key) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+
+      const validation = validateBulkItemIds(itemIds);
+      if ('error' in validation) {
+        return { success: false, error: validation.error };
+      }
+
+      const result: BulkOperationResult = { succeededIds: [], failed: [] };
+
+      runInTransaction(() => {
+        for (const itemId of validation.ids) {
+          const item = itemRepo.getById(itemId);
+          if (!item) {
+            result.failed.push({ itemId, reason: 'ITEM_NOT_FOUND' });
+            continue;
+          }
+          const serialized = serializeItemForTrash(item);
+          const encrypted = encryptString(serialized, key) as unknown as ArrayBuffer;
+          trashRepo.add('item', itemId, item.folderId, encrypted);
+          // SECURITY: Wipe encrypted buffer after storing in trash
+          secureClear(encrypted as Buffer);
+          itemRepo.delete(itemId);
+          result.succeededIds.push(itemId);
+        }
+      });
+
+      if (result.succeededIds.length > 0) {
+        saveDatabase();
+        for (const itemId of result.succeededIds) {
+          safeRemoveIndexedItem(itemId);
+        }
+      }
+
+      return { success: true, data: result };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_BULK_ATTACH_TAG,
+    (_event, { itemIds, tagId }: { itemIds: string[]; tagId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const validation = validateBulkItemIds(itemIds);
+        if ('error' in validation) {
+          return { success: false, error: validation.error };
+        }
+        try {
+          assertValidId(tagId, 'tag');
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Invalid tag ID.',
+          };
+        }
+        if (!tagRepo.getById(tagId)) {
+          return { success: false, error: 'Tag not found.' };
+        }
+
+        const result: BulkOperationResult = { succeededIds: [], failed: [] };
+
+        runInTransaction(() => {
+          for (const itemId of validation.ids) {
+            if (!itemRepo.getById(itemId)) {
+              result.failed.push({ itemId, reason: 'ITEM_NOT_FOUND' });
+              continue;
+            }
+            tagRepo.attachToItem(itemId, tagId);
+            result.succeededIds.push(itemId);
+          }
+        });
+
+        if (result.succeededIds.length > 0) {
+          saveDatabase();
+          for (const itemId of result.succeededIds) {
+            safeUpsertIndexedItem(itemId, key);
+          }
+        }
+
+        return { success: true, data: result };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_BULK_DETACH_TAG,
+    (_event, { itemIds, tagId }: { itemIds: string[]; tagId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const validation = validateBulkItemIds(itemIds);
+        if ('error' in validation) {
+          return { success: false, error: validation.error };
+        }
+        try {
+          assertValidId(tagId, 'tag');
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Invalid tag ID.',
+          };
+        }
+        if (!tagRepo.getById(tagId)) {
+          return { success: false, error: 'Tag not found.' };
+        }
+
+        const result: BulkOperationResult = { succeededIds: [], failed: [] };
+
+        runInTransaction(() => {
+          for (const itemId of validation.ids) {
+            if (!itemRepo.getById(itemId)) {
+              result.failed.push({ itemId, reason: 'ITEM_NOT_FOUND' });
+              continue;
+            }
+            tagRepo.detachFromItem(itemId, tagId);
+            result.succeededIds.push(itemId);
+          }
+        });
+
+        if (result.succeededIds.length > 0) {
+          saveDatabase();
+          for (const itemId of result.succeededIds) {
+            safeUpsertIndexedItem(itemId, key);
+          }
+        }
+
+        return { success: true, data: result };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_BULK_TOGGLE_FAVORITE,
+    (_event, { itemIds, isFavorite }: { itemIds: string[]; isFavorite: boolean }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const validation = validateBulkItemIds(itemIds);
+        if ('error' in validation) {
+          return { success: false, error: validation.error };
+        }
+        if (typeof isFavorite !== 'boolean') {
+          return { success: false, error: 'Favorite flag must be a boolean.' };
+        }
+
+        const result: BulkOperationResult = { succeededIds: [], failed: [] };
+
+        runInTransaction(() => {
+          for (const itemId of validation.ids) {
+            const item = itemRepo.getById(itemId);
+            if (!item) {
+              result.failed.push({ itemId, reason: 'ITEM_NOT_FOUND' });
+              continue;
+            }
+            itemRepo.update(itemId, { isFavorite });
+            result.succeededIds.push(itemId);
+          }
+        });
+
+        if (result.succeededIds.length > 0) {
+          saveDatabase();
+          for (const itemId of result.succeededIds) {
+            safeUpsertIndexedItem(itemId, key);
+          }
+        }
+
+        return { success: true, data: result };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
 
   // ---------------------------------------------------------------------------
   // Tag handlers (preload contract returns raw values; errors reject)

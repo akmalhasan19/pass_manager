@@ -67,6 +67,8 @@ const api = {
       icon?: string | null;
       isDefault?: boolean;
       customDatabasePath?: string;
+      storageMode?: 'managed' | 'portable';
+      portableDirectory?: string;
     }) => ipcRenderer.invoke(IPC_CHANNELS.VAULT_CREATE, params),
     select: (vaultId: string, masterPassword: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT, { vaultId, masterPassword }),
@@ -99,6 +101,12 @@ const api = {
       ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_CONFLICT_DETECTED),
     resolveConflict: (params: { vaultId: string; resolution: VaultConflictResolution }) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESOLVE_CONFLICT, params),
+    selectPortableDirDialog: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT_PORTABLE_DIR_DIALOG),
+    inspectPortableDir: (directoryPath: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_INSPECT_PORTABLE_DIR, { directoryPath }),
+    linkPortable: (params: { directoryPath: string; displayName?: string }) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_LINK_PORTABLE, params),
   },
 
   backup: {
@@ -168,6 +176,16 @@ const api = {
     move: (itemId: string, targetFolderId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_MOVE, { itemId, targetFolderId }),
     getFavorites: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_FAVORITES),
+    bulkMove: (itemIds: string[], targetFolderId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_MOVE, { itemIds, targetFolderId }),
+    bulkDelete: (itemIds: string[]) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_DELETE, { itemIds }),
+    bulkAttachTag: (itemIds: string[], tagId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_ATTACH_TAG, { itemIds, tagId }),
+    bulkDetachTag: (itemIds: string[], tagId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_DETACH_TAG, { itemIds, tagId }),
+    bulkToggleFavorite: (itemIds: string[], isFavorite: boolean) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_TOGGLE_FAVORITE, { itemIds, isFavorite }),
     onItemsChanged: (callback: (payload: { reason?: string; itemId?: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.VAULT_ITEMS_CHANGED, (_event, payload) => callback(payload)),
     removeItemsChangedListener: () =>

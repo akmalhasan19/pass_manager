@@ -107,9 +107,9 @@ function flattenFolders(folders: Folder[]): Folder[] {
 }
 
 export default function QuickFind(): React.ReactElement {
-  const { quickFindOpen, setQuickFindOpen, setActiveView } = useUIStore();
+  const { quickFindOpen, setQuickFindOpen, setActiveView, setSelectedTagId } = useUIStore();
   const { folders, setSelectedFolder } = useFolderStore();
-  const { setSelectedItem, loadItems } = useItemStore();
+  const { setSelectedItem, loadItems, loadItemsByTag } = useItemStore();
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -244,10 +244,20 @@ export default function QuickFind(): React.ReactElement {
         setSelectedItem(result.id);
         setActiveView('item');
       } else if (result.type === 'tag') {
-        setActiveView('folder');
+        setSelectedTagId(result.id);
+        void loadItemsByTag(result.id);
+        setActiveView('tag');
       }
     },
-    [setQuickFindOpen, setSelectedFolder, loadItems, setActiveView, setSelectedItem],
+    [
+      setQuickFindOpen,
+      setSelectedFolder,
+      loadItems,
+      setActiveView,
+      setSelectedItem,
+      setSelectedTagId,
+      loadItemsByTag,
+    ],
   );
 
   const handleKeyDown = useCallback(

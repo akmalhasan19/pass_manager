@@ -14,6 +14,7 @@ import VaultSelector from '../components/lock-screen/VaultSelector';
 import CreateVaultDialog from '../components/lock-screen/CreateVaultDialog';
 import ImportVaultDialog from '../components/lock-screen/ImportVaultDialog';
 import RestoreVaultDialog from '../components/lock-screen/RestoreVaultDialog';
+import LinkPortableVaultDialog from '../components/lock-screen/LinkPortableVaultDialog';
 import type { ImportFormat } from '../../shared/types';
 import { generatePassphrase } from '../../shared/passwordGenerator';
 import RecoveryKitModal from '../components/security/RecoveryKitModal';
@@ -27,12 +28,14 @@ export default function LockScreenPage(): React.ReactElement {
     selectedVaultId,
     isCreatingVault,
     isRestoringVault,
+    isLinkingVault,
     initApp,
     unlock,
     checkAuth,
     clearError,
     setSelectedVaultId,
     createVault,
+    linkPortable,
     importVault,
     restoreVault,
     vaultError,
@@ -61,6 +64,7 @@ export default function LockScreenPage(): React.ReactElement {
   const [showCreateVaultDialog, setShowCreateVaultDialog] = useState(false);
   const [showImportVaultDialog, setShowImportVaultDialog] = useState(false);
   const [showRestoreVaultDialog, setShowRestoreVaultDialog] = useState(false);
+  const [showLinkPortableDialog, setShowLinkPortableDialog] = useState(false);
   // Emergency Recovery Kit (Phase 3): link shown only when the selected
   // vault has a recoveryKeySlot.
   const [recoveryMode, setRecoveryMode] = useState(false);
@@ -207,8 +211,12 @@ export default function LockScreenPage(): React.ReactElement {
   );
 
   const handleCreateVault = useCallback(
-    async (name: string, masterPassword: string): Promise<boolean> => {
-      return createVault(name, masterPassword);
+    async (
+      name: string,
+      masterPassword: string,
+      options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+    ): Promise<boolean> => {
+      return createVault(name, masterPassword, options);
     },
     [createVault],
   );
@@ -853,6 +861,30 @@ export default function LockScreenPage(): React.ReactElement {
             </div>
           )}
 
+          {/* Link Portable Vault (available on first run and lock screen) */}
+          <button
+            type="button"
+            onClick={() => setShowLinkPortableDialog(true)}
+            disabled={isLoading || isCreatingVault || isLinkingVault}
+            className="flex items-center gap-1.5 text-xs text-accent-500 transition-colors hover:text-accent-600 dark:text-accent-400 dark:hover:text-accent-300"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-3.5 w-3.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
+              />
+            </svg>
+            {t('portableVault.linkButton')}
+          </button>
+
           {/* Vault Management Buttons (shown on lock screen when vaults exist) */}
           {!isSetup && vaults.length > 0 && (
             <div className="flex w-full flex-wrap items-center justify-center gap-3 pt-1">
@@ -955,6 +987,13 @@ export default function LockScreenPage(): React.ReactElement {
         onRestore={handleRestoreVault}
         onCheckNameExists={handleCheckVaultNameExists}
         isRestoring={isRestoringVault}
+      />
+
+      <LinkPortableVaultDialog
+        isOpen={showLinkPortableDialog}
+        onClose={() => setShowLinkPortableDialog(false)}
+        onLink={linkPortable}
+        isLinking={isLinkingVault}
       />
 
       <RecoveryKitModal

@@ -28,6 +28,8 @@ import {
   AttachmentPreviewPayload,
   AppLifecyclePreferences,
   TagWithCount,
+  BulkOperationResult,
+  PortableVaultManifest,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -139,6 +141,14 @@ export interface ElectronItemsAPI {
   clearPasswordHistory(itemId: string): Promise<IpcResult<void>>;
   move(itemId: string, targetFolderId: string): Promise<IpcResult<Item | null>>;
   getFavorites(): Promise<IpcResult<Item[]>>;
+  bulkMove(itemIds: string[], targetFolderId: string): Promise<IpcResult<BulkOperationResult>>;
+  bulkDelete(itemIds: string[]): Promise<IpcResult<BulkOperationResult>>;
+  bulkAttachTag(itemIds: string[], tagId: string): Promise<IpcResult<BulkOperationResult>>;
+  bulkDetachTag(itemIds: string[], tagId: string): Promise<IpcResult<BulkOperationResult>>;
+  bulkToggleFavorite(
+    itemIds: string[],
+    isFavorite: boolean,
+  ): Promise<IpcResult<BulkOperationResult>>;
   onItemsChanged(callback: (payload: { reason?: string; itemId?: string }) => void): void;
   removeItemsChangedListener(): void;
 }
@@ -322,6 +332,8 @@ export interface ElectronVaultsAPI {
     icon?: string | null;
     isDefault?: boolean;
     customDatabasePath?: string;
+    storageMode?: 'managed' | 'portable';
+    portableDirectory?: string;
   }): Promise<IpcResult<VaultRegistryEntry>>;
   select(vaultId: string, masterPassword: string): Promise<IpcResult<{ vaultId: string }>>;
   rename(vaultId: string, name: string): Promise<IpcResult<VaultRegistryEntry>>;
@@ -351,6 +363,20 @@ export interface ElectronVaultsAPI {
     vaultId: string;
     resolution: VaultConflictResolution;
   }): Promise<IpcResult<void>>;
+  selectPortableDirDialog(): Promise<IpcResult<{ directoryPath: string } | null>>;
+  inspectPortableDir(directoryPath: string): Promise<IpcResult<PortableVaultInspectResult>>;
+  linkPortable(params: {
+    directoryPath: string;
+    displayName?: string;
+  }): Promise<IpcResult<VaultRegistryEntry>>;
+}
+
+export interface PortableVaultInspectResult {
+  valid: boolean;
+  reason?: string;
+  manifest?: PortableVaultManifest;
+  directoryPath?: string;
+  alreadyLinked?: boolean;
 }
 
 export interface ElectronBackupAPI {

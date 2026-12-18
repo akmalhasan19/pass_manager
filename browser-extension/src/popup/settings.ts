@@ -11,6 +11,8 @@
 // Types
 // ---------------------------------------------------------------------------
 
+import { updateExtensionPreferences } from '../shared/preferences';
+
 export interface ExtensionSettings {
   offerSavePasswords: boolean;
   autoFillForms: boolean;
@@ -18,6 +20,7 @@ export interface ExtensionSettings {
   clipboardClearDelaySeconds: number;
   defaultClickAction: 'autofill' | 'copy-password' | 'copy-username';
   syncWithDesktopApp: boolean;
+  autoCopyTotpOnAutofill: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -27,6 +30,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   clipboardClearDelaySeconds: 30,
   defaultClickAction: 'autofill',
   syncWithDesktopApp: true,
+  autoCopyTotpOnAutofill: true,
 };
 
 const STORAGE_KEY = 'extension_settings';
@@ -41,6 +45,7 @@ const resetBtn = document.getElementById('resetBtn')!;
 
 const offerSaveToggle = document.getElementById('offerSaveToggle')!;
 const autoFillToggle = document.getElementById('autoFillToggle')!;
+const autoCopyTotpToggle = document.getElementById('autoCopyTotpToggle')!;
 const clearClipboardToggle = document.getElementById('clearClipboardToggle')!;
 const clipboardDelayInput = document.getElementById('clipboardDelayInput') as HTMLInputElement;
 const defaultActionSelect = document.getElementById('defaultActionSelect') as HTMLSelectElement;
@@ -110,6 +115,7 @@ function setSyncStatus(state: 'synced' | 'syncing' | 'error', message: string): 
 function bindSettingsToUI(settings: ExtensionSettings): void {
   setToggleState(offerSaveToggle, settings.offerSavePasswords);
   setToggleState(autoFillToggle, settings.autoFillForms);
+  setToggleState(autoCopyTotpToggle, settings.autoCopyTotpOnAutofill);
   setToggleState(clearClipboardToggle, settings.clearClipboardAfterCopy);
   setToggleState(syncToggle, settings.syncWithDesktopApp);
 
@@ -131,6 +137,7 @@ function readSettingsFromUI(): ExtensionSettings {
     clipboardClearDelaySeconds: clampedDelay,
     defaultClickAction: defaultActionSelect.value as ExtensionSettings['defaultClickAction'],
     syncWithDesktopApp: getToggleState(syncToggle),
+    autoCopyTotpOnAutofill: getToggleState(autoCopyTotpToggle),
   };
 }
 
@@ -181,6 +188,7 @@ async function syncSettingsWithDesktop(settings: ExtensionSettings): Promise<voi
         clearClipboardAfterCopy: settings.clearClipboardAfterCopy,
         clipboardClearAfterSeconds: settings.clipboardClearDelaySeconds,
         defaultItemClickAction: settings.defaultClickAction as 'autofill' | 'copy-password' | 'copy-username',
+        autoCopyTotpOnAutofill: settings.autoCopyTotpOnAutofill,
       },
       requestId: crypto.randomUUID(),
       timestamp: Date.now(),
@@ -209,6 +217,9 @@ async function handleSave(): Promise<void> {
 
   try {
     await saveSettings(settings);
+    await updateExtensionPreferences({
+      autoCopyTotpOnAutofill: settings.autoCopyTotpOnAutofill,
+    });
     await syncSettingsWithDesktop(settings);
     
     // Show success feedback
@@ -243,6 +254,7 @@ async function init(): Promise<void> {
   // Setup toggle interactions
   setupToggle(offerSaveToggle);
   setupToggle(autoFillToggle);
+  setupToggle(autoCopyTotpToggle);
   setupToggle(clearClipboardToggle);
   setupToggle(syncToggle);
 

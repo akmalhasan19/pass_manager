@@ -196,6 +196,7 @@ export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
     clearClipboardAfterCopy: boolean;
     clipboardClearAfterSeconds: number;
     defaultItemClickAction: 'autofill' | 'copy-password' | 'copy-username';
+    autoCopyTotpOnAutofill?: boolean;
   };
 }
 
@@ -223,6 +224,12 @@ export interface EncryptedCredentialItem {
 
   /** The URL associated with this credential. */
   url: string;
+
+  /** Additional URLs (from custom fields with field_type = 'url'). */
+  additionalUrls?: string[];
+
+  /** The specific URL (primary or additional) that matched the active tab. */
+  matchedUrl?: string;
 
   /** Whether this item is marked as favorite. */
   isFavorite: boolean;
@@ -346,6 +353,7 @@ export interface ExtensionSettingsResponse extends ProtocolMessage {
     clearClipboardAfterCopy: boolean;
     clipboardClearAfterSeconds: number;
     defaultItemClickAction: 'autofill' | 'copy-password' | 'copy-username';
+    autoCopyTotpOnAutofill?: boolean;
   };
   message: string;
 }

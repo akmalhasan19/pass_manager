@@ -6,6 +6,7 @@ export interface ExtensionPreferences {
   clearClipboardAfterCopy: boolean;
   clipboardClearAfterSeconds: number;
   defaultItemClickAction: DefaultItemClickAction;
+  autoCopyTotpOnAutofill: boolean;
 }
 
 export const EXTENSION_PREFERENCES_KEY = 'extensionPreferences';
@@ -16,6 +17,7 @@ export const DEFAULT_EXTENSION_PREFERENCES: ExtensionPreferences = {
   clearClipboardAfterCopy: true,
   clipboardClearAfterSeconds: 45,
   defaultItemClickAction: 'autofill',
+  autoCopyTotpOnAutofill: true,
 };
 
 const VALID_CLICK_ACTIONS: DefaultItemClickAction[] = ['autofill', 'copy-password', 'copy-username'];
@@ -67,6 +69,10 @@ export function normalizeExtensionPreferences(value: unknown): ExtensionPreferen
     ),
     clipboardClearAfterSeconds,
     defaultItemClickAction: normalizeClickAction(raw.defaultItemClickAction),
+    autoCopyTotpOnAutofill: normalizeBoolean(
+      raw.autoCopyTotpOnAutofill,
+      DEFAULT_EXTENSION_PREFERENCES.autoCopyTotpOnAutofill,
+    ),
   };
 }
 

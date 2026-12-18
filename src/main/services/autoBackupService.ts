@@ -31,6 +31,7 @@ import { logger } from '../../shared/logger';
 import { atomicWriteFile, getDatabase, isDatabaseOpen } from '../database/connection';
 import { getVaultById } from '../file-system/vaultRegistry';
 import { readVaultAuthMetadata } from '../file-system/vaultAuthStorage';
+import { resolveVaultAttachmentsDir } from '../file-system/vaultPathResolver';
 
 export type AutoBackupTrigger = 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
 
@@ -83,7 +84,7 @@ function sha256Hex(data: Buffer): string {
 }
 
 function getVaultAttachmentsDir(vaultId: string): string {
-  return join(getUserDataPath(), 'attachments', vaultId);
+  return resolveVaultAttachmentsDir(vaultId);
 }
 
 /**

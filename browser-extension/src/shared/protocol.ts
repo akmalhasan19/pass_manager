@@ -132,6 +132,7 @@ export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
     clearClipboardAfterCopy: boolean;
     clipboardClearAfterSeconds: number;
     defaultItemClickAction: 'autofill' | 'copy-password' | 'copy-username';
+    autoCopyTotpOnAutofill?: boolean;
   };
 }
 
@@ -155,6 +156,8 @@ export interface EncryptedCredentialItem {
   username: string;
   passwordEncrypted: string;
   url: string;
+  additionalUrls?: string[];
+  matchedUrl?: string;
   isFavorite: boolean;
   emoji: string | null;
   otpCode: string | null;
@@ -248,6 +251,7 @@ export interface ExtensionSettingsResponse extends ProtocolMessage {
     clearClipboardAfterCopy: boolean;
     clipboardClearAfterSeconds: number;
     defaultItemClickAction: 'autofill' | 'copy-password' | 'copy-username';
+    autoCopyTotpOnAutofill?: boolean;
   };
   message: string;
 }

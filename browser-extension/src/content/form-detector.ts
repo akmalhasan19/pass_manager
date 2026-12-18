@@ -40,14 +40,21 @@ export interface DetectedField {
   reasons: string[];
 }
 
+/** Multi-step login classification. */
+export type LoginFormMode = 'login' | 'otp-only' | 'username-only';
+
 /** A detected login form consisting of a password field, optional username, and optional OTP. */
 export interface DetectedLoginForm {
-  /** The password input field. */
-  passwordField: DetectedField;
+  /** Which login step this form represents. */
+  mode: LoginFormMode;
+  /** The password input field (null for otp-only and username-only steps). */
+  passwordField: DetectedField | null;
   /** The username/email input field (null if only password found). */
   usernameField: DetectedField | null;
   /** The OTP/TOTP input field (null if no OTP field detected). */
   otpField: DetectedField | null;
+  /** Split one-digit OTP inputs (6-8 boxes) when present. */
+  otpInputs?: HTMLInputElement[];
   /** The closest <form> element wrapping these fields (null if standalone). */
   formElement: HTMLFormElement | null;
   /** Overall confidence for this form pair. */
@@ -684,6 +691,7 @@ export function detectLoginForms(
     const formElement = pwField.element.closest('form');
 
     forms.push({
+      mode: 'login',
       passwordField: pwField,
       usernameField,
       otpField,
@@ -725,12 +733,209 @@ function calculateOverallConfidence(
  * @param config - Detector configuration.
  * @returns The best detected form, or null if none found.
  */
+/**
+ * Find groups of 6-8 consecutive single-character inputs in the same
+ * container (common split OTP boxes on GitHub, Discord, Cloudflare, etc.).
+ */
+function findSplitOtpGroups(allInputs: HTMLInputElement[]): HTMLInputElement[][] {
+  const groups: HTMLInputElement[][] = [];
+  let current: HTMLInputElement[] = [];
+  let currentContainer: Element | null = null;
+
+  const flush = (): void => {
+    if (current.length >= 6 && current.length <= 8) {
+      groups.push(current);
+    }
+    current = [];
+    currentContainer = null;
+  };
+
+  for (const input of allInputs) {
+    if (input.disabled || input.hidden) {
+      flush();
+      continue;
+    }
+    const typeOk =
+      input.type === 'text' ||
+      input.type === 'number' ||
+      input.type === 'tel' ||
+      input.type === '';
+    const isOneDigit = typeOk && input.maxLength === 1;
+    if (!isOneDigit) {
+      flush();
+      continue;
+    }
+
+    const container =
+      input.closest('form') ?? input.parentElement?.parentElement ?? input.parentElement ?? null;
+    if (current.length > 0 && container !== currentContainer) {
+      flush();
+    }
+    if (current.length === 0) {
+      currentContainer = container;
+    }
+    current.push(input);
+  }
+  flush();
+
+  return groups;
+}
+
+/**
+ * Detect a standalone OTP step (no password field on the page), including
+ * single OTP inputs and split 6-8 box OTP inputs.
+ */
+export function detectStandaloneOtpForm(
+  root: Element | Document | ShadowRoot = document,
+  config: DetectorConfig = DEFAULT_CONFIG,
+): DetectedLoginForm | null {
+  const allInputs = collectAllInputs(root, config.maxShadowDepth);
+
+  const passwordFields: DetectedField[] = [];
+  const otpFields: DetectedField[] = [];
+  for (const input of allInputs) {
+    if (input.disabled || input.hidden) continue;
+    const pwScore = scorePasswordField(input);
+    if (pwScore.confidence >= config.minConfidence) {
+      passwordFields.push(pwScore);
+    }
+    const otpScore = scoreOtpField(input);
+    if (otpScore.confidence >= config.minConfidence) {
+      otpFields.push(otpScore);
+    }
+  }
+
+  if (passwordFields.length > 0) return null;
+
+  const splitGroups = findSplitOtpGroups(allInputs);
+  if (splitGroups.length > 0) {
+    const inputs = splitGroups[0];
+    const first = inputs[0];
+    const otpField: DetectedField = {
+      element: first,
+      confidence: 0.85,
+      reasons: [`split OTP inputs (${inputs.length} boxes)`],
+    };
+    return {
+      mode: 'otp-only',
+      passwordField: null,
+      usernameField: null,
+      otpField,
+      otpInputs: inputs,
+      formElement: first.closest('form'),
+      overallConfidence: 0.85,
+    };
+  }
+
+  if (otpFields.length === 0) return null;
+
+  otpFields.sort((a, b) => b.confidence - a.confidence);
+  const best = otpFields[0];
+  return {
+    mode: 'otp-only',
+    passwordField: null,
+    usernameField: null,
+    otpField: best,
+    formElement: best.element.closest('form'),
+    overallConfidence: best.confidence,
+  };
+}
+
+/** Keywords that indicate a login/next step page. */
+const LOGIN_PAGE_KEYWORDS = [
+  'sign in',
+  'sign-in',
+  'signin',
+  'login',
+  'log in',
+  'next',
+  'continue',
+];
+
+function hasLoginPageIndication(root: Element | Document | ShadowRoot): boolean {
+  const parts: string[] = [];
+  try {
+    parts.push(window.location.pathname, window.location.search);
+  } catch {
+    // Ignore unavailable location (tests).
+  }
+  if (typeof document !== 'undefined') {
+    parts.push(document.title || '');
+  }
+
+  const scanRoot: ParentNode = root instanceof Document ? root : root;
+  const controls = scanRoot.querySelectorAll('button, input[type="submit"], h1, h2');
+  for (const el of Array.from(controls)) {
+    if (el instanceof HTMLInputElement) {
+      parts.push(el.value || '');
+    } else {
+      parts.push(el.textContent || '');
+    }
+  }
+
+  const combined = parts.join(' ').toLowerCase();
+  return LOGIN_PAGE_KEYWORDS.some((keyword) => combined.includes(keyword));
+}
+
+/**
+ * Detect a username/email-only step (multi-step login step 1).
+ * Requires a login page indication and high-confidence identifiers to avoid
+ * false positives on search or newsletter forms.
+ */
+export function detectUsernameOnlyForm(
+  root: Element | Document | ShadowRoot = document,
+  config: DetectorConfig = DEFAULT_CONFIG,
+): DetectedLoginForm | null {
+  const allInputs = collectAllInputs(root, config.maxShadowDepth);
+
+  for (const input of allInputs) {
+    if (input.disabled || input.hidden) continue;
+    if (scorePasswordField(input).confidence >= config.minConfidence) return null;
+    if (scoreOtpField(input).confidence >= config.minConfidence) return null;
+  }
+  if (findSplitOtpGroups(allInputs).length > 0) return null;
+  if (!hasLoginPageIndication(root)) return null;
+
+  let best: DetectedField | null = null;
+  for (const input of allInputs) {
+    if (input.disabled || input.hidden) continue;
+    const autocomplete = (
+      input.autocomplete ||
+      input.getAttribute('autocomplete') ||
+      ''
+    ).toLowerCase();
+    const isLoginIdentifier =
+      input.type === 'email' || autocomplete === 'username' || autocomplete === 'email';
+    if (!isLoginIdentifier) continue;
+
+    const scored = scoreUsernameField(input);
+    if (scored.confidence < 0.75) continue;
+    if (!best || scored.confidence > best.confidence) {
+      best = scored;
+    }
+  }
+
+  if (!best) return null;
+
+  return {
+    mode: 'username-only',
+    passwordField: null,
+    usernameField: best,
+    otpField: null,
+    formElement: best.element.closest('form'),
+    overallConfidence: best.confidence,
+  };
+}
+
 export function detectBestLoginForm(
   root: Element | Document | ShadowRoot = document,
   config: DetectorConfig = DEFAULT_CONFIG,
 ): DetectedLoginForm | null {
   const forms = detectLoginForms(root, config);
-  return forms.length > 0 ? forms[0] : null;
+  if (forms.length > 0) return forms[0];
+  const standaloneOtp = detectStandaloneOtpForm(root, config);
+  if (standaloneOtp) return standaloneOtp;
+  return detectUsernameOnlyForm(root, config);
 }
 
 /**

@@ -47,7 +47,7 @@ import {
   escapeHtml,
 } from '../shared/sanitize';
 import {
-  checkDomainMatch,
+  checkMultiDomainMatch,
   type DomainMatchResult,
 } from '../shared/anti-phishing';
 import { secureClearString } from '../shared/secureMemory';
@@ -115,6 +115,7 @@ let extensionPreferences: ExtensionPreferences = {
   clearClipboardAfterCopy: true,
   clipboardClearAfterSeconds: 45,
   defaultItemClickAction: 'autofill',
+  autoCopyTotpOnAutofill: true,
 };
 
 type PromptLanguage = 'en' | 'id';
@@ -616,7 +617,8 @@ function showOverlay(
       itemEl.className = 'sp-item';
 
       const icon = item.emoji || (item.title ? item.title.charAt(0).toUpperCase() : '&#128274;');
-      const hasOtp = !!item.otpCode || !!form.otpField;
+      const hasOtp =
+        !!item.otpCode || !!form.otpField || (form.otpInputs?.length ?? 0) > 0;
 
       const matchResult = domainMatchResults.get(item.id);
       const isRisky = matchResult && !matchResult.isSafe;
@@ -673,8 +675,11 @@ function showOverlay(
     }
   }
 
-  // Position overlay below the password field
-  const rect = form.passwordField.element.getBoundingClientRect();
+  // Position overlay below the active field (password, OTP, or username)
+  const anchorField = form.passwordField ?? form.otpField ?? form.usernameField;
+  const rect = anchorField
+    ? anchorField.element.getBoundingClientRect()
+    : new DOMRect(0, 0, 0, 0);
   let top = rect.bottom + 6;
   let left = rect.left;
 
@@ -1210,7 +1215,8 @@ function fillForm(form: DetectedLoginForm, item: EncryptedCredentialItem): void 
     setFieldValue(form.usernameField.element, item.username);
   }
 
-  const includeOtp = !!form.otpField;
+  const hasOtpField = !!form.otpField || (form.otpInputs?.length ?? 0) > 0;
+  const includeOtp = hasOtpField;
 
   chrome.runtime.sendMessage(
     {
@@ -1232,19 +1238,29 @@ function fillForm(form: DetectedLoginForm, item: EncryptedCredentialItem): void 
       const decryptedItem = response.item;
       if (!decryptedItem) return;
 
+      let passwordFilled = false;
       if (form.passwordField && decryptedItem.password) {
         setFieldValue(form.passwordField.element, decryptedItem.password);
+        passwordFilled = true;
         // Clear password from memory after use
         decryptedItem.password = secureClearString(decryptedItem.password);
       }
 
-      if (form.otpField && decryptedItem.otpCode) {
-        setFieldValue(form.otpField.element, decryptedItem.otpCode);
+      if (hasOtpField && decryptedItem.otpCode) {
+        fillOtpCode(form, decryptedItem.otpCode);
         // Clear OTP code from memory after use
         decryptedItem.otpCode = secureClearString(decryptedItem.otpCode);
         if (decryptedItem.otpRemainingSeconds) {
           showTemporaryToast(`OTP filled — rotates in ${decryptedItem.otpRemainingSeconds}s`);
         }
+      } else if (
+        passwordFilled &&
+        !hasOtpField &&
+        extensionPreferences.autoCopyTotpOnAutofill
+      ) {
+        // Multi-step login: copy the TOTP code through the main process so
+        // the code never touches the page DOM.
+        requestAutoCopyTotp(item.id);
       }
 
       chrome.runtime.sendMessage({ action: 'autofillSuccess' }).catch(() => {});
@@ -1252,8 +1268,48 @@ function fillForm(form: DetectedLoginForm, item: EncryptedCredentialItem): void 
   );
 }
 
+function fillOtpCode(form: DetectedLoginForm, code: string): void {
+  const inputs =
+    form.otpInputs && form.otpInputs.length > 0
+      ? form.otpInputs
+      : form.otpField
+        ? [form.otpField.element]
+        : [];
+  if (inputs.length === 0) return;
+
+  if (inputs.length === 1) {
+    setFieldValue(inputs[0], code);
+    return;
+  }
+
+  const chars = Array.from(code);
+  inputs.forEach((input, index) => {
+    setFieldValue(input, chars[index] ?? '');
+  });
+}
+
+function requestAutoCopyTotp(itemId: string): void {
+  chrome.runtime.sendMessage(
+    {
+      type: HostRequestType.COPY_TO_CLIPBOARD,
+      itemId,
+      field: 'otp',
+      clearAfterSeconds: extensionPreferences.clipboardClearAfterSeconds,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    },
+    (response: ExtensionResponse | undefined) => {
+      if (chrome.runtime.lastError) return;
+      if (response?.type === ExtensionResponseType.CLIPBOARD_CONFIRMATION) {
+        showTemporaryToast('TOTP copied — paste on next 2FA step');
+      }
+    },
+  );
+}
+
 function fillOtpOnly(form: DetectedLoginForm, item: EncryptedCredentialItem): void {
-  if (!form.otpField) return;
+  if (!form.otpField && (form.otpInputs?.length ?? 0) === 0) return;
 
   chrome.runtime.sendMessage(
     {
@@ -1270,7 +1326,7 @@ function fillOtpOnly(form: DetectedLoginForm, item: EncryptedCredentialItem): vo
 
       const decryptedItem = response.item;
       if (decryptedItem?.otpCode) {
-        setFieldValue(form.otpField!.element, decryptedItem.otpCode);
+        fillOtpCode(form, decryptedItem.otpCode);
         // Clear OTP code from memory after use
         decryptedItem.otpCode = secureClearString(decryptedItem.otpCode);
         showTemporaryToast(
@@ -1438,14 +1494,8 @@ async function handleDetectedForm(form: DetectedLoginForm): Promise<void> {
   domainMatchResults = new Map();
   let hasRiskyItem = false;
   for (const item of items) {
-    let itemDomain = '';
-    try {
-      itemDomain = new URL(item.url).hostname;
-    } catch {
-      // Try treating item.url as a bare domain
-      itemDomain = item.url;
-    }
-    const result = checkDomainMatch(itemDomain, currentPageDomain);
+    const storedUrls = [item.url, ...(item.additionalUrls ?? [])].filter(Boolean);
+    const result = checkMultiDomainMatch(currentPageDomain, storedUrls);
     domainMatchResults.set(item.id, result);
     if (!result.isSafe) hasRiskyItem = true;
   }
@@ -1461,8 +1511,11 @@ function scanForForms(): void {
 
   if (!form) return;
 
-  const isActive = document.activeElement === form.passwordField.element;
-  const isVisible = isElementVisible(form.passwordField.element);
+  const activeField = form.passwordField ?? form.otpField ?? form.usernameField;
+  if (!activeField) return;
+
+  const isActive = document.activeElement === activeField.element;
+  const isVisible = isElementVisible(activeField.element);
 
   if (isActive || isVisible) {
     handleDetectedForm(form);

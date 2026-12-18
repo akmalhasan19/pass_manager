@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { produce } from 'immer';
-import type { Item, ItemDecrypted, TotpConfig } from '../../shared/types';
+import type { BulkOperationResult, Item, ItemDecrypted, Tag, TotpConfig } from '../../shared/types';
 
 export interface ItemState {
   items: Record<string, Item | ItemDecrypted>;
@@ -46,6 +46,25 @@ export interface ItemState {
     itemId: string,
     targetFolderId: string,
   ) => Promise<{ success: boolean; error?: string }>;
+  bulkMoveItems: (
+    itemIds: string[],
+    targetFolderId: string,
+  ) => Promise<{ success: boolean; error?: string; data?: BulkOperationResult }>;
+  bulkDeleteItems: (
+    itemIds: string[],
+  ) => Promise<{ success: boolean; error?: string; data?: BulkOperationResult }>;
+  bulkAttachTag: (
+    itemIds: string[],
+    tagId: string,
+  ) => Promise<{ success: boolean; error?: string; data?: BulkOperationResult }>;
+  bulkDetachTag: (
+    itemIds: string[],
+    tagId: string,
+  ) => Promise<{ success: boolean; error?: string; data?: BulkOperationResult }>;
+  bulkToggleFavorite: (
+    itemIds: string[],
+    isFavorite: boolean,
+  ) => Promise<{ success: boolean; error?: string; data?: BulkOperationResult }>;
   loadFavorites: () => Promise<void>;
   loadItemsByTag: (tagId: string) => Promise<void>;
   setSelectedItem: (id: string | null) => void;
@@ -212,6 +231,176 @@ export const useItemStore = create<ItemState>((set, get) => ({
       return { success: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to move item';
+      set({ error: message });
+      return { success: false, error: message };
+    }
+  },
+
+  bulkMoveItems: async (itemIds, targetFolderId) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.bulkMove(itemIds, targetFolderId);
+      if (!result.success) {
+        const message = result.error || 'Failed to move items';
+        set({ error: message });
+        return { success: false, error: message };
+      }
+      const bulk = result.data ?? { succeededIds: [], failed: [] };
+      const succeeded = new Set(bulk.succeededIds);
+      set(
+        produce((state: ItemState) => {
+          for (const id of succeeded) {
+            const item = state.items[id];
+            if (!item) continue;
+            state.items[id] = { ...item, folderId: targetFolderId };
+            if (state.currentFolderId && targetFolderId !== state.currentFolderId) {
+              state.itemIds = state.itemIds.filter((itemId) => itemId !== id);
+              if (state.selectedItemId === id) {
+                state.selectedItemId = null;
+              }
+            }
+          }
+        }),
+      );
+      return { success: true, data: bulk };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to move items';
+      set({ error: message });
+      return { success: false, error: message };
+    }
+  },
+
+  bulkDeleteItems: async (itemIds) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.bulkDelete(itemIds);
+      if (!result.success) {
+        const message = result.error || 'Failed to delete items';
+        set({ error: message });
+        return { success: false, error: message };
+      }
+      const bulk = result.data ?? { succeededIds: [], failed: [] };
+      const succeeded = new Set(bulk.succeededIds);
+      set(
+        produce((state: ItemState) => {
+          for (const id of succeeded) {
+            delete state.items[id];
+          }
+          state.itemIds = state.itemIds.filter((itemId) => !succeeded.has(itemId));
+          if (state.selectedItemId && succeeded.has(state.selectedItemId)) {
+            state.selectedItemId = null;
+          }
+        }),
+      );
+      return { success: true, data: bulk };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete items';
+      set({ error: message });
+      return { success: false, error: message };
+    }
+  },
+
+  bulkAttachTag: async (itemIds, tagId) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.bulkAttachTag(itemIds, tagId);
+      if (!result.success) {
+        const message = result.error || 'Failed to attach tag';
+        set({ error: message });
+        return { success: false, error: message };
+      }
+      const bulk = result.data ?? { succeededIds: [], failed: [] };
+      const succeeded = new Set(bulk.succeededIds);
+
+      // Best-effort local tag metadata lookup so the cached item list stays
+      // consistent without an extra full reload. Skipped when unavailable.
+      let tag: Tag | null = null;
+      try {
+        if (typeof window.electron.tags?.getAll === 'function') {
+          const allTags = await window.electron.tags.getAll();
+          if (Array.isArray(allTags)) {
+            tag = allTags.find((candidate) => candidate.id === tagId) ?? null;
+          }
+        }
+      } catch {
+        tag = null;
+      }
+
+      if (tag) {
+        const resolvedTag = tag;
+        set(
+          produce((state: ItemState) => {
+            for (const id of succeeded) {
+              const item = state.items[id];
+              if (!item) continue;
+              const tags = item.tags ?? [];
+              if (!tags.some((existing) => existing.id === resolvedTag.id)) {
+                state.items[id] = { ...item, tags: [...tags, resolvedTag] };
+              }
+            }
+          }),
+        );
+      }
+      return { success: true, data: bulk };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to attach tag';
+      set({ error: message });
+      return { success: false, error: message };
+    }
+  },
+
+  bulkDetachTag: async (itemIds, tagId) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.bulkDetachTag(itemIds, tagId);
+      if (!result.success) {
+        const message = result.error || 'Failed to detach tag';
+        set({ error: message });
+        return { success: false, error: message };
+      }
+      const bulk = result.data ?? { succeededIds: [], failed: [] };
+      const succeeded = new Set(bulk.succeededIds);
+      set(
+        produce((state: ItemState) => {
+          for (const id of succeeded) {
+            const item = state.items[id];
+            if (!item || !item.tags) continue;
+            const remaining = item.tags.filter((tag) => tag.id !== tagId);
+            state.items[id] = { ...item, tags: remaining.length > 0 ? remaining : undefined };
+          }
+        }),
+      );
+      return { success: true, data: bulk };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to detach tag';
+      set({ error: message });
+      return { success: false, error: message };
+    }
+  },
+
+  bulkToggleFavorite: async (itemIds, isFavorite) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.bulkToggleFavorite(itemIds, isFavorite);
+      if (!result.success) {
+        const message = result.error || 'Failed to update favorites';
+        set({ error: message });
+        return { success: false, error: message };
+      }
+      const bulk = result.data ?? { succeededIds: [], failed: [] };
+      const succeeded = new Set(bulk.succeededIds);
+      set(
+        produce((state: ItemState) => {
+          for (const id of succeeded) {
+            const item = state.items[id];
+            if (!item) continue;
+            state.items[id] = { ...item, isFavorite };
+          }
+        }),
+      );
+      return { success: true, data: bulk };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to update favorites';
       set({ error: message });
       return { success: false, error: message };
     }

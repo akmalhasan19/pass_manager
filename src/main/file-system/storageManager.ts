@@ -21,6 +21,7 @@ import { secureClear } from '../../shared/secureMemory';
 import type { VaultRegistryEntry } from '../../shared/types';
 import { logger } from '../../shared/logger';
 import { VaultRegistryError } from '../../shared/types';
+import { PORTABLE_VAULT } from '../../shared/constants';
 import {
   createVault,
   deleteVault,
@@ -34,6 +35,7 @@ import {
   restoreRegistryFromBackup,
 } from './vaultRegistry';
 import { deleteVaultAuthMetadata } from './vaultAuthStorage';
+import { resolveVaultAttachmentsDir } from './vaultPathResolver';
 import type { VaultFileStatus } from '../../shared/types';
 
 const ALGORITHM = 'aes-256-gcm';
@@ -89,6 +91,26 @@ function assertSafeAbsolutePath(pathToValidate: string, code: string): string {
 
 export function validateVaultDatabasePath(entry: VaultRegistryEntry): void {
   const databasePath = assertSafeAbsolutePath(entry.databasePath, 'INVALID_VAULT_DATABASE_PATH');
+
+  if (entry.storageMode === 'portable') {
+    if (typeof entry.vaultDirectory !== 'string' || entry.vaultDirectory.trim().length === 0) {
+      throw new VaultRegistryError(
+        'Portable vault entry is missing vaultDirectory',
+        'INVALID_VAULT_DIRECTORY',
+        { vaultId: entry.id },
+      );
+    }
+    const vaultDirectory = assertSafeAbsolutePath(entry.vaultDirectory, 'INVALID_VAULT_DIRECTORY');
+    if (!isPathWithinDirectory(vaultDirectory, databasePath)) {
+      throw new VaultRegistryError(
+        'Portable vault database path is outside the vault directory',
+        'VAULT_PATH_OUTSIDE_ALLOWED_DIRECTORY',
+        { vaultId: entry.id, databasePath, vaultDirectory },
+      );
+    }
+    return;
+  }
+
   const managedVaultDir = getVaultStoragePath();
 
   if (entry.isCustomLocation) {
@@ -186,6 +208,17 @@ export function deleteVaultMetadata(
   options: { deleteDatabaseFile?: boolean; deleteAttachments?: boolean } = {},
 ): VaultRegistryEntry {
   const entry = readVaultMetadata(vaultId);
+  const isPortable = entry.storageMode === 'portable';
+
+  // Resolve paths BEFORE removing the registry entry, because path
+  // resolution for portable vaults depends on the registry entry.
+  const attachmentsDir = resolveVaultAttachmentsDir(vaultId);
+  const portableExtraFiles = isPortable
+    ? [PORTABLE_VAULT.AUTH_FILENAME, PORTABLE_VAULT.META_FILENAME].map((name) =>
+        join(entry.vaultDirectory as string, name),
+      )
+    : [];
+
   const removed = deleteVault(vaultId);
 
   if (options.deleteDatabaseFile && existsSync(entry.databasePath)) {
@@ -193,7 +226,6 @@ export function deleteVaultMetadata(
   }
 
   if (options.deleteAttachments) {
-    const attachmentsDir = join(getUserDataPath(), 'attachments', vaultId);
     if (existsSync(attachmentsDir)) {
       rmSync(attachmentsDir, { recursive: true, force: true });
     }
@@ -204,10 +236,22 @@ export function deleteVaultMetadata(
     }
   }
 
-  // Always delete per-vault auth metadata when removing a vault.
-  // This ensures no orphaned auth files remain and the vault's
-  // cryptographic material is fully cleaned up.
-  deleteVaultAuthMetadata(vaultId);
+  if (isPortable) {
+    // Unlink must never delete files in the synced folder by accident.
+    // Only remove the remaining portable files on explicit deletion.
+    if (options.deleteDatabaseFile) {
+      for (const filePath of portableExtraFiles) {
+        if (existsSync(filePath)) {
+          unlinkSync(filePath);
+        }
+      }
+    }
+  } else {
+    // Always delete per-vault auth metadata when removing a managed vault.
+    // This ensures no orphaned auth files remain and the vault's
+    // cryptographic material is fully cleaned up.
+    deleteVaultAuthMetadata(vaultId);
+  }
 
   return removed;
 }
@@ -334,7 +378,7 @@ export function resolveNewVaultDatabasePath(vaultId: string, customPath?: string
 }
 
 export function getStoragePath(vaultId: string): string {
-  const dir = join(getUserDataPath(), 'attachments', vaultId);
+  const dir = resolveVaultAttachmentsDir(vaultId);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }

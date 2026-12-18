@@ -201,6 +201,22 @@ export default function VaultManagementDialog({
     }
   }, [vault, isActiveVault, keepDatabase, keepAttachments, deleteVault, lock, onClose]);
 
+  // --- Portable unlink handler (keeps files in the synced folder) ---
+  const handleUnlinkPortable = useCallback(async () => {
+    if (!vault) return;
+    if (isActiveVault) {
+      try {
+        await lock();
+      } catch {
+        // Lock should proceed even if it fails
+      }
+    }
+    const success = await deleteVault(vault.id, false, false);
+    if (success) {
+      onClose();
+    }
+  }, [vault, isActiveVault, deleteVault, lock, onClose]);
+
   // Format dates for display
   const formatTimestamp = (ts: number | null): string => {
     if (ts === null) return t('vault.manage.info.neverOpened');
@@ -299,8 +315,13 @@ export default function VaultManagementDialog({
               </div>
             ) : (
               <div className="flex flex-1 items-center justify-between">
-                <span className="text-base font-medium text-surface-800 dark:text-surface-100">
+                <span className="flex items-center gap-2 text-base font-medium text-surface-800 dark:text-surface-100">
                   {vault.name}
+                  {vault.storageMode === 'portable' && (
+                    <span className="rounded-full bg-accent-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent-700 dark:bg-accent-900/40 dark:text-accent-300">
+                      {t('portableVault.badge')}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -439,6 +460,23 @@ export default function VaultManagementDialog({
               </svg>
               <span>{t('vault.manage.backup.button')}</span>
             </button>
+
+            {/* Unlink portable vault (default safe action) */}
+            {vault.storageMode === 'portable' && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 rounded-lg border border-surface-200 px-3 py-2.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:border-surface-700 dark:text-surface-300 dark:hover:bg-surface-700"
+                  onClick={handleUnlinkPortable}
+                  disabled={isDeletingVault}
+                >
+                  <span>{t('portableVault.unlink')}</span>
+                </button>
+                <p className="px-1 text-[11px] text-surface-400 dark:text-surface-500">
+                  {t('portableVault.unlinkDesc')}
+                </p>
+              </div>
+            )}
 
             {/* Delete vault */}
             <button

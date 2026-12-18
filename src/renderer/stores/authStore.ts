@@ -29,13 +29,19 @@ interface AuthState {
   isSettingDefaultVault: boolean;
   isBackingUpVault: boolean;
   isRestoringVault: boolean;
+  isLinkingVault: boolean;
   checkAuth: () => Promise<void>;
   initApp: (password: string) => Promise<void>;
   unlock: (password: string) => Promise<void>;
   lock: () => Promise<void>;
   changePassword: (oldPassword: string, newPassword: string) => Promise<void>;
   selectVault: (vaultId: string, masterPassword: string) => Promise<void>;
-  createVault: (name: string, masterPassword: string) => Promise<boolean>;
+  createVault: (
+    name: string,
+    masterPassword: string,
+    options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+  ) => Promise<boolean>;
+  linkPortable: (directoryPath: string, displayName?: string) => Promise<boolean>;
   importVault: (filePath: string, name: string) => Promise<boolean>;
   deleteVault: (
     vaultId: string,
@@ -116,6 +122,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isSettingDefaultVault: false,
   isBackingUpVault: false,
   isRestoringVault: false,
+  isLinkingVault: false,
   ...deriveFlags('idle'),
 
   /**
@@ -565,7 +572,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
    *
    * On success, transitions directly to 'unlocked' state.
    */
-  createVault: async (name: string, masterPassword: string) => {
+  createVault: async (
+    name: string,
+    masterPassword: string,
+    options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+  ) => {
     set({ isCreatingVault: true, vaultError: null });
     try {
       if (!window.electron) {
@@ -575,6 +586,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const result = await window.electron.vaults.create({
         name,
         masterPassword,
+        storageMode: options?.storageMode,
+        portableDirectory: options?.portableDirectory,
       });
 
       if (!result.success) {
@@ -612,6 +625,62 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err) {
       const message = err instanceof Error ? err.message : t('vault.error.createFailed');
       set({ isCreatingVault: false, vaultError: message });
+      return false;
+    }
+  },
+
+  /**
+   * Links an existing portable vault folder to this PC without copying files.
+   * On success, selects the linked vault so the user can unlock it.
+   */
+  linkPortable: async (directoryPath: string, displayName?: string) => {
+    set({ isLinkingVault: true, vaultError: null });
+    try {
+      if (!window.electron) {
+        throw new Error(t('auth.error.ipcUnavailable'));
+      }
+
+      const result = await window.electron.vaults.linkPortable({ directoryPath, displayName });
+
+      if (!result.success) {
+        set({
+          isLinkingVault: false,
+          vaultError: result.error || t('portableVault.linkError'),
+        });
+        return false;
+      }
+
+      let updatedVaults: VaultRegistryEntry[] = [];
+      try {
+        const listResult = await window.electron.vaults.list();
+        if (listResult.success) {
+          updatedVaults = listResult.data;
+        }
+      } catch {
+        // Non-critical
+      }
+
+      const linkedVaultId = result.data?.id ?? null;
+      const linkedVaultName =
+        result.data?.name ?? resolveVaultName(updatedVaults, linkedVaultId) ?? '';
+      set({
+        status: 'locked',
+        activeVaultId: null,
+        activeVaultName: null,
+        selectedVaultId: linkedVaultId,
+        vaults: updatedVaults,
+        isLinkingVault: false,
+        vaultError: null,
+        ...deriveFlags('locked'),
+      });
+
+      useToastStore
+        .getState()
+        .addToast(t('portableVault.linkSuccess', { name: linkedVaultName }), 'success', 5000);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('portableVault.linkError');
+      set({ isLinkingVault: false, vaultError: message });
       return false;
     }
   },
@@ -727,9 +796,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({ vaults: updatedVaults, isDeletingVault: false, vaultError: null });
       }
 
+      const wasUnlink = !deleteDatabaseFile && !deleteAttachments;
       useToastStore
         .getState()
-        .addToast(t('vault.success.deleted', { vaultName: targetVaultName }), 'success', 5000);
+        .addToast(
+          wasUnlink
+            ? t('portableVault.unlinkSuccess')
+            : t('vault.success.deleted', { vaultName: targetVaultName }),
+          'success',
+          5000,
+        );
       return true;
     } catch (err) {
       const errorMsg =

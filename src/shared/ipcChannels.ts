@@ -31,6 +31,9 @@ export const IPC_CHANNELS = {
   VAULT_CONFLICT_DETECTED: 'vault:conflictDetected',
   VAULT_RESOLVE_CONFLICT: 'vault:resolveConflict',
   VAULT_ITEMS_CHANGED: 'vault:itemsChanged',
+  VAULT_SELECT_PORTABLE_DIR_DIALOG: 'vault:selectPortableDirDialog',
+  VAULT_INSPECT_PORTABLE_DIR: 'vault:inspectPortableDir',
+  VAULT_LINK_PORTABLE: 'vault:linkPortable',
 
   BACKUP_LIST_SNAPSHOTS: 'backup:listSnapshots',
   BACKUP_CREATE_NOW: 'backup:createNow',
@@ -59,6 +62,11 @@ export const IPC_CHANNELS = {
   ITEM_CLEAR_PASSWORD_HISTORY: 'item:clearPasswordHistory',
   ITEM_MOVE: 'item:move',
   ITEM_GET_FAVORITES: 'item:getFavorites',
+  ITEM_BULK_MOVE: 'item:bulkMove',
+  ITEM_BULK_DELETE: 'item:bulkDelete',
+  ITEM_BULK_ATTACH_TAG: 'item:bulkAttachTag',
+  ITEM_BULK_DETACH_TAG: 'item:bulkDetachTag',
+  ITEM_BULK_TOGGLE_FAVORITE: 'item:bulkToggleFavorite',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',

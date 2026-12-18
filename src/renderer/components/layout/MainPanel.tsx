@@ -9,22 +9,12 @@ import { logger } from '../../../shared/logger';
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../i18n/useTranslation';
 import ItemDetailView from '../views/ItemDetailView';
+import HomeView from '../views/HomeView';
+import FolderView from '../views/FolderView';
+import SettingsView from '../views/SettingsView';
+import PasswordHealthView from '../views/PasswordHealthView';
 import MoveItemModal from '../items/MoveItemModal';
 import type { Folder, Item, Tag, ItemDecrypted } from '../../../shared/types';
-
-function formatDateShort(ts: number): string {
-  if (!ts) return '';
-  const now = Date.now();
-  const diff = now - ts;
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  if (minutes < 1) return 'Just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 7) return `${days}d ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
 
 export default function MainPanel(): React.ReactElement {
   const { activeView, setActiveView, selectedTagId, toggleQuickFind, centerPanelVisible } =
@@ -43,6 +33,7 @@ export default function MainPanel(): React.ReactElement {
     createItem,
     updateItem,
     deleteItem,
+    toggleFavorite,
     setSelectedItem,
   } = useItemStore();
 
@@ -189,6 +180,22 @@ export default function MainPanel(): React.ReactElement {
       });
   }, []);
 
+  // Refresh tags whenever the tag view opens (e.g. via QuickFind) so the
+  // header resolves the selected tag name even if tags were created elsewhere.
+  useEffect(() => {
+    if (activeView !== 'tag') return;
+    let cancelled = false;
+    window.electron.tags
+      .getAll()
+      .then((tags) => {
+        if (!cancelled) setAllTags(tags);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, selectedTagId]);
+
   const handleItemUpdate = useCallback(
     async (id: string, fields: Record<string, unknown>): Promise<boolean> => {
       try {
@@ -306,6 +313,67 @@ export default function MainPanel(): React.ReactElement {
     ? selectedItemDecrypted || currentItem || null
     : null;
 
+  if (activeView === 'home') {
+    return (
+      <div className="relative flex flex-1 overflow-hidden">
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          <HomeView />
+        </div>
+      </div>
+    );
+  }
+
+  const standaloneToolbar = (
+    <div className="flex h-12 shrink-0 items-center justify-end border-b border-surface-200 bg-white/50 px-4 backdrop-blur-sm dark:border-surface-700 dark:bg-surface-850/50">
+      <button
+        className="flex h-8 items-center rounded-lg px-2 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
+        onClick={() => lock()}
+        aria-label="Lock vault"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          className="h-4 w-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+          />
+        </svg>
+      </button>
+    </div>
+  );
+
+  if (activeView === 'settings') {
+    return (
+      <div className="relative flex flex-1 overflow-hidden">
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          {standaloneToolbar}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <SettingsView />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeView === 'health') {
+    return (
+      <div className="relative flex flex-1 overflow-hidden">
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          {standaloneToolbar}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <PasswordHealthView onSelectItem={handleSelectItem} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative flex flex-1 overflow-hidden">
       {/* Center Panel - Folder List */}
@@ -402,79 +470,17 @@ export default function MainPanel(): React.ReactElement {
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-y-auto">
-              <div className="space-y-0.5 p-2">
-                {itemIds.length > 0 ? (
-                  itemIds.map((itemId) => {
-                    const item = items[itemId];
-                    if (!item) return null;
-                    const isActive = selectedItemId === itemId;
-                    return (
-                      <button
-                        key={item.id}
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(
-                            'application/x-securepass-drag',
-                            JSON.stringify({ type: 'item', id: item.id }),
-                          );
-                          e.dataTransfer.effectAllowed = 'move';
-                        }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setListContextMenu({ itemId: item.id, x: e.clientX, y: e.clientY });
-                        }}
-                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-all duration-200 ${
-                          isActive
-                            ? 'bg-surface-100 dark:bg-surface-800'
-                            : 'hover:bg-surface-50 dark:hover:bg-surface-800/50'
-                        }`}
-                        onClick={() => handleSelectItem(item.id)}
-                      >
-                        <div
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-xl ${
-                            isActive
-                              ? 'bg-white shadow-sm dark:bg-surface-700'
-                              : 'bg-surface-100 dark:bg-surface-800'
-                          }`}
-                        >
-                          {item.emoji || '🔑'}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between">
-                            <h3 className="truncate text-sm font-semibold text-surface-800 dark:text-surface-200">
-                              {item.title || 'Untitled'}
-                            </h3>
-                            {item.updatedAt && (
-                              <span className="ml-2 shrink-0 whitespace-nowrap text-[11px] text-surface-400">
-                                {formatDateShort(item.updatedAt)}
-                              </span>
-                            )}
-                          </div>
-                          <p className="truncate text-sm text-surface-500 dark:text-surface-400">
-                            {item.username || ''}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-12 text-center">
-                    <div className="mb-3 text-4xl"></div>
-                    <p className="text-sm font-medium text-surface-600 dark:text-surface-400">
-                      {activeView === 'favorites' ? t('favorites.empty.title') : 'No items yet'}
-                    </p>
-                    <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
-                      {activeView === 'favorites'
-                        ? t('favorites.empty.description')
-                        : currentFolderId
-                          ? 'Click "+" above to add your first password'
-                          : 'Select a folder from the sidebar to view its items.'}
-                    </p>
-                  </div>
-                )}
-              </div>
+            <div className="flex min-h-0 flex-1 flex-col">
+              <FolderView
+                key={`${activeView}-${currentFolderId ?? selectedTagId ?? 'root'}`}
+                items={items}
+                itemIds={itemIds}
+                currentFolderId={currentFolderId}
+                onSelectItem={handleSelectItem}
+                onDeleteItem={handleItemDelete}
+                onToggleFavorite={(id) => void toggleFavorite(id)}
+                onNewItem={handleNewItem}
+              />
             </div>
 
             {/* New Item Button */}

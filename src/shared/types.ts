@@ -730,6 +730,52 @@ export interface VaultRegistryEntry {
   sortOrder: number;
   /** Whether the database file is stored outside the managed app directory. */
   isCustomLocation: boolean;
+  /** 'managed' (default, file terpisah di userData) atau 'portable' (co-located di satu folder) */
+  storageMode?: VaultStorageMode;
+  /** Direktori root portable vault (hanya terisi jika storageMode === 'portable') */
+  vaultDirectory?: string | null;
+}
+
+// --- Fitur 1: Portable / Co-Located Vault (v0.5.0) ---
+export type VaultStorageMode = 'managed' | 'portable';
+
+export interface PortableVaultManifest {
+  magic: 'SPMV_DIR';
+  formatVersion: 1;
+  vaultId: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface LinkPortableVaultInput {
+  directoryPath: string;
+  /** Opsional: nama tampilan lokal jika bentrok dengan nama vault lain di registry PC ini */
+  displayName?: string;
+}
+
+// --- Fitur 3: Bulk Item Operations (v0.5.0) ---
+export interface BulkOperationResult {
+  succeededIds: string[];
+  failed: Array<{ itemId: string; reason: string }>;
+}
+
+export interface BulkMoveItemsInput {
+  itemIds: string[];
+  targetFolderId: string;
+}
+
+export interface BulkTagItemsInput {
+  itemIds: string[];
+  tagId: string;
+}
+
+export interface BulkFavoriteItemsInput {
+  itemIds: string[];
+  isFavorite: boolean;
+}
+
+export interface BulkDeleteItemsInput {
+  itemIds: string[];
 }
 
 export interface VaultRegistryFile {

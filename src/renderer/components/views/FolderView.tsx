@@ -3,6 +3,8 @@ import type { Item, ItemDecrypted, TotpConfig } from '../../../shared/types';
 import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { useTranslation } from '../../i18n/useTranslation';
 import MoveItemModal from '../items/MoveItemModal';
+import BulkActionBar from '../items/BulkActionBar';
+import { useItemStore } from '../../stores/itemStore';
 
 type SortOption = 'name' | 'createdAt' | 'updatedAt' | 'sortOrder';
 
@@ -60,6 +62,8 @@ export default function FolderView({
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [moveItemId, setMoveItemId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [lastClickedId, setLastClickedId] = useState<string | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [copiedOtpItemId, setCopiedOtpItemId] = useState<string | null>(null);
   const copiedOtpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -96,6 +100,111 @@ export default function FolderView({
         });
     }
   }, [itemIds, items, sortBy]);
+
+  // Selection resets whenever the folder changes (or the vault is locked and
+  // the view remounts) and prunes IDs that no longer exist in the list.
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setLastClickedId(null);
+  }, [currentFolderId]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(itemIds);
+      const next = new Set<string>();
+      let changed = false;
+      for (const id of prev) {
+        if (valid.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [itemIds]);
+
+  useEffect(() => {
+    if (selectedIds.size === 0) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedIds(new Set());
+        setLastClickedId(null);
+      }
+    };
+    document.addEventListener('keydown', handleEscape);
+    return () => document.removeEventListener('keydown', handleEscape);
+  }, [selectedIds.size]);
+
+  const toggleSelect = useCallback((itemId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) {
+        next.delete(itemId);
+      } else {
+        next.add(itemId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setLastClickedId(null);
+  }, []);
+
+  const allSelected = sortedItemIds.length > 0 && selectedIds.size === sortedItemIds.length;
+
+  const handleToggleSelectAll = useCallback(() => {
+    if (allSelected) {
+      setSelectedIds(new Set());
+      setLastClickedId(null);
+    } else {
+      setSelectedIds(new Set(sortedItemIds));
+    }
+  }, [allSelected, sortedItemIds]);
+
+  const handleRowClick = useCallback(
+    (e: React.MouseEvent, itemId: string) => {
+      if (e.shiftKey) {
+        e.preventDefault();
+        const anchor = lastClickedId ?? itemId;
+        const startIndex = sortedItemIds.indexOf(anchor);
+        const endIndex = sortedItemIds.indexOf(itemId);
+        if (startIndex !== -1 && endIndex !== -1) {
+          const [from, to] =
+            startIndex <= endIndex ? [startIndex, endIndex] : [endIndex, startIndex];
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of sortedItemIds.slice(from, to + 1)) {
+              next.add(id);
+            }
+            return next;
+          });
+        }
+        setLastClickedId(itemId);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        toggleSelect(itemId);
+        setLastClickedId(itemId);
+        return;
+      }
+      onSelectItem(itemId);
+    },
+    [lastClickedId, onSelectItem, sortedItemIds, toggleSelect],
+  );
+
+  const allSelectedFavorite =
+    selectedIds.size > 0 && [...selectedIds].every((id) => items[id]?.isFavorite === true);
+
+  const handleBulkChanged = useCallback(() => {
+    if (currentFolderId) {
+      void useItemStore.getState().loadItems(currentFolderId);
+    }
+  }, [currentFolderId]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent, itemId: string) => {
     e.preventDefault();
@@ -215,6 +324,27 @@ export default function FolderView({
             </div>
           )}
         </div>
+        {selectedIds.size > 0 && (
+          <div className="flex items-center gap-2">
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-surface-600 dark:text-surface-300">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={handleToggleSelectAll}
+                aria-label={t('bulk.selectAll', { count: sortedItemIds.length })}
+                className="accent-primary h-4 w-4 cursor-pointer"
+              />
+              <span>{t('bulk.selectAll', { count: sortedItemIds.length })}</span>
+            </label>
+            <button
+              type="button"
+              className="rounded-lg px-2 py-1 text-xs font-medium text-surface-500 transition-colors hover:bg-surface-100 dark:text-surface-400 dark:hover:bg-surface-800"
+              onClick={handleClearSelection}
+            >
+              {t('bulk.clear')}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Content */}
@@ -225,81 +355,104 @@ export default function FolderView({
               const item = items[itemId];
               if (!item) return null;
               return (
-                <button
+                <div
                   key={item.id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(
-                      'application/x-securepass-drag',
-                      JSON.stringify({ type: 'item', id: item.id }),
-                    );
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  className="flex w-full items-center gap-4 rounded-xl p-4 text-left transition-all duration-200 hover:bg-surface-50 dark:hover:bg-surface-800/50"
-                  onClick={() => onSelectItem(item.id)}
-                  onContextMenu={(e) => handleContextMenu(e, item.id)}
+                  className={`group flex w-full items-center rounded-xl transition-all duration-200 ${
+                    selectedIds.has(item.id)
+                      ? 'bg-primary/5 dark:bg-primary/10'
+                      : 'hover:bg-surface-50 dark:hover:bg-surface-800/50'
+                  }`}
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-100 text-xl shadow-sm dark:bg-surface-800">
-                    {item.emoji || '🔑'}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between">
-                      <h3 className="truncate text-sm font-semibold text-surface-800 dark:text-surface-200">
-                        {item.title || 'Untitled'}
-                      </h3>
-                      <div className="ml-2 flex items-center gap-1.5">
-                        {item.otp && (
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            className="group/otp relative flex shrink-0 items-center"
-                            onClick={(e) => handleCopyOtp(e, item.id, item.otp!)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                handleCopyOtp(e as unknown as React.MouseEvent, item.id, item.otp!);
-                              }
-                            }}
-                            aria-label={t('item.otpBadge.tooltip')}
-                            title={t('item.otpBadge.tooltip')}
-                          >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              className={`h-4 w-4 transition-colors ${
-                                copiedOtpItemId === item.id
-                                  ? 'text-success-500'
-                                  : 'text-primary/60 hover:text-primary'
-                              }`}
-                              fill="none"
-                              viewBox="0 0 24 24"
-                              stroke="currentColor"
-                              strokeWidth={2}
-                            >
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                              />
-                            </svg>
-                            <span className="absolute -bottom-6 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded bg-surface-800 px-1.5 py-0.5 text-[10px] text-white opacity-0 shadow-lg transition-opacity group-hover/otp:opacity-100 dark:bg-surface-200 dark:text-surface-800">
-                              {copiedOtpItemId === item.id
-                                ? t('item.otpBadge.copied')
-                                : t('item.otpBadge.tooltip')}
-                            </span>
-                          </span>
-                        )}
-                        {item.updatedAt && (
-                          <span className="whitespace-nowrap text-[10px] text-surface-400">
-                            {formatDateShort(item.updatedAt)}
-                          </span>
-                        )}
-                      </div>
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(item.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleSelect(item.id)}
+                    aria-label={`Select ${item.title || 'item'}`}
+                    className={`accent-primary ml-3 h-4 w-4 shrink-0 cursor-pointer transition-opacity ${
+                      selectedIds.size > 0 ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        'application/x-securepass-drag',
+                        JSON.stringify({ type: 'item', id: item.id }),
+                      );
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-4 rounded-xl p-4 text-left"
+                    onClick={(e) => handleRowClick(e, item.id)}
+                    onContextMenu={(e) => handleContextMenu(e, item.id)}
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-100 text-xl shadow-sm dark:bg-surface-800">
+                      {item.emoji || '🔑'}
                     </div>
-                    <p className="truncate text-sm text-surface-500 dark:text-surface-400">
-                      {item.username || ''}
-                    </p>
-                  </div>
-                </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between">
+                        <h3 className="truncate text-sm font-semibold text-surface-800 dark:text-surface-200">
+                          {item.title || 'Untitled'}
+                        </h3>
+                        <div className="ml-2 flex items-center gap-1.5">
+                          {item.otp && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              className="group/otp relative flex shrink-0 items-center"
+                              onClick={(e) => handleCopyOtp(e, item.id, item.otp!)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleCopyOtp(
+                                    e as unknown as React.MouseEvent,
+                                    item.id,
+                                    item.otp!,
+                                  );
+                                }
+                              }}
+                              aria-label={t('item.otpBadge.tooltip')}
+                              title={t('item.otpBadge.tooltip')}
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                className={`h-4 w-4 transition-colors ${
+                                  copiedOtpItemId === item.id
+                                    ? 'text-success-500'
+                                    : 'text-primary/60 hover:text-primary'
+                                }`}
+                                fill="none"
+                                viewBox="0 0 24 24"
+                                stroke="currentColor"
+                                strokeWidth={2}
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
+                                />
+                              </svg>
+                              <span className="absolute -bottom-6 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded bg-surface-800 px-1.5 py-0.5 text-[10px] text-white opacity-0 shadow-lg transition-opacity group-hover/otp:opacity-100 dark:bg-surface-200 dark:text-surface-800">
+                                {copiedOtpItemId === item.id
+                                  ? t('item.otpBadge.copied')
+                                  : t('item.otpBadge.tooltip')}
+                              </span>
+                            </span>
+                          )}
+                          {item.updatedAt && (
+                            <span className="whitespace-nowrap text-[10px] text-surface-400">
+                              {formatDateShort(item.updatedAt)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <p className="truncate text-sm text-surface-500 dark:text-surface-400">
+                        {item.username || ''}
+                      </p>
+                    </div>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -335,6 +488,16 @@ export default function FolderView({
           </div>
         )}
       </div>
+
+      {selectedIds.size > 0 && (
+        <BulkActionBar
+          selectedIds={[...selectedIds]}
+          currentFolderId={currentFolderId}
+          allSelectedFavorite={allSelectedFavorite}
+          onClearSelection={handleClearSelection}
+          onChanged={handleBulkChanged}
+        />
+      )}
 
       {/* Context menu */}
       {contextMenu && (

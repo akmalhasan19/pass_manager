@@ -4,6 +4,7 @@ import {
   isSubdomainMatch,
   detectTypoSquatting,
   checkDomainMatch,
+  checkMultiDomainMatch,
   isCommonlyPhishedDomain,
 } from '../src/shared/anti-phishing';
 
@@ -196,6 +197,55 @@ describe('checkDomainMatch', () => {
     const result = checkDomainMatch('github.com.', 'github.com');
     expect(result.isSafe).toBe(true);
     expect(result.riskLevel).toBe('exact');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// checkMultiDomainMatch
+// ---------------------------------------------------------------------------
+
+describe('checkMultiDomainMatch', () => {
+  it('should allow an additional stored URL domain', () => {
+    const result = checkMultiDomainMatch('accounts.google.com', [
+      'https://github.com',
+      'https://accounts.google.com/login',
+    ]);
+    expect(result.isSafe).toBe(true);
+    expect(result.riskLevel).toBe('exact');
+  });
+
+  it('should prioritize exact match over subdomain match', () => {
+    const result = checkMultiDomainMatch('login.example.com', [
+      'https://example.com',
+      'https://login.example.com',
+    ]);
+    expect(result.isSafe).toBe(true);
+    expect(result.riskLevel).toBe('exact');
+  });
+
+  it('should return subdomain match when no exact match exists', () => {
+    const result = checkMultiDomainMatch('login.paypal.com', ['https://paypal.com']);
+    expect(result.isSafe).toBe(true);
+    expect(result.riskLevel).toBe('subdomain');
+  });
+
+  it('should flag typo-squatting against every stored URL', () => {
+    const result = checkMultiDomainMatch('paypa1.com', [
+      'https://github.com',
+      'https://paypal.com',
+    ]);
+    expect(result.isSafe).toBe(false);
+    expect(result.riskLevel).toBe('suspicious');
+  });
+
+  it('should reject non-HTTP(S) stored URLs', () => {
+    const result = checkMultiDomainMatch('github.com', ['javascript://github.com']);
+    expect(result.isSafe).toBe(false);
+  });
+
+  it('should return mismatch for empty stored list or empty page domain', () => {
+    expect(checkMultiDomainMatch('github.com', []).isSafe).toBe(false);
+    expect(checkMultiDomainMatch('', ['https://github.com']).isSafe).toBe(false);
   });
 });
 

@@ -4,7 +4,18 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 
 export default tseslint.config(
-  { ignores: ['dist/', 'dist-electron/', 'node_modules/', '*.js', '*.mjs', '*.cjs'] },
+  {
+    ignores: [
+      'dist/',
+      'dist-electron/',
+      'node_modules/',
+      'browser-extension/dist/',
+      'browser-extension/build/',
+      '*.js',
+      '*.mjs',
+      '*.cjs',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

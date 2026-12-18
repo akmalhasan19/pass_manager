@@ -28,6 +28,11 @@ import {
   FILE_SIZE_LIMITS,
 } from '../../shared/fileSecurity';
 import { secureClear } from '../../shared/secureMemory';
+import {
+  resolveVaultAttachmentsDir,
+  resolveAttachmentFilePath,
+} from '../file-system/vaultPathResolver';
+import { getVaultById } from '../file-system/vaultRegistry';
 
 const fileRepo = new FileAttachmentRepository();
 
@@ -66,8 +71,7 @@ function getMimeType(fileName: string): string {
 }
 
 function getAttachmentsDir(vaultId: string): string {
-  const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
-  const dir = join(userDataPath, 'attachments', vaultId);
+  const dir = resolveVaultAttachmentsDir(vaultId);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
@@ -179,15 +183,13 @@ export function isPreviewableMime(mimeType: string): boolean {
  * Returns `null` when neither location exists.
  */
 export function resolveAttachmentStoragePath(vaultId: string, storagePath: string): string | null {
-  const attachmentsDir = getAttachmentsDir(vaultId);
-  if (existsSync(storagePath) && storagePath.startsWith(attachmentsDir)) {
-    return storagePath;
+  let resolved: string;
+  try {
+    resolved = resolveAttachmentFilePath(vaultId, storagePath);
+  } catch {
+    return null;
   }
-  const fallbackPath = join(attachmentsDir, basename(storagePath));
-  if (existsSync(fallbackPath)) {
-    return fallbackPath;
-  }
-  return null;
+  return existsSync(resolved) ? resolved : null;
 }
 
 function encryptFileData(plaintext: Buffer, key: Buffer): Buffer {
@@ -320,6 +322,10 @@ export function registerFileHandlers(): void {
         const attachmentsDir = getAttachmentsDir(vaultId);
         const storageName = `${Date.now()}-${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}.enc`;
         const storagePath = join(attachmentsDir, storageName);
+        const vaultEntry = getVaultById(vaultId);
+        // Portable vaults store the relative filename so attachments remain
+        // valid when the folder is synced to another OS/machine.
+        const storedPath = vaultEntry?.storageMode === 'portable' ? storageName : storagePath;
 
         writeFileSync(storagePath, encrypted);
 
@@ -332,7 +338,7 @@ export function registerFileHandlers(): void {
           fileName,
           getMimeType(fileName),
           fileBuffer.length,
-          storagePath,
+          storedPath,
         );
 
         return { success: true, data: attachment };

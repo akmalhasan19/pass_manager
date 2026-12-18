@@ -10,11 +10,17 @@ import {
   readSync,
   closeSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { app } from 'electron';
-import type { VaultRegistryEntry, VaultRegistryFile, VaultFileStatus } from '../../shared/types';
+import type {
+  VaultRegistryEntry,
+  VaultRegistryFile,
+  VaultFileStatus,
+  VaultStorageMode,
+} from '../../shared/types';
 import { VaultRegistryError } from '../../shared/types';
-import { VAULT_REGISTRY_VERSION, DB_ENVELOPE } from '../../shared/constants';
+import { VAULT_REGISTRY_VERSION, DB_ENVELOPE, PORTABLE_VAULT } from '../../shared/constants';
+import { containsPathTraversal, isPathWithinDirectory } from '../../shared/fileSecurity';
 import { validateVaultName, normalizeForComparison } from '../../shared/validation';
 import { sanitizeForField } from '../../shared/sanitize';
 import { logger } from '../../shared/logger';
@@ -142,6 +148,51 @@ function validateVaultEntry(entry: unknown): void {
       { isCustomLocation: v.isCustomLocation },
     );
   }
+
+  if (
+    v.storageMode !== undefined &&
+    v.storageMode !== null &&
+    v.storageMode !== 'managed' &&
+    v.storageMode !== 'portable'
+  ) {
+    throw new VaultRegistryError('Vault entry has invalid storageMode', 'INVALID_VAULT_ENTRY', {
+      storageMode: v.storageMode,
+    });
+  }
+
+  if (
+    v.vaultDirectory !== undefined &&
+    v.vaultDirectory !== null &&
+    typeof v.vaultDirectory !== 'string'
+  ) {
+    throw new VaultRegistryError('Vault entry has invalid vaultDirectory', 'INVALID_VAULT_ENTRY', {
+      vaultDirectory: v.vaultDirectory,
+    });
+  }
+
+  if (v.storageMode === 'portable') {
+    if (typeof v.vaultDirectory !== 'string' || v.vaultDirectory.trim().length === 0) {
+      throw new VaultRegistryError(
+        'Portable vault entry requires vaultDirectory',
+        'INVALID_VAULT_ENTRY',
+        { vaultDirectory: v.vaultDirectory },
+      );
+    }
+    if (containsPathTraversal(v.vaultDirectory) || !isAbsolute(v.vaultDirectory)) {
+      throw new VaultRegistryError(
+        'Portable vault entry has invalid vaultDirectory',
+        'INVALID_VAULT_ENTRY',
+        { vaultDirectory: v.vaultDirectory },
+      );
+    }
+    if (!isPathWithinDirectory(v.vaultDirectory, v.databasePath as string)) {
+      throw new VaultRegistryError(
+        'Portable vault database path must be inside vaultDirectory',
+        'INVALID_VAULT_ENTRY',
+        { databasePath: v.databasePath, vaultDirectory: v.vaultDirectory },
+      );
+    }
+  }
 }
 
 export function loadRegistry(): VaultRegistryFile {
@@ -227,6 +278,12 @@ export interface CreateVaultInput {
   isDefault?: boolean;
   /** Absolute path to an existing or new database file outside the managed directory. */
   customDatabasePath?: string;
+  /** 'managed' (default) or 'portable' (co-located inside vaultDirectory). */
+  storageMode?: VaultStorageMode;
+  /** Absolute root directory for a portable vault. */
+  vaultDirectory?: string | null;
+  /** Explicit vault id (used when linking an existing portable vault on a second PC). */
+  id?: string;
 }
 
 export function createVault(input: CreateVaultInput): VaultRegistryEntry {
@@ -264,12 +321,54 @@ export function createVault(input: CreateVaultInput): VaultRegistryEntry {
     );
   }
 
-  const vaultId = generateVaultId();
-  const databasePath = resolveVaultDatabasePath(vaultId, input.customDatabasePath);
+  const storageMode: VaultStorageMode = input.storageMode ?? 'managed';
+  let vaultDirectory: string | null = null;
+  let vaultId: string;
+
+  if (input.id !== undefined && input.id !== null) {
+    if (!isValidVaultId(input.id)) {
+      throw new VaultRegistryError('Vault id is not a valid UUID v4', 'INVALID_VAULT_ID', {
+        id: input.id,
+      });
+    }
+    if (registry.vaults.some((v) => v.id === input.id)) {
+      throw new VaultRegistryError('A vault with this id already exists', 'DUPLICATE_VAULT_ID', {
+        id: input.id,
+      });
+    }
+    vaultId = input.id;
+  } else {
+    vaultId = generateVaultId();
+  }
+
+  let databasePath: string;
+  if (storageMode === 'portable') {
+    const rawDir = input.vaultDirectory;
+    if (typeof rawDir !== 'string' || rawDir.trim().length === 0) {
+      throw new VaultRegistryError(
+        'Portable vault directory is required',
+        'INVALID_VAULT_DIRECTORY',
+      );
+    }
+    const trimmed = rawDir.trim();
+    if (containsPathTraversal(trimmed) || !isAbsolute(trimmed)) {
+      throw new VaultRegistryError(
+        'Portable vault directory must be an absolute path without traversal sequences',
+        'INVALID_VAULT_DIRECTORY',
+        { vaultDirectory: trimmed },
+      );
+    }
+    vaultDirectory = trimmed;
+    databasePath = join(trimmed, PORTABLE_VAULT.DB_FILENAME);
+  } else {
+    databasePath = resolveVaultDatabasePath(vaultId, input.customDatabasePath);
+  }
+
   const isCustomLocation =
-    input.customDatabasePath !== undefined &&
-    input.customDatabasePath !== null &&
-    input.customDatabasePath.trim().length > 0;
+    storageMode === 'portable' ||
+    (input.customDatabasePath !== undefined &&
+      input.customDatabasePath !== null &&
+      input.customDatabasePath.trim().length > 0);
   const now = Date.now();
 
   if (input.isDefault) {
@@ -294,6 +393,8 @@ export function createVault(input: CreateVaultInput): VaultRegistryEntry {
     isDefault: input.isDefault ?? isFirstVault,
     sortOrder: maxSortOrder + 1,
     isCustomLocation,
+    storageMode,
+    vaultDirectory,
   };
 
   registry.vaults.push(entry);
@@ -587,7 +688,10 @@ export function checkVaultFileStatus(vaultId: string): VaultFileStatus {
 
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
   const authDir = join(userDataPath, 'vault-auth');
-  const authFile = join(authDir, `${vaultId}.auth.json`);
+  const authFile =
+    entry.storageMode === 'portable' && entry.vaultDirectory
+      ? join(entry.vaultDirectory, PORTABLE_VAULT.AUTH_FILENAME)
+      : join(authDir, `${vaultId}.auth.json`);
 
   if (!existsSync(authFile)) return 'auth_missing';
 

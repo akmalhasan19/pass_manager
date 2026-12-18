@@ -412,6 +412,9 @@ export default function CustomFieldsSection({
               ))}
             </select>
           </div>
+          <p className="mt-2 text-xs text-surface-500 dark:text-surface-400">
+            {t('customFields.extensionUrlHint')}
+          </p>
         </>
       )}
     </div>

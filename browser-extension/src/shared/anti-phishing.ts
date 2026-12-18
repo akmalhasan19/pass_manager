@@ -353,6 +353,67 @@ export function checkDomainMatch(
   };
 }
 
+/**
+ * Extract the hostname from a stored URL or bare domain.
+ * Non-HTTP(S) URLs are rejected so dangerous protocols never match.
+ */
+function extractStoredDomain(stored: string): string {
+  const trimmed = stored.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.hostname;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Check a page domain against multiple stored URLs (primary URL plus
+ * additional URLs from custom fields).
+ *
+ * Priority: exact match > subdomain match. If no stored URL is safe, the
+ * strongest warning (suspicious over mismatch) is returned so homoglyph,
+ * typo-squatting, and subdomain-spoofing detection stay active.
+ */
+export function checkMultiDomainMatch(
+  pageDomain: string,
+  storedUrls: string[],
+): DomainMatchResult {
+  const requested = normalizeDomain(pageDomain ?? '');
+  const urls = Array.isArray(storedUrls)
+    ? storedUrls.filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
+    : [];
+
+  if (!requested || urls.length === 0) {
+    return checkDomainMatch('', requested);
+  }
+
+  let bestSubdomain: DomainMatchResult | null = null;
+  let bestWarning: DomainMatchResult | null = null;
+
+  for (const url of urls) {
+    const storedDomain = extractStoredDomain(url);
+    if (!storedDomain) continue;
+    const result = checkDomainMatch(storedDomain, requested);
+
+    if (result.isSafe) {
+      if (result.riskLevel === 'exact') return result;
+      if (!bestSubdomain) bestSubdomain = result;
+    } else if (
+      !bestWarning ||
+      (result.riskLevel === 'suspicious' && bestWarning.riskLevel !== 'suspicious')
+    ) {
+      bestWarning = result;
+    }
+  }
+
+  if (bestSubdomain) return bestSubdomain;
+  if (bestWarning) return bestWarning;
+  return checkDomainMatch(extractStoredDomain(urls[0]), requested);
+}
+
 // ---------------------------------------------------------------------------
 // Known domain database (commonly phished domains)
 // ---------------------------------------------------------------------------

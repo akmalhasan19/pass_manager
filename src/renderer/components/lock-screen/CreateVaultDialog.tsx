@@ -10,7 +10,11 @@ import {
 interface CreateVaultDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreateVault: (name: string, masterPassword: string) => Promise<boolean>;
+  onCreateVault: (
+    name: string,
+    masterPassword: string,
+    options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+  ) => Promise<boolean>;
   isCreating: boolean;
 }
 
@@ -34,6 +38,8 @@ export default function CreateVaultDialog({
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [storageMode, setStorageMode] = useState<'managed' | 'portable'>('managed');
+  const [portableDirectory, setPortableDirectory] = useState('');
   const [strength, setStrength] = useState<StrengthResult>({
     score: 0,
     label: 'Very Weak',
@@ -104,6 +110,8 @@ export default function CreateVaultDialog({
       setShowPassword(false);
       setShowConfirm(false);
       setLocalError('');
+      setStorageMode('managed');
+      setPortableDirectory('');
     }
   }, [isOpen]);
 
@@ -149,7 +157,18 @@ export default function CreateVaultDialog({
         return;
       }
 
-      const success = await onCreateVault(vaultName.trim(), password);
+      if (storageMode === 'portable' && !portableDirectory.trim()) {
+        setLocalError(t('portableVault.noFolderSelected'));
+        return;
+      }
+
+      const success = await onCreateVault(
+        vaultName.trim(),
+        password,
+        storageMode === 'portable'
+          ? { storageMode, portableDirectory: portableDirectory.trim() }
+          : { storageMode: 'managed' },
+      );
 
       // SECURITY: Clear password fields after submission
       setPassword('');
@@ -159,8 +178,30 @@ export default function CreateVaultDialog({
         onClose();
       }
     },
-    [vaultName, password, confirmPassword, onCreateVault, onClose, t],
+    [
+      vaultName,
+      password,
+      confirmPassword,
+      storageMode,
+      portableDirectory,
+      onCreateVault,
+      onClose,
+      t,
+    ],
   );
+
+  const handleChoosePortableFolder = useCallback(async () => {
+    if (!window.electron?.vaults?.selectPortableDirDialog) return;
+    try {
+      const result = await window.electron.vaults.selectPortableDirDialog();
+      if (result.success && result.data?.directoryPath) {
+        setPortableDirectory(result.data.directoryPath);
+        if (localError) setLocalError('');
+      }
+    } catch {
+      setLocalError(t('portableVault.invalidFolder'));
+    }
+  }, [localError, t]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -222,6 +263,82 @@ export default function CreateVaultDialog({
               disabled={isCreating}
               className="notion-input rounded-lg border border-surface-200 dark:border-surface-700"
             />
+          </div>
+
+          {/* Storage Location */}
+          <div className="space-y-2">
+            <span className="block text-xs font-medium uppercase tracking-wider text-surface-500 dark:text-surface-400">
+              {t('portableVault.title')}
+            </span>
+            <label
+              className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-xs transition-colors ${
+                storageMode === 'managed'
+                  ? 'border-accent-400 bg-accent-50/50 dark:bg-accent-900/20'
+                  : 'border-surface-200 dark:border-surface-700'
+              }`}
+            >
+              <input
+                type="radio"
+                name="storage-mode"
+                checked={storageMode === 'managed'}
+                onChange={() => setStorageMode('managed')}
+                disabled={isCreating}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="block font-medium text-surface-800 dark:text-surface-100">
+                  {t('portableVault.storageManaged')}
+                </span>
+                <span className="mt-0.5 block text-surface-500 dark:text-surface-400">
+                  {t('portableVault.storageManagedDesc')}
+                </span>
+              </span>
+            </label>
+            <label
+              className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-xs transition-colors ${
+                storageMode === 'portable'
+                  ? 'border-accent-400 bg-accent-50/50 dark:bg-accent-900/20'
+                  : 'border-surface-200 dark:border-surface-700'
+              }`}
+            >
+              <input
+                type="radio"
+                name="storage-mode"
+                checked={storageMode === 'portable'}
+                onChange={() => setStorageMode('portable')}
+                disabled={isCreating}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="block font-medium text-surface-800 dark:text-surface-100">
+                  {t('portableVault.storagePortable')}
+                </span>
+                <span className="mt-0.5 block text-surface-500 dark:text-surface-400">
+                  {t('portableVault.storagePortableDesc')}
+                </span>
+              </span>
+            </label>
+            {storageMode === 'portable' && (
+              <div className="space-y-1.5 rounded-lg border border-surface-200 p-2.5 dark:border-surface-700">
+                <button
+                  type="button"
+                  onClick={handleChoosePortableFolder}
+                  disabled={isCreating}
+                  className="notion-button-ghost h-8 w-full text-xs"
+                >
+                  {t('portableVault.chooseFolder')}
+                </button>
+                <p
+                  className="truncate text-xs text-surface-600 dark:text-surface-300"
+                  title={portableDirectory || undefined}
+                >
+                  {portableDirectory || t('portableVault.noFolderSelected')}
+                </p>
+                <p className="text-[11px] text-surface-400 dark:text-surface-500">
+                  {t('portableVault.folderHint')}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Master Password */}

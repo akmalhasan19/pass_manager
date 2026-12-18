@@ -10,6 +10,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Portable Vault Sync, Extension Multi-URL/2FA, Bulk Operations & Actionable Home Dashboard (v0.5.0)
+
+- **Portable / co-located vault folder**: vault files can live in a
+  user-chosen cloud-synced folder (OneDrive, Dropbox, Google Drive,
+  Syncthing) with safe vault open/switch flows and backward-compatible
+  migration from the legacy app-data location.
+- **Browser extension multi-URL matching + standalone/auto-copy TOTP**:
+  items can store multiple URLs for autofill matching, and TOTP codes work
+  in both extension-driven and standalone picker flows with auto-copy.
+- **Bulk item operations in `FolderView`**: multi-select via checkbox,
+  `Shift+Click` range and `Ctrl/Cmd+Click` toggle, plus a bulk action bar
+  for batch actions. New IPC channels (`item:bulkMove`, `item:bulkDelete`,
+  `item:bulkAttachTag`, `item:bulkDetachTag`, `item:bulkToggleFavorite`) execute
+  in a single transaction and refresh the search index.
+- **Actionable vault overview in `HomeView`**: non-blocking parallel loading
+  of favorites, recent items, password health, recovery status and backup
+  snapshots; dismissable security/resilience banner with direct actions;
+  Favorites and Recently Updated sections with secure copy actions; Folders
+  grid and Quick Find shortcut retained.
+- **`QuickFind` tag routing fix**: selecting a tag result now sets the
+  selected tag, loads its items and switches to the tag view. `MainPanel`
+  now mounts `HomeView`, `FolderView`, `SettingsView` and
+  `PasswordHealthView`, and refreshes tag metadata when the tag view opens.
+- **Tests & docs**: added E2E suite
+  `tests/e2e/v05-portable-bulk-home.spec.ts` covering bulk move,
+  HomeView shortcuts and QuickFind tag navigation; design document marked
+  Implemented.
+
 #### Core UX, Attachment Security, Background Lifecycle, Extension Parity & Passphrase Generator (v0.4.0)
 
 - **Database schema v6** (`CURRENT_VERSION = 6`): idempotent `v5 -> v6`

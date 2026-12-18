@@ -20,7 +20,12 @@
  */
 
 import { SEARCH_INDEX_LIMITS } from '../../shared/constants';
-import type { Item, SearchMatchSource, SearchResultItem } from '../../shared/types';
+import type {
+  CustomFieldType,
+  Item,
+  SearchMatchSource,
+  SearchResultItem,
+} from '../../shared/types';
 import { logger } from '../../shared/logger';
 import { decryptString } from '../crypto/encryption';
 import { getDatabase, isDatabaseOpen } from '../database/connection';
@@ -32,6 +37,8 @@ import { TagRepository } from '../database/repositories/TagRepository';
 /** One indexed custom field. `searchableValue` is '' for hidden fields. */
 export interface IndexedCustomField {
   label: string;
+  /** Field type from item_custom_fields (url, text, hidden, date). */
+  fieldType: CustomFieldType;
   /** Decrypted value — ONLY for non-hidden fields. Empty string for hidden. */
   searchableValue: string;
   /** True when the field is hidden (only its label is indexed). */
@@ -54,6 +61,8 @@ export interface IndexedItemDoc {
   tags: string[];
   notesPlaintext: string;
   customFields: IndexedCustomField[];
+  /** Non-secret URLs from custom fields with field_type = 'url'. */
+  customUrls: string[];
   // Precomputed lowercase copies (built once at index time so query-time
   // matching over thousands of docs stays within the <20ms budget).
   titleLower: string;
@@ -218,12 +227,14 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
   }
 
   const customFields: IndexedCustomField[] = [];
+  const customUrls: string[] = [];
   try {
     for (const field of customFieldRepo.getByItemId(item.id)) {
       if (field.fieldType === 'hidden') {
         // Index the label only; never decrypt the hidden value.
         customFields.push({
           label: field.label,
+          fieldType: field.fieldType,
           searchableValue: '',
           isHidden: true,
           labelLower: field.label.toLowerCase(),
@@ -237,8 +248,12 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
       } catch {
         value = '';
       }
+      if (field.fieldType === 'url' && isValidHttpUrl(value)) {
+        customUrls.push(value.trim());
+      }
       customFields.push({
         label: field.label,
+        fieldType: field.fieldType,
         searchableValue: value,
         isHidden: false,
         labelLower: field.label.toLowerCase(),
@@ -263,6 +278,7 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
     tags,
     notesPlaintext,
     customFields,
+    customUrls,
     titleLower: title.toLowerCase(),
     usernameLower: username.toLowerCase(),
     urlLower: url.toLowerCase(),
@@ -322,6 +338,29 @@ export function upsertIndexedItem(itemId: string, dek: Buffer): void {
 /** Removes one item from the index (e.g. after ITEM_DELETE). */
 export function removeIndexedItem(itemId: string): void {
   searchIndex.delete(itemId);
+}
+
+/**
+ * Returns the non-secret URL custom fields indexed for an item.
+ * Only `field_type = 'url'` values are ever stored here; hidden, text, and
+ * date field values are never returned. Returns [] when the item is not
+ * indexed (locked or missing).
+ */
+export function getIndexedCustomUrls(itemId: string): string[] {
+  const doc = searchIndex.get(itemId);
+  if (!doc) return [];
+  return [...doc.customUrls];
+}
+
+function isValidHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 /**

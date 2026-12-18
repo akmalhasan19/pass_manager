@@ -6,6 +6,8 @@ import {
   getAssociatedLabelText,
   detectLoginForms,
   detectBestLoginForm,
+  detectStandaloneOtpForm,
+  detectUsernameOnlyForm,
   collectAllInputs,
   walkElements,
   pairWithNearestUsername,
@@ -689,6 +691,100 @@ describe('detectBestLoginForm', () => {
     expect(best!.passwordField.element.type).toBe('password');
 
     document.body.innerHTML = '';
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-step login detection (Fase 2)
+// ---------------------------------------------------------------------------
+
+describe('detectStandaloneOtpForm', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.title = '';
+  });
+
+  it('detects a single standalone OTP input', () => {
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <label for="otp-code">Verification code</label>
+      <input type="text" id="otp-code" name="otp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" />
+    `;
+    document.body.appendChild(form);
+
+    const detected = detectStandaloneOtpForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('otp-only');
+    expect(detected!.passwordField).toBeNull();
+    expect(detected!.otpField?.element.id).toBe('otp-code');
+    expect(detected!.otpInputs).toBeUndefined();
+  });
+
+  it('detects split 6-box OTP inputs', () => {
+    const container = document.createElement('div');
+    container.id = 'otp-boxes';
+    for (let i = 0; i < 6; i++) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = 1;
+      input.setAttribute('inputmode', 'numeric');
+      input.setAttribute('autocomplete', 'one-time-code');
+      container.appendChild(input);
+    }
+    document.body.appendChild(container);
+
+    const detected = detectStandaloneOtpForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('otp-only');
+    expect(detected!.passwordField).toBeNull();
+    expect(detected!.otpInputs).toHaveLength(6);
+    expect(detected!.otpField?.element).toBe(detected!.otpInputs![0]);
+    expect(detected!.formElement).toBeNull();
+  });
+
+  it('returns null when a password field is present', () => {
+    document.body.appendChild(createFormWithFields());
+    expect(detectStandaloneOtpForm(document.body)).toBeNull();
+  });
+});
+
+describe('detectUsernameOnlyForm', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.title = '';
+  });
+
+  it('detects a username-only step-1 login form', () => {
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <label for="step-email">Email</label>
+      <input type="email" id="step-email" name="email" autocomplete="email" />
+      <button type="submit">Next</button>
+    `;
+    document.body.appendChild(form);
+
+    const detected = detectUsernameOnlyForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('username-only');
+    expect(detected!.passwordField).toBeNull();
+    expect(detected!.usernameField?.element.id).toBe('step-email');
+
+    const best = detectBestLoginForm(document.body);
+    expect(best?.mode).toBe('username-only');
+  });
+
+  it('rejects a plain search/newsletter form without login context', () => {
+    document.title = 'Search';
+    const form = document.createElement('form');
+    form.innerHTML = `
+      <label for="search-email">Email</label>
+      <input type="email" id="search-email" name="email" autocomplete="email" />
+      <button type="submit">Search</button>
+    `;
+    document.body.appendChild(form);
+
+    expect(detectUsernameOnlyForm(document.body)).toBeNull();
+    expect(detectBestLoginForm(document.body)).toBeNull();
   });
 });
 

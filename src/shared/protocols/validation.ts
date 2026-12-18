@@ -532,6 +532,10 @@ function validateCredentialsResponse(
         otpCode: typeof item.otpCode === 'string' ? item.otpCode : null,
         otpRemainingSeconds:
           typeof item.otpRemainingSeconds === 'number' ? item.otpRemainingSeconds : null,
+        additionalUrls: Array.isArray(item.additionalUrls)
+          ? item.additionalUrls.filter((url): url is string => typeof url === 'string').slice(0, 10)
+          : undefined,
+        matchedUrl: typeof item.matchedUrl === 'string' ? item.matchedUrl : undefined,
       },
     },
   };

@@ -173,6 +173,25 @@ export const ATTACHMENT_PREVIEW_LIMITS = {
   PREVIEWABLE_PDF_MIME: 'application/pdf' as const,
 } as const;
 
+// ---------------------------------------------------------------------------
+// Portable Vault, Bulk Operations & Home Overview (v0.5.0)
+// ---------------------------------------------------------------------------
+
+/** Konstanta layout Portable Vault Folder (Fitur 1) */
+export const PORTABLE_VAULT = {
+  META_MAGIC: 'SPMV_DIR',
+  META_FORMAT_VERSION: 1,
+  META_FILENAME: 'vault.meta.json',
+  AUTH_FILENAME: 'vault.auth.json',
+  DB_FILENAME: 'vault.db',
+  ATTACHMENTS_DIRNAME: 'attachments',
+} as const;
+
+/** Batas keamanan operasi massal (Fitur 3) */
+export const BULK_OPERATION_LIMITS = {
+  MAX_ITEMS_PER_BATCH: 500,
+} as const;
+
 /** Passphrase (Diceware / EFF wordlist) defaults (Fitur 5). */
 export const PASSPHRASE_DEFAULTS = {
   MIN_WORDS: 3,

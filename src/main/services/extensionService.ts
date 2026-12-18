@@ -19,11 +19,17 @@ import { BrowserWindow } from 'electron';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { FolderRepository } from '../database/repositories/FolderRepository';
 import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
+import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
 import { getDatabase, isDatabaseOpen, saveDatabase } from '../database/connection';
 import { getMasterKey, lockCurrentVault, getActiveAuthVaultId } from '../ipc/authHandlers';
 import { decryptString, encryptString } from '../crypto/encryption';
 import { generateTOTP, getRemainingSeconds } from './totpService';
-import { querySearchIndex, upsertIndexedItem } from './searchIndexService';
+import {
+  getIndexedCustomUrls,
+  getSearchIndexSize,
+  querySearchIndex,
+  upsertIndexedItem,
+} from './searchIndexService';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import { MAX_FIELD_LENGTHS, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
@@ -65,12 +71,16 @@ const MIN_EXTENSION_CLIPBOARD_CLEAR_SECONDS = 5;
 /** Settings key used for browser extension preferences. */
 const EXTENSION_PREFERENCES_KEY = 'extensionPreferences';
 
+/** Maximum additional URLs (custom field type 'url') sent to the extension. */
+const MAX_ADDITIONAL_URLS = 10;
+
 type ExtensionSettings = {
   offerToSavePasswords: boolean;
   autoFillFormsAutomatically: boolean;
   clearClipboardAfterCopy: boolean;
   clipboardClearAfterSeconds: number;
   defaultItemClickAction: 'autofill' | 'copy-password' | 'copy-username';
+  autoCopyTotpOnAutofill: boolean;
 };
 
 const VALID_EXTENSION_CLICK_ACTIONS = ['autofill', 'copy-password', 'copy-username'] as const;
@@ -133,6 +143,7 @@ function validateVaultContext(session: SessionState): ExtensionResponse | null {
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
 const historyRepo = new PasswordHistoryRepository();
+const customFieldRepo = new CustomFieldRepository();
 
 /**
  * Push a `vault:itemsChanged` event to the desktop renderer so it can
@@ -229,6 +240,55 @@ function isValidHttpUrl(url: string): boolean {
   }
 }
 
+/**
+ * Collect the primary URL plus additional URLs stored in encrypted custom
+ * fields with `field_type = 'url'`. Non-URL field types (hidden/text/date)
+ * are never decrypted or returned. When the search index is ready, the
+ * non-secret URL list is read from RAM (O(1)); otherwise this falls back
+ * to querying and decrypting the custom fields directly.
+ */
+function getItemMatchableUrls(item: Item, masterKey: Buffer): string[] {
+  const urls: string[] = [];
+  const addUrl = (raw: string | null | undefined): void => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed || !isValidHttpUrl(trimmed)) return;
+    if (!urls.includes(trimmed)) urls.push(trimmed);
+  };
+
+  addUrl(item.url);
+
+  let customUrls: string[] = [];
+  if (getSearchIndexSize() > 0) {
+    customUrls = getIndexedCustomUrls(item.id);
+  } else {
+    try {
+      for (const field of customFieldRepo.getByItemId(item.id)) {
+        if (field.fieldType !== 'url') continue;
+        const valueBuf = Buffer.from(field.valueEncrypted);
+        let plaintext: string | null = null;
+        try {
+          plaintext = decryptString(valueBuf, masterKey);
+          addUrl(plaintext);
+        } catch {
+          // Skip undecryptable url fields.
+        } finally {
+          if (plaintext) secureClearString(plaintext);
+          secureClear(valueBuf);
+        }
+      }
+    } catch {
+      // Custom fields unavailable — match on the primary URL only.
+    }
+  }
+
+  for (const url of customUrls) {
+    addUrl(url);
+  }
+
+  return urls;
+}
+
 function resolveExtensionItemFolder(): string {
   const existingRootFolder = folderRepo.getFlatList().find((folder) => folder.parentId === null);
   if (existingRootFolder) return existingRootFolder.id;
@@ -270,6 +330,8 @@ function normalizeExtensionSettings(settings: unknown): ExtensionSettings | null
       typeof raw.clearClipboardAfterCopy === 'boolean' ? raw.clearClipboardAfterCopy : true,
     clipboardClearAfterSeconds,
     defaultItemClickAction,
+    autoCopyTotpOnAutofill:
+      typeof raw.autoCopyTotpOnAutofill === 'boolean' ? raw.autoCopyTotpOnAutofill : true,
   };
 }
 
@@ -405,6 +467,7 @@ function buildEncryptedCredential(
   masterKey: Buffer,
   sessionKey: Buffer,
   includeOtp: boolean,
+  matching?: { matchedUrl?: string; additionalUrls?: string[] },
 ): EncryptedCredentialItem {
   let passwordEncrypted = '';
 
@@ -448,7 +511,11 @@ function buildEncryptedCredential(
     }
   }
 
-  return {
+  const additionalUrls = (matching?.additionalUrls ?? [])
+    .filter((url) => typeof url === 'string' && isValidHttpUrl(url))
+    .slice(0, MAX_ADDITIONAL_URLS);
+
+  const credential: EncryptedCredentialItem = {
     id: item.id,
     title: item.title,
     username: item.username ?? '',
@@ -459,6 +526,15 @@ function buildEncryptedCredential(
     otpCode,
     otpRemainingSeconds,
   };
+
+  if (matching?.matchedUrl) {
+    credential.matchedUrl = matching.matchedUrl;
+  }
+  if (additionalUrls.length > 0) {
+    credential.additionalUrls = additionalUrls;
+  }
+
+  return credential;
 }
 
 // ---------------------------------------------------------------------------
@@ -502,11 +578,16 @@ function handleGetCredentials(
   }
 
   try {
+    const matchableUrls = getItemMatchableUrls(item, masterKey);
+    const additionalUrls = matchableUrls
+      .filter((url) => url !== item.url)
+      .slice(0, MAX_ADDITIONAL_URLS);
     const encryptedItem = buildEncryptedCredential(
       item,
       masterKey,
       session.sharedKey,
       request.includeOtp ?? false,
+      { additionalUrls },
     );
 
     return {
@@ -575,11 +656,19 @@ function handleGetMatchingItems(
       PROTOCOL_MAX_MATCHING_ITEMS,
     );
 
-    const matchingItems = allItems
-      .filter((item) => matchesDomain(item.url, targetDomain))
-      .slice(0, limit);
+    const matched: Array<{ item: Item; matchedUrl: string; additionalUrls: string[] }> = [];
+    for (const item of allItems) {
+      if (matched.length >= limit) break;
+      const matchableUrls = getItemMatchableUrls(item, masterKey);
+      const matchedUrl = matchableUrls.find((url) => matchesDomain(url, targetDomain));
+      if (!matchedUrl) continue;
+      const additionalUrls = matchableUrls
+        .filter((url) => url !== item.url)
+        .slice(0, MAX_ADDITIONAL_URLS);
+      matched.push({ item, matchedUrl, additionalUrls });
+    }
 
-    if (matchingItems.length === 0) {
+    if (matched.length === 0) {
       return {
         requestId: request.requestId,
         timestamp: Date.now(),
@@ -590,8 +679,11 @@ function handleGetMatchingItems(
       };
     }
 
-    const encryptedItems = matchingItems.map((item) =>
-      buildEncryptedCredential(item, masterKey, session.sharedKey, false),
+    const encryptedItems = matched.map(({ item, matchedUrl, additionalUrls }) =>
+      buildEncryptedCredential(item, masterKey, session.sharedKey, false, {
+        matchedUrl,
+        additionalUrls,
+      }),
     );
 
     return {
@@ -601,7 +693,7 @@ function handleGetMatchingItems(
       type: ExtensionResponseType.MATCHING_ITEMS_RESPONSE,
       items: encryptedItems,
       matchedDomain: targetDomain,
-      totalCount: matchingItems.length,
+      totalCount: matched.length,
     };
   } catch (cause) {
     logger.error('Failed to find matching items', {

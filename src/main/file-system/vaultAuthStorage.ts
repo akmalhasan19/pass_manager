@@ -31,6 +31,7 @@ import { app } from 'electron';
 import type { AuthMetadata } from '../../shared/types';
 import { logger } from '../../shared/logger';
 import { isValidVaultId } from '../../shared/vaultPathStrategy';
+import { resolveVaultAuthPath } from './vaultPathResolver';
 
 const VAULT_AUTH_DIR_NAME = 'vault-auth';
 
@@ -59,7 +60,7 @@ export function getVaultAuthPath(vaultId: string): string {
   if (!isValidVaultId(vaultId)) {
     throw new Error(`Invalid vault ID for auth path: ${vaultId}`);
   }
-  return join(getVaultAuthDir(), `${vaultId}.auth.json`);
+  return resolveVaultAuthPath(vaultId);
 }
 
 /**

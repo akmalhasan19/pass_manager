@@ -1,4 +1,4 @@
-import { ipcMain, dialog, BrowserWindow, shell, app } from 'electron';
+import { ipcMain, dialog, BrowserWindow, shell } from 'electron';
 import {
   copyFileSync,
   existsSync,
@@ -18,6 +18,7 @@ import type {
   VaultBackupAttachmentEntry,
   VaultRestoreResult,
   VaultConflictResolution,
+  PortableVaultManifest,
 } from '../../shared/types';
 import {
   VaultRegistryError,
@@ -44,7 +45,14 @@ import {
   readVaultAuthMetadata,
   writeVaultAuthMetadata,
   vaultAuthFileExists,
+  validateAuthMetadata,
 } from '../file-system/vaultAuthStorage';
+import {
+  readPortableManifest,
+  writePortableManifest,
+  resolveVaultAttachmentsDir,
+  resolvePortableDirectory,
+} from '../file-system/vaultPathResolver';
 import { hashKeyForVerification } from '../crypto/keyDerivation';
 import { generateVaultDek } from '../crypto/envelopeCrypto';
 import { secureClear } from '../../shared/secureMemory';
@@ -69,7 +77,7 @@ import {
   createMasterKeySlot,
 } from './authHandlers';
 import { recordVaultOpened } from '../file-system/vaultRegistry';
-import { KDF_VERSION, APP_VERSION, DB_ENVELOPE } from '../../shared/constants';
+import { KDF_VERSION, APP_VERSION, DB_ENVELOPE, PORTABLE_VAULT } from '../../shared/constants';
 import { logger } from '../../shared/logger';
 
 function requireVaultId(vaultId: unknown): string {
@@ -88,8 +96,97 @@ function sha256Hex(data: Buffer): string {
 }
 
 function getVaultAttachmentsDir(vaultId: string): string {
-  const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
-  return join(userDataPath, 'attachments', vaultId);
+  return resolveVaultAttachmentsDir(vaultId);
+}
+
+interface PortableVaultInspectResult {
+  valid: boolean;
+  reason?: string;
+  manifest?: PortableVaultManifest;
+  directoryPath?: string;
+  alreadyLinked?: boolean;
+}
+
+/**
+ * Validates the structure of a portable vault directory and returns
+ * preview metadata for the UI (no files are modified).
+ */
+function inspectPortableDirectory(directoryPath: string): PortableVaultInspectResult {
+  let dir: string;
+  try {
+    dir = resolvePortableDirectory(directoryPath);
+  } catch (error) {
+    return { valid: false, reason: error instanceof Error ? error.message : 'Invalid path.' };
+  }
+
+  if (!existsSync(dir)) {
+    return { valid: false, reason: 'Directory does not exist.' };
+  }
+  try {
+    if (!statSync(dir).isDirectory()) {
+      return { valid: false, reason: 'Path is not a directory.' };
+    }
+  } catch {
+    return { valid: false, reason: 'Directory is not accessible.' };
+  }
+
+  const authPath = join(dir, PORTABLE_VAULT.AUTH_FILENAME);
+  const dbPath = join(dir, PORTABLE_VAULT.DB_FILENAME);
+
+  let manifest: PortableVaultManifest;
+  try {
+    manifest = readPortableManifest(dir);
+  } catch (error) {
+    return { valid: false, reason: error instanceof Error ? error.message : 'Invalid manifest.' };
+  }
+
+  if (!existsSync(authPath)) {
+    return { valid: false, reason: `${PORTABLE_VAULT.AUTH_FILENAME} is missing.` };
+  }
+  try {
+    const parsedAuth = JSON.parse(readFileSync(authPath, 'utf-8')) as Record<string, unknown>;
+    const authError = validateAuthMetadata(parsedAuth);
+    if (authError) {
+      return { valid: false, reason: authError };
+    }
+  } catch {
+    return { valid: false, reason: `${PORTABLE_VAULT.AUTH_FILENAME} is invalid JSON.` };
+  }
+
+  if (!existsSync(dbPath)) {
+    return { valid: false, reason: `${PORTABLE_VAULT.DB_FILENAME} is missing.` };
+  }
+  try {
+    const header = readFileSync(dbPath).subarray(0, 16);
+    const spdbMagic = Buffer.from(DB_ENVELOPE.MAGIC, 'utf-8');
+    if (
+      header.length < spdbMagic.length ||
+      !header.subarray(0, spdbMagic.length).equals(spdbMagic)
+    ) {
+      return {
+        valid: false,
+        reason: `${PORTABLE_VAULT.DB_FILENAME} is not a valid SPDB vault database.`,
+      };
+    }
+  } catch {
+    return { valid: false, reason: `Failed to read ${PORTABLE_VAULT.DB_FILENAME}.` };
+  }
+
+  return {
+    valid: true,
+    manifest,
+    directoryPath: dir,
+    alreadyLinked: getVaultById(manifest.vaultId) !== null,
+  };
+}
+
+/** Removes the registry entry and files created by a failed vault creation. */
+function cleanupFailedVaultCreation(vault: VaultRegistryEntry): void {
+  try {
+    deleteVaultMetadata(vault.id, { deleteDatabaseFile: true, deleteAttachments: true });
+  } catch {
+    // Best-effort cleanup
+  }
 }
 
 /**
@@ -161,6 +258,8 @@ export function registerVaultHandlers(): void {
         icon,
         isDefault,
         customDatabasePath,
+        storageMode,
+        portableDirectory,
       }: {
         name: string;
         masterPassword: string;
@@ -169,6 +268,8 @@ export function registerVaultHandlers(): void {
         icon?: string | null;
         isDefault?: boolean;
         customDatabasePath?: string;
+        storageMode?: 'managed' | 'portable';
+        portableDirectory?: string;
       },
     ) => {
       try {
@@ -180,6 +281,34 @@ export function registerVaultHandlers(): void {
           return { success: false, error: 'Master password is required for new vault.' };
         }
 
+        if (storageMode !== undefined && storageMode !== 'managed' && storageMode !== 'portable') {
+          return { success: false, error: 'Invalid storage mode.' };
+        }
+
+        // Portable vault: validate/prepare the target directory before
+        // registering the vault entry.
+        let resolvedPortableDir: string | null = null;
+        if (storageMode === 'portable') {
+          resolvedPortableDir = resolvePortableDirectory(portableDirectory);
+          if (existsSync(resolvedPortableDir)) {
+            if (!statSync(resolvedPortableDir).isDirectory()) {
+              return { success: false, error: 'Portable vault path is not a directory.' };
+            }
+            if (
+              existsSync(join(resolvedPortableDir, PORTABLE_VAULT.META_FILENAME)) ||
+              existsSync(join(resolvedPortableDir, PORTABLE_VAULT.DB_FILENAME))
+            ) {
+              return {
+                success: false,
+                error:
+                  'Selected folder already contains a portable vault. Use Link Vault Folder instead.',
+              };
+            }
+          } else {
+            mkdirSync(resolvedPortableDir, { recursive: true });
+          }
+        }
+
         // Create vault entry in registry
         const vault = createVaultMetadata({
           name,
@@ -188,9 +317,24 @@ export function registerVaultHandlers(): void {
           icon: icon ?? null,
           isDefault: isDefault ?? false,
           customDatabasePath,
+          storageMode: storageMode === 'portable' ? 'portable' : 'managed',
+          vaultDirectory: resolvedPortableDir,
         });
 
         try {
+          if (vault.storageMode === 'portable' && vault.vaultDirectory) {
+            writePortableManifest(vault.vaultDirectory, {
+              magic: PORTABLE_VAULT.META_MAGIC,
+              formatVersion: PORTABLE_VAULT.META_FORMAT_VERSION,
+              vaultId: vault.id,
+              name: vault.name,
+              createdAt: vault.createdAt,
+            });
+            mkdirSync(join(vault.vaultDirectory, PORTABLE_VAULT.ATTACHMENTS_DIRNAME), {
+              recursive: true,
+            });
+          }
+
           // Initialize SQL.js and run schema/migrations on the new vault DB.
           // The DEK is generated first so migrateVaultDatabase can persist
           // the brand-new database directly in SPDB format.
@@ -242,14 +386,7 @@ export function registerVaultHandlers(): void {
           const unlockResult = await unlockVault(vault.id, masterPassword);
           if (!unlockResult.success) {
             // Clean up the vault entry if auth setup fails
-            try {
-              deleteVaultMetadata(vault.id, {
-                deleteDatabaseFile: true,
-                deleteAttachments: true,
-              });
-            } catch {
-              // Best-effort cleanup
-            }
+            cleanupFailedVaultCreation(vault);
             return {
               success: false,
               error: `Vault created but auth setup failed: ${unlockResult.error}`,
@@ -261,14 +398,7 @@ export function registerVaultHandlers(): void {
           return { success: true, data: serializeVaultEntry(vault) };
         } catch (innerError) {
           // Clean up vault entry on failure
-          try {
-            deleteVaultMetadata(vault.id, {
-              deleteDatabaseFile: true,
-              deleteAttachments: true,
-            });
-          } catch {
-            // Best-effort cleanup
-          }
+          cleanupFailedVaultCreation(vault);
           throw innerError;
         }
       } catch (error) {
@@ -278,6 +408,95 @@ export function registerVaultHandlers(): void {
             : error instanceof Error
               ? error.message
               : 'Unknown error creating vault';
+        return { success: false, error: msg };
+      }
+    },
+  );
+
+  /**
+   * Opens a directory picker for choosing a portable vault folder.
+   */
+  ipcMain.handle(IPC_CHANNELS.VAULT_SELECT_PORTABLE_DIR_DIALOG, async () => {
+    try {
+      const result = await dialog.showOpenDialog({
+        properties: ['openDirectory', 'createDirectory'],
+        title: 'Select Portable Vault Folder',
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { success: true, data: null };
+      }
+      return { success: true, data: { directoryPath: result.filePaths[0] } };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error opening directory dialog',
+      };
+    }
+  });
+
+  /**
+   * Validates a portable vault directory and returns preview metadata.
+   */
+  ipcMain.handle(
+    IPC_CHANNELS.VAULT_INSPECT_PORTABLE_DIR,
+    (_event, { directoryPath }: { directoryPath: string }) => {
+      try {
+        const result = inspectPortableDirectory(directoryPath);
+        return { success: true, data: result };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error inspecting directory',
+        };
+      }
+    },
+  );
+
+  /**
+   * Links an existing portable vault folder into the local registry without
+   * copying or modifying any files.
+   */
+  ipcMain.handle(
+    IPC_CHANNELS.VAULT_LINK_PORTABLE,
+    (
+      _event,
+      { directoryPath, displayName }: { directoryPath: string; displayName?: string },
+    ): { success: boolean; data?: VaultRegistryEntry; error?: string } => {
+      try {
+        const dir = resolvePortableDirectory(directoryPath);
+        const inspection = inspectPortableDirectory(dir);
+        if (!inspection.valid || !inspection.manifest) {
+          return {
+            success: false,
+            error: inspection.reason || 'Invalid portable vault folder.',
+          };
+        }
+
+        const manifest = inspection.manifest;
+        if (getVaultById(manifest.vaultId)) {
+          return {
+            success: false,
+            error: 'This portable vault is already linked to this PC.',
+          };
+        }
+
+        const name = displayName?.trim() || manifest.name;
+        const vault = createVaultMetadata({
+          id: manifest.vaultId,
+          name,
+          storageMode: 'portable',
+          vaultDirectory: dir,
+        });
+
+        logger.info('Portable vault linked', { vaultId: vault.id, name: vault.name });
+        return { success: true, data: serializeVaultEntry(vault) };
+      } catch (error) {
+        const msg =
+          error instanceof VaultRegistryError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : 'Unknown error linking portable vault';
         return { success: false, error: msg };
       }
     },
@@ -391,8 +610,8 @@ export function registerVaultHandlers(): void {
       _event,
       {
         vaultId,
-        deleteDatabaseFile = true,
-        deleteAttachments = true,
+        deleteDatabaseFile,
+        deleteAttachments,
       }: {
         vaultId: string;
         deleteDatabaseFile?: boolean;
@@ -402,6 +621,14 @@ export function registerVaultHandlers(): void {
       try {
         const targetVaultId = requireVaultId(vaultId);
 
+        // Safe default: unlinking a portable vault must never delete the
+        // files inside the synced folder. Managed vaults keep the legacy
+        // delete-files default.
+        const existingEntry = getVaultById(targetVaultId);
+        const isPortable = existingEntry?.storageMode === 'portable';
+        const effectiveDeleteDatabaseFile = deleteDatabaseFile ?? !isPortable;
+        const effectiveDeleteAttachments = deleteAttachments ?? !isPortable;
+
         // If the vault being deleted is currently active, lock it first
         const currentActiveId = getActiveAuthVaultId();
         if (currentActiveId === targetVaultId) {
@@ -409,15 +636,18 @@ export function registerVaultHandlers(): void {
         }
 
         const removed = deleteVaultMetadata(targetVaultId, {
-          deleteDatabaseFile,
-          deleteAttachments,
+          deleteDatabaseFile: effectiveDeleteDatabaseFile,
+          deleteAttachments: effectiveDeleteAttachments,
         });
+
+        const deleteDatabaseFileFinal = effectiveDeleteDatabaseFile;
+        const deleteAttachmentsFinal = effectiveDeleteAttachments;
 
         logger.info('Vault deleted', {
           vaultId: targetVaultId,
           name: removed.name,
-          deleteDatabaseFile,
-          deleteAttachments,
+          deleteDatabaseFile: deleteDatabaseFileFinal,
+          deleteAttachments: deleteAttachmentsFinal,
         });
 
         return { success: true, data: serializeVaultEntry(removed) };

@@ -7,9 +7,14 @@ import { useTranslation } from '../../i18n/useTranslation';
 import type { Folder } from '../../../shared/types';
 
 export interface MoveItemModalProps {
-  itemId: string;
+  /** Single-item move (backward-compatible). */
+  itemId?: string;
+  /** Batch move target IDs. Takes precedence over `itemId` when non-empty. */
+  itemIds?: string[];
   currentFolderId?: string | null;
   onClose: () => void;
+  /** Invoked after a successful move (single or batch). */
+  onMoved?: () => void;
 }
 
 interface FlatFolder {
@@ -36,13 +41,22 @@ function flattenFolders(folders: Folder[], depth = 0, out: FlatFolder[] = []): F
  */
 export default function MoveItemModal({
   itemId,
+  itemIds,
   currentFolderId = null,
   onClose,
+  onMoved,
 }: MoveItemModalProps): React.ReactElement {
   const { folders, loadTree } = useFolderStore();
   const moveItem = useItemStore((state) => state.moveItem);
-  const { showSuccess } = useToast();
+  const bulkMoveItems = useItemStore((state) => state.bulkMoveItems);
+  const { showSuccess, showError } = useToast();
   const { t } = useTranslation();
+
+  const targetIds = useMemo(() => {
+    if (itemIds && itemIds.length > 0) return itemIds;
+    return itemId ? [itemId] : [];
+  }, [itemId, itemIds]);
+  const isBulk = targetIds.length > 1;
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -76,13 +90,40 @@ export default function MoveItemModal({
 
   const confirmMove = useCallback(
     async (folder: FlatFolder) => {
-      if (isMoving) return;
+      if (isMoving || targetIds.length === 0) return;
       setIsMoving(true);
       setError(null);
-      const result = await moveItem(itemId, folder.id);
+
+      if (isBulk) {
+        const result = await bulkMoveItems(targetIds, folder.id);
+        setIsMoving(false);
+        if (result.success) {
+          const failedCount = result.data?.failed.length ?? 0;
+          if (failedCount > 0) {
+            showError(
+              t('bulk.movePartial', {
+                count: result.data?.succeededIds.length ?? 0,
+                failed: failedCount,
+              }),
+            );
+          } else {
+            showSuccess(
+              t('bulk.moveSuccess', { count: targetIds.length, folderName: folder.name }),
+            );
+          }
+          onMoved?.();
+          onClose();
+          return;
+        }
+        setError(t('bulk.error'));
+        return;
+      }
+
+      const result = await moveItem(targetIds[0], folder.id);
       setIsMoving(false);
       if (result.success) {
         showSuccess(t('item.move.success', { folderName: folder.name }));
+        onMoved?.();
         onClose();
         return;
       }
@@ -92,7 +133,18 @@ export default function MoveItemModal({
           : t('item.move.error'),
       );
     },
-    [isMoving, itemId, moveItem, onClose, showSuccess, t],
+    [
+      bulkMoveItems,
+      isBulk,
+      isMoving,
+      moveItem,
+      onClose,
+      onMoved,
+      showError,
+      showSuccess,
+      t,
+      targetIds,
+    ],
   );
 
   const handleKeyDown = useCallback(
@@ -119,11 +171,11 @@ export default function MoveItemModal({
       onClose={onClose}
       position="center"
       className="max-w-md"
-      ariaLabel={t('item.move.title')}
+      ariaLabel={isBulk ? t('bulk.moveToFolder') : t('item.move.title')}
     >
       <div className="space-y-3 p-5">
         <h3 className="text-base font-semibold text-surface-900 dark:text-surface-50">
-          {t('item.move.title')}
+          {isBulk ? t('bulk.moveToFolder') : t('item.move.title')}
         </h3>
         <input
           ref={inputRef}
