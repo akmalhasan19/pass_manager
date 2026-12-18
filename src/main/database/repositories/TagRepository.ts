@@ -1,6 +1,7 @@
 import { getDatabase } from '../connection';
 import { Tag, TagWithCount } from '../../../shared/types';
-import { MAX_FIELD_LENGTHS } from '../../../shared/constants';
+import { MAX_FIELD_LENGTHS, TAG_HEX_COLOR_REGEX } from '../../../shared/constants';
+import { validateCharacters } from '../../../shared/validation';
 import { nanoid } from 'nanoid';
 import { assertValidId } from '../../../shared/sqlSafety';
 
@@ -153,6 +154,59 @@ export class TagRepository {
 
     stmt.free();
     return tags;
+  }
+
+  update(id: string, fields: { name?: string; color?: string }): Tag {
+    assertValidId(id, 'tag');
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const existing = this.getById(id);
+    if (!existing) {
+      throw new Error('Tag not found.');
+    }
+
+    let nextName = existing.name;
+    if (fields.name !== undefined) {
+      if (typeof fields.name !== 'string') {
+        throw new Error('Tag name is required.');
+      }
+      const trimmedName = fields.name.trim();
+      if (trimmedName.length === 0) {
+        throw new Error('Tag name is required.');
+      }
+      if (trimmedName.length > MAX_FIELD_LENGTHS.TAG_NAME) {
+        throw new Error(`Tag name must be ${MAX_FIELD_LENGTHS.TAG_NAME} characters or less.`);
+      }
+      const charError = validateCharacters('tagName', trimmedName);
+      if (charError) {
+        throw new Error('Tag name contains invalid characters.');
+      }
+
+      const dupStmt = db.prepare('SELECT id FROM tags WHERE LOWER(name) = LOWER(?) AND id != ?');
+      let duplicate = false;
+      try {
+        dupStmt.bind([trimmedName, id]);
+        duplicate = dupStmt.step();
+      } finally {
+        dupStmt.free();
+      }
+      if (duplicate) {
+        throw new Error('A tag with this name already exists.');
+      }
+      nextName = trimmedName;
+    }
+
+    let nextColor = existing.color;
+    if (fields.color !== undefined) {
+      if (typeof fields.color !== 'string' || !TAG_HEX_COLOR_REGEX.test(fields.color)) {
+        throw new Error('Tag color must be a valid hex color (#RRGGBB).');
+      }
+      nextColor = fields.color;
+    }
+
+    db.run('UPDATE tags SET name = ?, color = ? WHERE id = ?', [nextName, nextColor, id]);
+    return { id, name: nextName, color: nextColor };
   }
 
   delete(id: string): void {

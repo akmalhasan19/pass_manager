@@ -10,6 +10,7 @@ export const PASSWORD_HEALTH_WEAK_THRESHOLD = 12;
 export const PASSWORD_HEALTH_OLD_DAYS = 90;
 
 export const TRASH_AUTO_PURGE_DAYS = 30;
+export const TRASH_RESTORE_FALLBACK_FOLDER_NAME = 'Restored Items';
 
 export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
@@ -81,6 +82,12 @@ export const OTP_VALID_PERIODS = [30, 60] as const;
 
 /** Valid TOTP digit lengths */
 export const OTP_VALID_DIGITS = [6, 8] as const;
+
+/** Maximum number of item IDs accepted in one otp:generateBatch request (v0.7.0). */
+export const OTP_BATCH_MAX_ITEMS = 100;
+
+/** Whitelist regex for tag color (#RRGGBB) to prevent CSS/style injection (v0.7.0). */
+export const TAG_HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 /** Valid HMAC algorithms per RFC 6238 */
 export const OTP_VALID_ALGORITHMS = ['SHA1', 'SHA256', 'SHA512'] as const;

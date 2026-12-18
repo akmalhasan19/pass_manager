@@ -54,7 +54,11 @@ const favoriteItem = (id: string, title: string): Item =>
 
 interface ElectronMock {
   folders: { getTree: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
-  tags: { getAllWithCounts: ReturnType<typeof vi.fn> };
+  tags: {
+    getAllWithCounts: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    delete: ReturnType<typeof vi.fn>;
+  };
   items: {
     getFavorites: ReturnType<typeof vi.fn>;
     searchByTag: ReturnType<typeof vi.fn>;
@@ -76,6 +80,8 @@ beforeEach(() => {
         { id: 'tag-work', name: 'work', color: '#ef4444', itemCount: 3 },
         { id: 'tag-empty', name: 'empty', color: '#6366f1', itemCount: 0 },
       ]),
+      update: vi.fn().mockResolvedValue({ success: true, data: null }),
+      delete: vi.fn().mockResolvedValue(undefined),
     },
     items: {
       getFavorites: vi.fn().mockResolvedValue({
@@ -150,6 +156,58 @@ describe('Sidebar favorites / tags / health (Fase 3)', () => {
 
     await waitFor(() => {
       expect(useUIStore.getState().activeView).toBe('favorites');
+      expect(useUIStore.getState().selectedTagId).toBeNull();
+    });
+  });
+});
+
+describe('Sidebar tag management (Fase 2)', () => {
+  it('renames and recolors a tag from the tag action menu', async () => {
+    render(<Sidebar />);
+    await screen.findByText('work');
+
+    const menuButtons = screen.getAllByLabelText('Tag actions');
+    fireEvent.click(menuButtons[0]);
+    fireEvent.click(await screen.findByText('Rename & Color'));
+
+    const nameInput = screen.getByLabelText('Tag name') as HTMLInputElement;
+    expect(nameInput.value).toBe('work');
+    fireEvent.change(nameInput, { target: { value: 'Work Renamed' } });
+    fireEvent.click(screen.getByLabelText('Color #22c55e'));
+    fireEvent.click(screen.getByText('Save'));
+
+    await waitFor(() => {
+      expect(electronMock.tags.update).toHaveBeenCalledWith('tag-work', {
+        name: 'Work Renamed',
+        color: '#22c55e',
+      });
+    });
+  });
+
+  it('opens the tag action menu on right-click', async () => {
+    render(<Sidebar />);
+    const tagLabel = await screen.findByText('work');
+
+    fireEvent.contextMenu(tagLabel);
+
+    expect(await screen.findByRole('menu')).toBeDefined();
+    expect(screen.getByText('Delete Tag')).toBeDefined();
+  });
+
+  it('deletes the active tag after confirmation and returns to home', async () => {
+    useUIStore.setState({ activeView: 'tag', selectedTagId: 'tag-work', centerPanelVisible: true });
+    render(<Sidebar />);
+    await screen.findByText('work');
+
+    fireEvent.click(screen.getAllByLabelText('Tag actions')[0]);
+    fireEvent.click(await screen.findByText('Delete Tag'));
+
+    expect(await screen.findByText("Delete tag 'work'? Items will not be deleted.")).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(electronMock.tags.delete).toHaveBeenCalledWith('tag-work');
+      expect(useUIStore.getState().activeView).toBe('home');
       expect(useUIStore.getState().selectedTagId).toBeNull();
     });
   });

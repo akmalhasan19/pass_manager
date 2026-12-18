@@ -28,12 +28,14 @@ import type {
   Item,
   ItemDecrypted,
   PasswordHistoryEntryDecrypted,
+  TagUpdateInput,
   TotpConfig,
 } from '../../shared/types';
 import {
   CustomFieldRepository,
   type CustomFieldReplaceInput,
 } from '../database/repositories/CustomFieldRepository';
+import { FileAttachmentRepository } from '../database/repositories/FileAttachmentRepository';
 import { FolderRepository } from '../database/repositories/FolderRepository';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { PasswordHistoryRepository } from '../database/repositories/PasswordHistoryRepository';
@@ -403,6 +405,21 @@ function serializeItemForTrash(item: Item): string {
     };
   });
 
+  // Attachments are removed from the DB when the item soft-deletes, so the
+  // encrypted blob paths must be captured here for cleanup on permanent
+  // delete / trash purge.
+  const attachmentPaths = new FileAttachmentRepository().getByItem(item.id).map((attachment) => ({
+    id: attachment.id,
+    fileName: attachment.fileName,
+    mimeType: attachment.mimeType,
+    fileSize: attachment.fileSize,
+    storagePath: attachment.storagePath,
+    createdAt: attachment.createdAt,
+  }));
+
+  // Tag IDs are restored when the item comes back from Trash.
+  const tagIds = tagRepo.getByItem(item.id).map((tag) => tag.id);
+
   // SECURITY: Wipe temporary buffers containing encrypted data
   secureClear(passwordBuf);
   secureClear(notesBuf);
@@ -429,6 +446,8 @@ function serializeItemForTrash(item: Item): string {
     otpAlgorithm: item.otpAlgorithm,
     passwordHistory,
     customFields,
+    tags: tagIds,
+    attachments: attachmentPaths,
   });
 }
 
@@ -1876,6 +1895,73 @@ export function registerItemHandlers(): void {
       }
     },
   );
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_GET_ATTACHMENT_ITEM_IDS, () => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+      const db = getDatabase();
+      if (!db) {
+        return { success: false, error: 'Database is not open.' };
+      }
+
+      const stmt = db.prepare('SELECT DISTINCT item_id FROM attachments WHERE item_id IS NOT NULL');
+      const itemIds: string[] = [];
+      try {
+        while (stmt.step()) {
+          const row = stmt.getAsObject() as unknown as { item_id: string };
+          if (typeof row.item_id === 'string' && row.item_id.length > 0) {
+            itemIds.push(row.item_id);
+          }
+        }
+      } finally {
+        stmt.free();
+      }
+      return { success: true, data: itemIds };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.TAG_UPDATE, (_event, { id, name, color }: TagUpdateInput) => {
+    if (!isDatabaseOpen()) {
+      throw new Error('Database is not open.');
+    }
+    const updated = tagRepo.update(id, { name, color });
+    saveDatabase();
+
+    const key = getMasterKey();
+    if (key) {
+      try {
+        const db = getDatabase();
+        if (db) {
+          const stmt = db.prepare('SELECT DISTINCT item_id FROM item_tags WHERE tag_id = ?');
+          const affectedItemIds: string[] = [];
+          try {
+            stmt.bind([id]);
+            while (stmt.step()) {
+              const row = stmt.getAsObject() as unknown as { item_id: string };
+              if (typeof row.item_id === 'string' && row.item_id.length > 0) {
+                affectedItemIds.push(row.item_id);
+              }
+            }
+          } finally {
+            stmt.free();
+          }
+          for (const itemId of affectedItemIds) {
+            safeUpsertIndexedItem(itemId, key);
+          }
+        }
+      } catch {
+        // Search-index refresh is best-effort and must not fail the update.
+      }
+    }
+    return updated;
+  });
 
   ipcMain.handle(IPC_CHANNELS.TAG_DELETE, (_event, { id }: { id: string }) => {
     if (!isDatabaseOpen()) {

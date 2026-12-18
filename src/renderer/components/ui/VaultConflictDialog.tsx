@@ -37,12 +37,20 @@ export default function VaultConflictDialog({
     titleKey: string;
     descKey: string;
     buttonClass: string;
+    recommended?: boolean;
   }> = [
+    {
+      resolution: 'smart_merge',
+      titleKey: 'vaultConflict.smartMerge.option',
+      descKey: 'vaultConflict.smartMerge.optionDesc',
+      buttonClass: 'notion-button-primary',
+      recommended: true,
+    },
     {
       resolution: 'reload_disk',
       titleKey: 'vaultConflict.reloadDisk',
       descKey: 'vaultConflict.reloadDisk.desc',
-      buttonClass: 'notion-button-primary',
+      buttonClass: 'notion-button',
     },
     {
       resolution: 'save_as_copy',
@@ -109,9 +117,25 @@ export default function VaultConflictDialog({
           {options.map((option) => (
             <div
               key={option.resolution}
-              className="rounded-lg border border-surface-200 p-3 dark:border-surface-700"
+              className={`rounded-lg border p-3 ${
+                option.recommended
+                  ? 'border-accent-300 bg-accent-50/50 dark:border-accent-700 dark:bg-accent-900/20'
+                  : 'border-surface-200 dark:border-surface-700'
+              }`}
             >
-              <p className="text-sm text-surface-500 dark:text-surface-400">{t(option.descKey)}</p>
+              <div className="flex items-center gap-2">
+                <p className="text-sm font-semibold text-surface-800 dark:text-surface-200">
+                  {t(option.titleKey)}
+                </p>
+                {option.recommended && (
+                  <span className="rounded-full bg-accent-600 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                    {t('vaultConflict.smartMerge.recommended')}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-sm text-surface-500 dark:text-surface-400">
+                {t(option.descKey)}
+              </p>
               <div className="mt-2 flex justify-end">
                 <button
                   type="button"

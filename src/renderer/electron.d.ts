@@ -6,7 +6,12 @@ import {
   TotpConfig,
   Tag,
   Attachment,
-  TrashEntry,
+  TrashEntryView,
+  TrashPurgeResult,
+  VaultMergePreview,
+  SmartMergeCommitPayload,
+  AuthenticatorItemSummary,
+  BatchOtpCodeEntry,
   AppSettings,
   SearchResultItem,
   HealthReport,
@@ -153,6 +158,7 @@ export interface ElectronItemsAPI {
     itemIds: string[],
     isFavorite: boolean,
   ): Promise<IpcResult<BulkOperationResult>>;
+  getAttachmentItemIds(): Promise<IpcResult<string[]>>;
   onItemsChanged(callback: (payload: { reason?: string; itemId?: string }) => void): void;
   removeItemsChangedListener(): void;
 }
@@ -164,6 +170,7 @@ export interface ElectronTagsAPI {
   attach(itemId: string, tagId: string): Promise<void>;
   detach(itemId: string, tagId: string): Promise<void>;
   delete(id: string): Promise<void>;
+  update(id: string, fields: { name?: string; color?: string }): Promise<IpcResult<Tag>>;
 }
 
 export interface ElectronFilesAPI {
@@ -202,11 +209,11 @@ export interface ElectronAppAPI {
 }
 
 export interface ElectronTrashAPI {
-  get(): Promise<IpcResult<TrashEntry[]>>;
-  restore(originalId: string, originalType: 'folder' | 'item'): Promise<void>;
-  permanentDelete(id: string): Promise<void>;
-  empty(): Promise<void>;
-  purge(): Promise<void>;
+  get(): Promise<IpcResult<TrashEntryView[]>>;
+  restore(originalId: string, originalType: 'folder' | 'item'): Promise<IpcResult<void>>;
+  permanentDelete(id: string): Promise<IpcResult<void>>;
+  empty(): Promise<IpcResult<void>>;
+  purge(): Promise<IpcResult<TrashPurgeResult>>;
 }
 
 export interface ElectronShortcutsAPI {
@@ -291,6 +298,8 @@ export interface ElectronOtpAPI {
       period: number;
     }>
   >;
+  listConfigured(): Promise<IpcResult<AuthenticatorItemSummary[]>>;
+  generateBatch(itemIds: string[]): Promise<IpcResult<BatchOtpCodeEntry[]>>;
 }
 
 export interface ElectronQuickPickerAPI {
@@ -370,7 +379,9 @@ export interface ElectronVaultsAPI {
   resolveConflict(params: {
     vaultId: string;
     resolution: VaultConflictResolution;
+    mergeChoices?: SmartMergeCommitPayload;
   }): Promise<IpcResult<void>>;
+  inspectMerge(vaultId: string): Promise<IpcResult<VaultMergePreview>>;
   selectPortableDirDialog(): Promise<IpcResult<{ directoryPath: string } | null>>;
   inspectPortableDir(directoryPath: string): Promise<IpcResult<PortableVaultInspectResult>>;
   linkPortable(params: {

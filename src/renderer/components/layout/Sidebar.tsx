@@ -10,6 +10,23 @@ import { useToast } from '../../hooks/useToast';
 import type { Folder, TagWithCount } from '../../../shared/types';
 import TreeNode from '../ui/TreeNode';
 import VaultSwitcher from './VaultSwitcher';
+import ConfirmDialog from '../ui/ConfirmDialog';
+
+/** Standard tag color palette (hex only; validated by the backend). */
+const TAG_COLORS = [
+  '#ef4444',
+  '#f97316',
+  '#f59e0b',
+  '#eab308',
+  '#22c55e',
+  '#14b8a6',
+  '#06b6d4',
+  '#3b82f6',
+  '#6366f1',
+  '#8b5cf6',
+  '#ec4899',
+  '#64748b',
+] as const;
 
 const HEALTH_BADGE_STYLES: Record<string, string> = {
   A: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
@@ -84,7 +101,16 @@ export default function Sidebar(): React.ReactElement {
   const [tags, setTags] = useState<TagWithCount[]>([]);
   const [tagsOpen, setTagsOpen] = useState(true);
   const [favoritesCount, setFavoritesCount] = useState(0);
+  const [trashCount, setTrashCount] = useState(0);
+  const [authenticatorCount, setAuthenticatorCount] = useState(0);
   const [healthScore, setHealthScore] = useState<'A' | 'B' | 'C' | 'D' | 'F' | null>(null);
+  const [tagMenu, setTagMenu] = useState<{ tagId: string; x: number; y: number } | null>(null);
+  const [editingTag, setEditingTag] = useState<TagWithCount | null>(null);
+  const [editTagName, setEditTagName] = useState('');
+  const [editTagColor, setEditTagColor] = useState<string>('#6366f1');
+  const [editTagError, setEditTagError] = useState<string | null>(null);
+  const [deleteTagTarget, setDeleteTagTarget] = useState<TagWithCount | null>(null);
+  const tagMenuRef = useRef<HTMLDivElement>(null);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -94,11 +120,14 @@ export default function Sidebar(): React.ReactElement {
   // Favorites counter, tag counts, and live health badge. Best-effort:
   // failures leave the last known values in place.
   const refreshSidebarData = useCallback(async () => {
-    const [tagsResult, favoritesResult, healthResult] = await Promise.allSettled([
-      window.electron.tags.getAllWithCounts(),
-      window.electron.items.getFavorites(),
-      window.electron.health.analyze(),
-    ]);
+    const [tagsResult, favoritesResult, healthResult, trashResult, authenticatorResult] =
+      await Promise.allSettled([
+        window.electron.tags.getAllWithCounts(),
+        window.electron.items.getFavorites(),
+        window.electron.health.analyze(),
+        Promise.resolve().then(() => window.electron.trash.get()),
+        Promise.resolve().then(() => window.electron.otp?.listConfigured?.()),
+      ]);
     if (tagsResult.status === 'fulfilled') {
       setTags(tagsResult.value);
     }
@@ -107,6 +136,12 @@ export default function Sidebar(): React.ReactElement {
     }
     if (healthResult.status === 'fulfilled' && healthResult.value.success) {
       setHealthScore(healthResult.value.data.score);
+    }
+    if (trashResult.status === 'fulfilled' && trashResult.value.success) {
+      setTrashCount((trashResult.value.data ?? []).length);
+    }
+    if (authenticatorResult.status === 'fulfilled' && authenticatorResult.value?.success) {
+      setAuthenticatorCount((authenticatorResult.value.data ?? []).length);
     }
   }, []);
 
@@ -168,6 +203,123 @@ export default function Sidebar(): React.ReactElement {
       newFolderInputRef.current.focus();
     }
   }, [isCreatingFolder]);
+
+  // Close the tag action menu on outside click or Escape.
+  useEffect(() => {
+    if (!tagMenu) return;
+    const handleClick = (e: MouseEvent) => {
+      if (tagMenuRef.current && !tagMenuRef.current.contains(e.target as Node)) {
+        setTagMenu(null);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTagMenu(null);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [tagMenu]);
+
+  const openTagMenuAtButton = useCallback((tagId: string, button: HTMLElement) => {
+    const rect = button.getBoundingClientRect();
+    setTagMenu({
+      tagId,
+      x: Math.max(8, rect.left - 150),
+      y: rect.bottom + 4,
+    });
+  }, []);
+
+  const openTagMenuAtPoint = useCallback((tagId: string, x: number, y: number) => {
+    setTagMenu({ tagId, x: Math.max(8, x), y: Math.max(8, y) });
+  }, []);
+
+  const openTagEditor = useCallback((tag: TagWithCount) => {
+    setEditingTag(tag);
+    setEditTagName(tag.name);
+    setEditTagColor(tag.color || '#6366f1');
+    setEditTagError(null);
+    setTagMenu(null);
+  }, []);
+
+  const handleSaveTagEdit = useCallback(async () => {
+    if (!editingTag) return;
+    const trimmed = editTagName.trim();
+    if (trimmed.length === 0) {
+      setEditTagError(t('tags.manage.nameRequired'));
+      return;
+    }
+    if (trimmed.length > MAX_FIELD_LENGTHS.TAG_NAME) {
+      setEditTagError(t('tags.manage.nameTooLong'));
+      return;
+    }
+    const charError = validateCharacters('tagName', trimmed);
+    if (charError) {
+      setEditTagError(t(charError));
+      return;
+    }
+    const duplicate = tags.some(
+      (tag) => tag.id !== editingTag.id && tag.name.toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      setEditTagError(t('tags.manage.duplicateError'));
+      return;
+    }
+
+    try {
+      const result = await window.electron.tags.update(editingTag.id, {
+        name: trimmed,
+        color: editTagColor,
+      });
+      const failed =
+        result && typeof result === 'object' && 'success' in result && result.success === false;
+      if (failed) {
+        throw new Error(t('tags.manage.updateFailed'));
+      }
+      setEditingTag(null);
+      await refreshSidebarData();
+      window.dispatchEvent(new Event('sp-tags-changed'));
+      showSuccess(t('tags.manage.updated'));
+    } catch (err) {
+      setEditTagError(err instanceof Error ? err.message : t('tags.manage.updateFailed'));
+    }
+  }, [editingTag, editTagName, editTagColor, tags, t, refreshSidebarData, showSuccess]);
+
+  const handleConfirmDeleteTag = useCallback(async () => {
+    if (!deleteTagTarget) return;
+    const target = deleteTagTarget;
+    setDeleteTagTarget(null);
+    try {
+      await window.electron.tags.delete(target.id);
+      if (editingTag?.id === target.id) {
+        setEditingTag(null);
+      }
+      if (activeView === 'tag' && selectedTagId === target.id) {
+        setSelectedItem(null);
+        setSelectedTagId(null);
+        setActiveView('home');
+      }
+      await refreshSidebarData();
+      window.dispatchEvent(new Event('sp-tags-changed'));
+      showSuccess(t('tags.manage.deleted'));
+    } catch {
+      showError(t('tags.manage.deleteFailed'));
+    }
+  }, [
+    deleteTagTarget,
+    editingTag,
+    activeView,
+    selectedTagId,
+    setSelectedItem,
+    setSelectedTagId,
+    setActiveView,
+    refreshSidebarData,
+    showSuccess,
+    showError,
+    t,
+  ]);
 
   const handleSelectFolder = useCallback(
     (id: string) => {
@@ -578,29 +730,149 @@ export default function Sidebar(): React.ReactElement {
                 {tags.map((tag) => {
                   const isActiveTag = activeView === 'tag' && selectedTagId === tag.id;
                   return (
-                    <button
+                    <div
                       key={tag.id}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface-200/60 dark:hover:bg-surface-700/60 ${
-                        isActiveTag
-                          ? 'bg-surface-200/70 text-surface-800 dark:bg-surface-700/60 dark:text-surface-100'
-                          : 'text-surface-700 dark:text-surface-300'
+                      className={`group flex items-center rounded-lg transition-colors hover:bg-surface-200/60 dark:hover:bg-surface-700/60 ${
+                        isActiveTag ? 'bg-surface-200/70 dark:bg-surface-700/60' : ''
                       }`}
-                      onClick={() => handleSelectTag(tag.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openTagMenuAtPoint(tag.id, e.clientX, e.clientY);
+                      }}
                     >
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: tag.color }}
-                      />
-                      <span className="flex-1 truncate text-left">{tag.name}</span>
-                      <span className="text-[10px] text-surface-400">
-                        {t('sidebar.tagItemCount', { count: tag.itemCount })}
-                      </span>
-                    </button>
+                      <button
+                        className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors ${
+                          isActiveTag
+                            ? 'text-surface-800 dark:text-surface-100'
+                            : 'text-surface-700 dark:text-surface-300'
+                        }`}
+                        onClick={() => handleSelectTag(tag.id)}
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: tag.color }}
+                        />
+                        <span className="flex-1 truncate text-left">{tag.name}</span>
+                        <span className="text-[10px] text-surface-400">
+                          {t('sidebar.tagItemCount', { count: tag.itemCount })}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('tags.manage.menu')}
+                        className="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-surface-400 opacity-0 transition-opacity hover:bg-surface-300/60 hover:text-surface-600 focus:opacity-100 group-hover:opacity-100 dark:hover:bg-surface-600/60"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openTagMenuAtButton(tag.id, e.currentTarget);
+                        }}
+                      >
+                        <span aria-hidden="true" className="text-base leading-none">
+                          ⋮
+                        </span>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
             ))}
+          {editingTag && (
+            <div className="mx-1 mt-1.5 rounded-lg border border-surface-200 bg-white p-2.5 shadow-sm dark:border-surface-700 dark:bg-surface-800">
+              <label
+                className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-surface-400"
+                htmlFor="tag-edit-name"
+              >
+                {t('tags.manage.nameLabel')}
+              </label>
+              <input
+                id="tag-edit-name"
+                type="text"
+                value={editTagName}
+                maxLength={MAX_FIELD_LENGTHS.TAG_NAME}
+                onChange={(e) => {
+                  setEditTagName(e.target.value);
+                  setEditTagError(null);
+                }}
+                placeholder={t('tags.manage.namePlaceholder')}
+                className="mb-2 w-full rounded-md border border-surface-200 bg-white px-2 py-1 text-sm text-surface-800 outline-none focus:border-accent-500 dark:border-surface-600 dark:bg-surface-850 dark:text-surface-200"
+              />
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-surface-400">
+                {t('tags.manage.colorLabel')}
+              </div>
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {TAG_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={t('tags.manage.colorAria', { color })}
+                    aria-pressed={editTagColor.toLowerCase() === color.toLowerCase()}
+                    className={`h-5 w-5 rounded-full border-2 ${
+                      editTagColor.toLowerCase() === color.toLowerCase()
+                        ? 'border-surface-800 dark:border-white'
+                        : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: color }}
+                    onClick={() => setEditTagColor(color)}
+                  />
+                ))}
+              </div>
+              {editTagError && (
+                <p className="mb-2 text-[11px] text-danger-600 dark:text-danger-400" role="alert">
+                  {editTagError}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1 text-xs text-surface-600 hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+                  onClick={() => setEditingTag(null)}
+                >
+                  {t('tags.manage.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md bg-accent-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-700"
+                  onClick={() => void handleSaveTagEdit()}
+                >
+                  {t('tags.manage.save')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* Authenticator (2FA Hub) */}
+        <button
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface-200/60 dark:hover:bg-surface-700/60 ${
+            activeView === 'authenticator'
+              ? 'bg-surface-200/70 text-surface-800 dark:bg-surface-700/60 dark:text-surface-100'
+              : 'text-surface-700 dark:text-surface-300'
+          }`}
+          onClick={() => setActiveView('authenticator')}
+          aria-label={t('sidebar.authenticator')}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            className="h-4 w-4 shrink-0 text-emerald-500"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+            aria-hidden="true"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"
+            />
+          </svg>
+          <span className="flex-1 truncate text-left">{t('sidebar.authenticator')}</span>
+          <span
+            data-testid="authenticator-badge"
+            className="rounded bg-surface-200 px-1.5 py-0.5 text-[10px] font-semibold text-surface-600 dark:bg-surface-700 dark:text-surface-300"
+          >
+            {authenticatorCount}
+          </span>
+        </button>
 
         {/* Password Health */}
         <button
@@ -652,7 +924,12 @@ export default function Sidebar(): React.ReactElement {
               d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
             />
           </svg>
-          <span className="truncate">Trash</span>
+          <span className="flex-1 truncate text-left">Trash</span>
+          {trashCount > 0 && (
+            <span className="rounded-full bg-surface-200 px-1.5 py-0.5 text-[10px] font-semibold text-surface-600 dark:bg-surface-700 dark:text-surface-300">
+              {trashCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -684,6 +961,53 @@ export default function Sidebar(): React.ReactElement {
           <span className="truncate">Settings</span>
         </button>
       </div>
+
+      {/* Tag action menu (opened from ⋮ button or right-click) */}
+      {tagMenu && (
+        <div
+          ref={tagMenuRef}
+          className="fixed z-50 min-w-[160px] rounded-lg border border-surface-200 bg-white py-1 shadow-lg dark:border-surface-700 dark:bg-surface-800"
+          style={{ top: tagMenu.y, left: tagMenu.x, animation: 'fadeIn 0.1s ease-out' }}
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+            onClick={() => {
+              const tag = tags.find((item) => item.id === tagMenu.tagId);
+              if (tag) openTagEditor(tag);
+              setTagMenu(null);
+            }}
+          >
+            {t('tags.manage.edit')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-danger-600 transition-colors hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-500/10"
+            onClick={() => {
+              const tag = tags.find((item) => item.id === tagMenu.tagId);
+              if (tag) setDeleteTagTarget(tag);
+              setTagMenu(null);
+            }}
+          >
+            {t('tags.manage.delete')}
+          </button>
+        </div>
+      )}
+
+      <ConfirmDialog
+        isOpen={deleteTagTarget !== null}
+        title={t('tags.manage.deleteTitle')}
+        message={t('tags.manage.deleteMessage', { name: deleteTagTarget?.name ?? '' })}
+        confirmLabel={t('tags.manage.deleteConfirm')}
+        cancelLabel={t('tags.manage.cancel')}
+        variant="danger"
+        onConfirm={() => void handleConfirmDeleteTag()}
+        onCancel={() => setDeleteTagTarget(null)}
+      />
     </aside>
   );
 }

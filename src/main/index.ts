@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, session, powerMonitor, Notification } from
 import { join } from 'node:path';
 import { registerAuthHandlers, clearKeys } from './ipc/authHandlers';
 import { registerFolderHandlers } from './ipc/folderHandlers';
+import { registerTrashHandlers } from './ipc/trashHandlers';
 import { registerItemHandlers } from './ipc/itemHandlers';
 import { registerOtpHandlers } from './ipc/otpHandlers';
 import { registerSearchHandlers } from './ipc/searchHandlers';
@@ -182,6 +183,7 @@ function setCSP(): void {
 function registerAllHandlers(): void {
   registerAuthHandlers();
   registerFolderHandlers();
+  registerTrashHandlers();
   registerItemHandlers();
   registerOtpHandlers();
   registerSearchHandlers();

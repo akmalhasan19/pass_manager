@@ -25,6 +25,8 @@ import type {
   PortableVaultManifest,
   ConvertToPortableInput,
   ConvertToPortableResult,
+  VaultMergePreview,
+  SmartMergeCommitPayload,
 } from '../../shared/types';
 import {
   VaultRegistryError,
@@ -68,6 +70,7 @@ import { migrateVaultDatabase } from '../database/migrations';
 import {
   initializeSqlJs,
   isDatabaseOpen,
+  getDatabase,
   openDatabaseForVault,
   closeDatabase,
   saveDatabase,
@@ -79,6 +82,7 @@ import {
 import { createVaultSnapshot } from '../services/autoBackupService';
 import { startVaultSyncWatcher } from '../services/vaultSyncWatcher';
 import { buildSearchIndex } from '../services/searchIndexService';
+import { inspectVaultMerge, executeSmartMerge } from '../services/vaultSyncMergeService';
 import {
   lockCurrentVault,
   unlockVault,
@@ -1724,6 +1728,40 @@ export function registerVaultHandlers(): void {
   );
 
   /**
+   * Inspects an external portable-vault change and returns a metadata-only
+   * item-level merge preview (no plaintext secrets ever leave the main process).
+   */
+  ipcMain.handle(
+    IPC_CHANNELS.VAULT_INSPECT_MERGE,
+    async (
+      _event,
+      { vaultId }: { vaultId: string },
+    ): Promise<{ success: boolean; data?: VaultMergePreview; error?: string }> => {
+      try {
+        const targetVaultId = requireVaultId(vaultId);
+        const vault = getVaultById(targetVaultId);
+        if (!vault) {
+          return { success: false, error: `Vault not found: ${targetVaultId}` };
+        }
+        if (getActiveAuthVaultId() !== targetVaultId || !isDatabaseOpen()) {
+          return { success: false, error: 'Vault is not currently open.' };
+        }
+        const dek = getMasterKey();
+        if (!dek) {
+          return { success: false, error: 'No vault is currently unlocked.' };
+        }
+        const preview = inspectVaultMerge(getDatabase(), vault.databasePath, dek, targetVaultId);
+        return { success: true, data: preview };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Failed to inspect merge changes.',
+        };
+      }
+    },
+  );
+
+  /**
    * Resolves a cloud-drive sync conflict detected by `saveDatabase()`.
    *
    * - `reload_disk`: snapshot the in-memory state as `pre_conflict`, then
@@ -1732,23 +1770,35 @@ export function registerVaultHandlers(): void {
    *   `{vaultPath}.conflict-{timestamp}.db`, then reload the disk version.
    * - `overwrite_disk`: snapshot the external on-disk file as
    *   `pre_conflict`, then force-save the in-memory state over it.
-   *
-   * Search-index rebuild after reload arrives with the in-memory search
-   * service (Fase 5); reloading the database is the Fase 4 behavior.
+   * - `smart_merge`: snapshot the disk state as `pre_conflict`, merge items
+   *   from both sides in one transaction, force-save, and rebuild the index.
    */
   ipcMain.handle(
     IPC_CHANNELS.VAULT_RESOLVE_CONFLICT,
     async (
       _event,
-      { vaultId, resolution }: { vaultId: string; resolution: VaultConflictResolution },
-    ): Promise<{ success: boolean; data?: { copyPath?: string }; error?: string }> => {
+      {
+        vaultId,
+        resolution,
+        mergeChoices,
+      }: {
+        vaultId: string;
+        resolution: VaultConflictResolution;
+        mergeChoices?: SmartMergeCommitPayload;
+      },
+    ): Promise<{
+      success: boolean;
+      data?: { copyPath?: string; mergedSummary?: VaultMergePreview };
+      error?: string;
+    }> => {
       try {
         const targetVaultId = requireVaultId(vaultId);
 
         if (
           resolution !== 'reload_disk' &&
           resolution !== 'save_as_copy' &&
-          resolution !== 'overwrite_disk'
+          resolution !== 'overwrite_disk' &&
+          resolution !== 'smart_merge'
         ) {
           return { success: false, error: 'Invalid conflict resolution.' };
         }
@@ -1792,6 +1842,25 @@ export function registerVaultHandlers(): void {
             copyPath,
           });
           return { success: true, data: { copyPath } };
+        }
+
+        if (resolution === 'smart_merge') {
+          // Pre-mutation safety: snapshot the external disk state first.
+          createVaultSnapshot(targetVaultId, 'pre_conflict');
+          const mergedSummary = executeSmartMerge(
+            getDatabase(),
+            vault.databasePath,
+            dek,
+            targetVaultId,
+            mergeChoices,
+          );
+          saveDatabase({ forceOverwrite: true });
+          await buildSearchIndex(dek);
+          logger.info('Vault conflict resolved by smart item-level merge', {
+            vaultId: targetVaultId,
+            conflictsResolved: mergedSummary.conflicts.length,
+          });
+          return { success: true, data: { mergedSummary } };
         }
 
         // overwrite_disk: preserve the external disk version first.

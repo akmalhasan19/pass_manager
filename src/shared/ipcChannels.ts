@@ -30,6 +30,7 @@ export const IPC_CHANNELS = {
   VAULT_REMOVE_MISSING: 'vault:removeMissing',
   VAULT_CONFLICT_DETECTED: 'vault:conflictDetected',
   VAULT_RESOLVE_CONFLICT: 'vault:resolveConflict',
+  VAULT_INSPECT_MERGE: 'vault:inspectMerge',
   VAULT_ITEMS_CHANGED: 'vault:itemsChanged',
   VAULT_SELECT_PORTABLE_DIR_DIALOG: 'vault:selectPortableDirDialog',
   VAULT_INSPECT_PORTABLE_DIR: 'vault:inspectPortableDir',
@@ -70,10 +71,13 @@ export const IPC_CHANNELS = {
   ITEM_BULK_ATTACH_TAG: 'item:bulkAttachTag',
   ITEM_BULK_DETACH_TAG: 'item:bulkDetachTag',
   ITEM_BULK_TOGGLE_FAVORITE: 'item:bulkToggleFavorite',
+  ITEM_GET_ATTACHMENT_ITEM_IDS: 'item:getAttachmentItemIds',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',
   OTP_CHECK_TIME_SYNC: 'otp:checkTimeSync',
+  OTP_LIST_CONFIGURED: 'otp:listConfigured',
+  OTP_GENERATE_BATCH: 'otp:generateBatch',
 
   HEALTH_ANALYZE: 'health:analyze',
   HEALTH_CHECK_BREACHES: 'health:checkBreaches',
@@ -85,6 +89,7 @@ export const IPC_CHANNELS = {
   TAG_ATTACH: 'tag:attach',
   TAG_DETACH: 'tag:detach',
   TAG_DELETE: 'tag:delete',
+  TAG_UPDATE: 'tag:update',
 
   FILE_GET_BY_ITEM: 'file:getByItem',
   FILE_ATTACH: 'file:attach',

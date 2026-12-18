@@ -6,6 +6,7 @@ import QuickFind from '../components/layout/QuickFind';
 import ToastContainer from '../components/ui/ToastContainer';
 import ClipboardStatusPill from '../components/ui/ClipboardStatusPill';
 import VaultConflictDialog from '../components/ui/VaultConflictDialog';
+import SyncMergeConflictModal from '../components/ui/SyncMergeConflictModal';
 import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
 import { useAutoLock } from '../hooks/useAutoLock';
@@ -17,6 +18,8 @@ import type {
   VaultConflictInfo,
   VaultConflictResolution,
   VaultExternalChangeInfo,
+  VaultMergePreview,
+  SmartMergeCommitPayload,
 } from '../../shared/types';
 
 export default function MainAppPage(): React.ReactElement {
@@ -25,6 +28,7 @@ export default function MainAppPage(): React.ReactElement {
   const [conflictInfo, setConflictInfo] = useState<VaultConflictInfo | null>(null);
   const [isResolvingConflict, setIsResolvingConflict] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [mergePreview, setMergePreview] = useState<VaultMergePreview | null>(null);
   const [externalChange, setExternalChange] = useState<VaultExternalChangeInfo | null>(null);
   const [isReloadingExternal, setIsReloadingExternal] = useState(false);
   const [externalReloadError, setExternalReloadError] = useState<string | null>(null);
@@ -33,6 +37,7 @@ export default function MainAppPage(): React.ReactElement {
   useEffect(() => {
     window.electron.vaults.onConflictDetected((info) => {
       setConflictInfo(info);
+      setMergePreview(null);
       setConflictError(null);
     });
     return () => {
@@ -108,6 +113,17 @@ export default function MainAppPage(): React.ReactElement {
       setIsResolvingConflict(true);
       setConflictError(null);
       try {
+        if (resolution === 'smart_merge') {
+          // Inspect first; the merge preview modal handles per-item choices.
+          const previewResult = await window.electron.vaults.inspectMerge(conflictInfo.vaultId);
+          if (previewResult.success && previewResult.data) {
+            setMergePreview(previewResult.data);
+          } else {
+            setConflictError(previewResult.error || t('vaultConflict.smartMerge.inspectFailed'));
+          }
+          return;
+        }
+
         const result = await window.electron.vaults.resolveConflict({
           vaultId: conflictInfo.vaultId,
           resolution,
@@ -125,13 +141,50 @@ export default function MainAppPage(): React.ReactElement {
           setConflictError(result.error || t('vaultConflict.error'));
         }
       } catch {
-        setConflictError(t('vaultConflict.error'));
+        setConflictError(
+          resolution === 'smart_merge'
+            ? t('vaultConflict.smartMerge.inspectFailed')
+            : t('vaultConflict.error'),
+        );
       } finally {
         setIsResolvingConflict(false);
       }
     },
     [conflictInfo, t],
   );
+
+  const handleConfirmSmartMerge = useCallback(
+    async (payload: SmartMergeCommitPayload) => {
+      if (!conflictInfo) return;
+      setIsResolvingConflict(true);
+      setConflictError(null);
+      try {
+        const result = await window.electron.vaults.resolveConflict({
+          vaultId: conflictInfo.vaultId,
+          resolution: 'smart_merge',
+          mergeChoices: payload,
+        });
+        if (result.success) {
+          setMergePreview(null);
+          setConflictInfo(null);
+          // Reflect the merged database immediately in both stores.
+          refreshVisibleData();
+        } else {
+          setConflictError(result.error || t('vaultConflict.error'));
+        }
+      } catch {
+        setConflictError(t('vaultConflict.error'));
+      } finally {
+        setIsResolvingConflict(false);
+      }
+    },
+    [conflictInfo, refreshVisibleData, t],
+  );
+
+  const handleCancelSmartMerge = useCallback(() => {
+    setMergePreview(null);
+    setConflictError(null);
+  }, []);
 
   const formatTime = (ms: number): string => {
     if (ms === Infinity) return '';
@@ -184,10 +237,17 @@ export default function MainAppPage(): React.ReactElement {
       </div>
       <QuickFind />
       <VaultConflictDialog
-        info={conflictInfo}
+        info={mergePreview ? null : conflictInfo}
         onResolve={handleResolveConflict}
         isResolving={isResolvingConflict}
-        error={conflictError}
+        error={mergePreview ? null : conflictError}
+      />
+      <SyncMergeConflictModal
+        preview={mergePreview}
+        onConfirm={(payload) => void handleConfirmSmartMerge(payload)}
+        onCancel={handleCancelSmartMerge}
+        isCommitting={isResolvingConflict}
+        error={mergePreview ? conflictError : null}
       />
       <ToastContainer />
       <ClipboardStatusPill />

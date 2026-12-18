@@ -220,6 +220,19 @@ export function registerFolderHandlers(): void {
       for (const folderId of allFolderIds) {
         const childFolder = folderRepo.getById(folderId);
         if (childFolder) {
+          // Capture attachment blob paths before folderRepo.delete removes the
+          // attachment rows, so permanent delete / purge can wipe the files.
+          const attachments: Array<{ storagePath: string }> = [];
+          const attStmt = db.prepare('SELECT storage_path FROM attachments WHERE folder_id = ?');
+          attStmt.bind([folderId]);
+          while (attStmt.step()) {
+            const attRow = attStmt.getAsObject() as { storage_path?: string };
+            if (typeof attRow.storage_path === 'string' && attRow.storage_path) {
+              attachments.push({ storagePath: attRow.storage_path });
+            }
+          }
+          attStmt.free();
+
           const folderJson = JSON.stringify({
             id: childFolder.id,
             parentId: childFolder.parentId,
@@ -229,6 +242,7 @@ export function registerFolderHandlers(): void {
             createdAt: childFolder.createdAt,
             updatedAt: childFolder.updatedAt,
             sortOrder: childFolder.sortOrder,
+            attachments,
           });
           const encrypted = encryptString(folderJson, key);
           trashRepo.add('folder', childFolder.id, childFolder.parentId, encrypted);

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
-import type { Item, ItemDecrypted, TotpConfig } from '../../../shared/types';
+import type { FolderFilterState, Item, ItemDecrypted, TotpConfig } from '../../../shared/types';
 import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { useTranslation } from '../../i18n/useTranslation';
 import MoveItemModal from '../items/MoveItemModal';
@@ -24,6 +24,60 @@ interface FolderViewProps {
   onDuplicateItem?: (id: string) => void;
   onEditItem?: (id: string) => void;
   onNewItem?: () => void;
+  filter?: FolderFilterState;
+  attachmentItemIds?: Set<string>;
+  oldPasswordDays?: number;
+}
+
+const EMPTY_FILTER_STATE: FolderFilterState = {
+  query: '',
+  onlyWithOtp: false,
+  onlyFavorites: false,
+  onlyWithAttachments: false,
+  onlyWeakOrOld: false,
+};
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Applies the in-folder filter state to the active item ID list. Pure helper
+ * shared with MainPanel so the popover summary and the list stay in sync.
+ */
+export function filterItemIds(
+  items: Record<string, Item | ItemDecrypted>,
+  itemIds: string[],
+  filter: FolderFilterState,
+  attachmentItemIds: Set<string> = new Set(),
+  oldPasswordDays = 90,
+  now = Date.now(),
+): string[] {
+  const query = filter.query.trim().toLowerCase();
+  const oldThresholdMs = Math.max(0, oldPasswordDays) * DAY_MS;
+
+  return itemIds.filter((id) => {
+    const item = items[id];
+    if (!item) return false;
+
+    if (query.length > 0) {
+      const haystack = `${item.title ?? ''} ${item.username ?? ''} ${item.url ?? ''}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    if (filter.onlyWithOtp) {
+      const hasOtp = Boolean(item.otp) || Boolean((item as Item).otpSecretEncrypted);
+      if (!hasOtp) return false;
+    }
+    if (filter.onlyFavorites && item.isFavorite !== true) {
+      return false;
+    }
+    if (filter.onlyWithAttachments && !attachmentItemIds.has(id)) {
+      return false;
+    }
+    if (filter.onlyWeakOrOld) {
+      const referenceTs = item.passwordUpdatedAt ?? item.updatedAt ?? 0;
+      if (now - referenceTs <= oldThresholdMs) return false;
+    }
+    return true;
+  });
 }
 
 function formatDateShort(ts: number): string {
@@ -57,6 +111,9 @@ export default function FolderView({
   onDuplicateItem,
   onEditItem,
   onNewItem,
+  filter = EMPTY_FILTER_STATE,
+  attachmentItemIds,
+  oldPasswordDays = 90,
 }: FolderViewProps): React.ReactElement {
   const [sortBy, setSortBy] = useState<SortOption>('sortOrder');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -70,8 +127,20 @@ export default function FolderView({
   const { copySecure } = useSecureClipboard();
   const { t } = useTranslation();
 
+  const filteredItemIds = useMemo(
+    () =>
+      filterItemIds(
+        items,
+        itemIds,
+        filter,
+        attachmentItemIds ?? new Set<string>(),
+        oldPasswordDays,
+      ),
+    [itemIds, items, filter, attachmentItemIds, oldPasswordDays],
+  );
+
   const sortedItemIds = useMemo(() => {
-    const ids = [...itemIds];
+    const ids = [...filteredItemIds];
     switch (sortBy) {
       case 'name':
         return ids.sort((a, b) => {
@@ -99,7 +168,7 @@ export default function FolderView({
           return (itemA?.sortOrder || 0) - (itemB?.sortOrder || 0);
         });
     }
-  }, [itemIds, items, sortBy]);
+  }, [filteredItemIds, items, sortBy]);
 
   // Selection resets whenever the folder changes (or the vault is locked and
   // the view remounts) and prunes IDs that no longer exist in the list.
@@ -455,6 +524,13 @@ export default function FolderView({
                 </div>
               );
             })}
+          </div>
+        ) : itemIds.length > 0 ? (
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <div className="mb-3 text-4xl">🔍</div>
+            <p className="text-sm font-medium text-surface-600 dark:text-surface-400">
+              {t('filter.noMatches')}
+            </p>
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center py-12 text-center">

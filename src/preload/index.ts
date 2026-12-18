@@ -107,8 +107,13 @@ const api = {
       ipcRenderer.on(IPC_CHANNELS.VAULT_CONFLICT_DETECTED, (_event, info) => callback(info)),
     removeConflictDetectedListener: () =>
       ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_CONFLICT_DETECTED),
-    resolveConflict: (params: { vaultId: string; resolution: VaultConflictResolution }) =>
-      ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESOLVE_CONFLICT, params),
+    resolveConflict: (params: {
+      vaultId: string;
+      resolution: VaultConflictResolution;
+      mergeChoices?: import('../shared/types').SmartMergeCommitPayload;
+    }) => ipcRenderer.invoke(IPC_CHANNELS.VAULT_RESOLVE_CONFLICT, params),
+    inspectMerge: (vaultId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_INSPECT_MERGE, { vaultId }),
     selectPortableDirDialog: () =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT_PORTABLE_DIR_DIALOG),
     inspectPortableDir: (directoryPath: string) =>
@@ -201,6 +206,7 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_DETACH_TAG, { itemIds, tagId }),
     bulkToggleFavorite: (itemIds: string[], isFavorite: boolean) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_TOGGLE_FAVORITE, { itemIds, isFavorite }),
+    getAttachmentItemIds: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_ATTACHMENT_ITEM_IDS),
     onItemsChanged: (callback: (payload: { reason?: string; itemId?: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.VAULT_ITEMS_CHANGED, (_event, payload) => callback(payload)),
     removeItemsChangedListener: () =>
@@ -217,6 +223,8 @@ const api = {
     detach: (itemId: string, tagId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.TAG_DETACH, { itemId, tagId }),
     delete: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.TAG_DELETE, { id }),
+    update: (id: string, fields: { name?: string; color?: string }) =>
+      ipcRenderer.invoke(IPC_CHANNELS.TAG_UPDATE, { id, ...fields }),
   },
 
   files: {
@@ -294,6 +302,16 @@ const api = {
      * Returns { driftDetected, driftMs, period } if drift is found.
      */
     checkTimeSync: () => ipcRenderer.invoke(IPC_CHANNELS.OTP_CHECK_TIME_SYNC),
+    /**
+     * List every item with an active TOTP secret. Returns display metadata
+     * only — the secret itself never leaves the main process.
+     */
+    listConfigured: () => ipcRenderer.invoke(IPC_CHANNELS.OTP_LIST_CONFIGURED),
+    /**
+     * Generate TOTP codes for many items in one IPC call (max 100 IDs).
+     */
+    generateBatch: (itemIds: string[]) =>
+      ipcRenderer.invoke(IPC_CHANNELS.OTP_GENERATE_BATCH, { itemIds }),
   },
 
   window: {

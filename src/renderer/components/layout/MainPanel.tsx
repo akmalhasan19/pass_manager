@@ -5,16 +5,27 @@ import { useUIStore, type ActiveView } from '../../stores/uiStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useFolderStore } from '../../stores/folderStore';
 import { useItemStore } from '../../stores/itemStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { logger } from '../../../shared/logger';
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../i18n/useTranslation';
 import ItemDetailView from '../views/ItemDetailView';
 import HomeView from '../views/HomeView';
-import FolderView from '../views/FolderView';
+import FolderView, { filterItemIds } from '../views/FolderView';
 import SettingsView from '../views/SettingsView';
 import PasswordHealthView from '../views/PasswordHealthView';
+import TrashView from '../views/TrashView';
+import AuthenticatorView from '../views/AuthenticatorView';
 import MoveItemModal from '../items/MoveItemModal';
-import type { Folder, Item, Tag, ItemDecrypted } from '../../../shared/types';
+import type { Folder, FolderFilterState, Item, Tag, ItemDecrypted } from '../../../shared/types';
+
+const EMPTY_FILTER: FolderFilterState = {
+  query: '',
+  onlyWithOtp: false,
+  onlyFavorites: false,
+  onlyWithAttachments: false,
+  onlyWeakOrOld: false,
+};
 
 export default function MainPanel(): React.ReactElement {
   const { activeView, setActiveView, selectedTagId, toggleQuickFind, centerPanelVisible } =
@@ -22,7 +33,8 @@ export default function MainPanel(): React.ReactElement {
   const { lock } = useAuthStore();
   const { showSuccess, showError, showInfo } = useToast();
   const { t } = useTranslation();
-  const { folders, selectedFolderId, setSelectedFolder } = useFolderStore();
+  const { folders, selectedFolderId, setSelectedFolder, loadTree } = useFolderStore();
+  const { settings } = useSettingsStore();
   const {
     items,
     itemIds,
@@ -47,6 +59,10 @@ export default function MainPanel(): React.ReactElement {
     y: number;
   } | null>(null);
   const [moveItemId, setMoveItemId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FolderFilterState>(EMPTY_FILTER);
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
+  const [attachmentItemIds, setAttachmentItemIds] = useState<Set<string>>(new Set());
+  const filterPopoverRef = useRef<HTMLDivElement>(null);
   const listContextMenuRef = useRef<HTMLDivElement>(null);
   /** List view to return to after closing an item opened from favorites/tag. */
   const returnViewRef = useRef<ActiveView>('folder');
@@ -116,7 +132,11 @@ export default function MainPanel(): React.ReactElement {
         return;
       }
       returnViewRef.current =
-        activeView === 'favorites' || activeView === 'tag' ? activeView : 'folder';
+        activeView === 'favorites' || activeView === 'tag'
+          ? activeView
+          : activeView === 'authenticator'
+            ? 'authenticator'
+            : 'folder';
       setIsNewItem(false);
       setSelectedItem(id);
       setActiveView('item');
@@ -128,6 +148,14 @@ export default function MainPanel(): React.ReactElement {
     setActiveView(returnViewRef.current);
     setSelectedItem(null);
   }, [setActiveView, setSelectedItem]);
+
+  const refreshAfterTrashRestore = useCallback(() => {
+    void loadTree();
+    const { currentFolderId: folderId, loadItems: loadFolderItems } = useItemStore.getState();
+    if (folderId) {
+      void loadFolderItems(folderId);
+    }
+  }, [loadTree]);
 
   useEffect(() => {
     if (!listContextMenu) return;
@@ -195,6 +223,69 @@ export default function MainPanel(): React.ReactElement {
       cancelled = true;
     };
   }, [activeView, selectedTagId]);
+
+  // Keep tag state in sync when the Sidebar renames, recolors, or deletes a tag.
+  useEffect(() => {
+    const handleTagsChanged = () => {
+      window.electron.tags
+        .getAll()
+        .then((tags) => setAllTags(tags))
+        .catch(() => {});
+    };
+    window.addEventListener('sp-tags-changed', handleTagsChanged);
+    return () => window.removeEventListener('sp-tags-changed', handleTagsChanged);
+  }, []);
+
+  // Reset active filters when switching folder, tag, favorites, or list view.
+  const listContextKey =
+    activeView === 'favorites'
+      ? 'favorites'
+      : activeView === 'tag'
+        ? `tag:${selectedTagId ?? ''}`
+        : activeView === 'folder' || activeView === 'item'
+          ? `folder:${currentFolderId ?? ''}`
+          : activeView;
+  useEffect(() => {
+    setFilter(EMPTY_FILTER);
+    setFilterPopoverOpen(false);
+  }, [listContextKey]);
+
+  // Load attachment metadata lazily when the filter popover opens or the
+  // Has Attachments toggle is active (single IPC call, no N+1 queries).
+  useEffect(() => {
+    if (!filterPopoverOpen && !filter.onlyWithAttachments) return;
+    let cancelled = false;
+    const api = window.electron.items?.getAttachmentItemIds;
+    if (typeof api !== 'function') return;
+    api()
+      .then((result) => {
+        if (!cancelled && result?.success && Array.isArray(result.data)) {
+          setAttachmentItemIds(new Set(result.data));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [filterPopoverOpen, filter.onlyWithAttachments]);
+
+  useEffect(() => {
+    if (!filterPopoverOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+        setFilterPopoverOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFilterPopoverOpen(false);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [filterPopoverOpen]);
 
   const handleItemUpdate = useCallback(
     async (id: string, fields: Record<string, unknown>): Promise<boolean> => {
@@ -312,6 +403,19 @@ export default function MainPanel(): React.ReactElement {
   const breadcrumbSelectedItem = showDetailPanel
     ? selectedItemDecrypted || currentItem || null
     : null;
+  const activeFilterCount =
+    (filter.query.trim().length > 0 ? 1 : 0) +
+    (filter.onlyWithOtp ? 1 : 0) +
+    (filter.onlyFavorites ? 1 : 0) +
+    (filter.onlyWithAttachments ? 1 : 0) +
+    (filter.onlyWeakOrOld ? 1 : 0);
+  const filteredCount = filterItemIds(
+    items,
+    itemIds,
+    filter,
+    attachmentItemIds,
+    settings.passwordHealthOldDays,
+  ).length;
 
   if (activeView === 'home') {
     return (
@@ -374,6 +478,32 @@ export default function MainPanel(): React.ReactElement {
     );
   }
 
+  if (activeView === 'trash') {
+    return (
+      <div className="relative flex flex-1 overflow-hidden">
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          {standaloneToolbar}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <TrashView onRestored={refreshAfterTrashRestore} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeView === 'authenticator') {
+    return (
+      <div className="relative flex flex-1 overflow-hidden">
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          {standaloneToolbar}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <AuthenticatorView onSelectItem={handleSelectItem} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative flex flex-1 overflow-hidden">
       {/* Center Panel - Folder List */}
@@ -411,44 +541,102 @@ export default function MainPanel(): React.ReactElement {
                   {listTitle}
                 </h1>
                 <div className="flex items-center gap-1">
-                  <button
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-surface-500 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
-                    aria-label="Share"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      className="h-4 w-4"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={2}
+                  <div className="relative" ref={filterPopoverRef}>
+                    <button
+                      className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-surface-100 dark:hover:bg-surface-800 ${
+                        activeFilterCount > 0
+                          ? 'text-accent-600 dark:text-accent-400'
+                          : 'text-surface-500'
+                      }`}
+                      aria-label="Filter"
+                      aria-expanded={filterPopoverOpen}
+                      onClick={() => setFilterPopoverOpen((open) => !open)}
                     >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"
-                      />
-                    </svg>
-                  </button>
-                  <button
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-surface-500 transition-colors hover:bg-surface-100 dark:hover:bg-surface-800"
-                    aria-label="Filter"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      className="h-4 w-4"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={2}
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
-                      />
-                    </svg>
-                  </button>
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="h-4 w-4"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
+                        />
+                      </svg>
+                      {activeFilterCount > 0 && (
+                        <span
+                          className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-600 px-1 text-[10px] font-semibold text-white"
+                          data-testid="filter-active-count"
+                        >
+                          {activeFilterCount}
+                        </span>
+                      )}
+                    </button>
+                    {filterPopoverOpen && (
+                      <div
+                        className="absolute right-0 top-full z-50 mt-1 w-72 rounded-xl border border-surface-200 bg-white p-3 shadow-lg dark:border-surface-700 dark:bg-surface-800"
+                        style={{ animation: 'fadeIn 0.1s ease-out' }}
+                      >
+                        <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-surface-400">
+                          {t('filter.title')}
+                        </div>
+                        <input
+                          type="text"
+                          value={filter.query}
+                          onChange={(e) =>
+                            setFilter((prev) => ({ ...prev, query: e.target.value }))
+                          }
+                          placeholder={t('filter.searchPlaceholder')}
+                          aria-label={t('filter.searchPlaceholder')}
+                          className="mb-2 w-full rounded-lg border border-surface-200 bg-white px-2.5 py-1.5 text-sm text-surface-800 outline-none focus:border-accent-500 dark:border-surface-700 dark:bg-surface-850 dark:text-surface-200"
+                        />
+                        <div className="mb-2 flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              ['onlyWithOtp', 'filter.has2fa'],
+                              ['onlyFavorites', 'filter.favorites'],
+                              ['onlyWithAttachments', 'filter.hasAttachments'],
+                              ['onlyWeakOrOld', 'filter.oldPassword'],
+                            ] as const
+                          ).map(([key, labelKey]) => {
+                            const active = filter[key];
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                aria-pressed={active}
+                                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                  active
+                                    ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-300'
+                                    : 'border-surface-200 text-surface-600 hover:bg-surface-100 dark:border-surface-600 dark:text-surface-300 dark:hover:bg-surface-700'
+                                }`}
+                                onClick={() =>
+                                  setFilter((prev) => ({ ...prev, [key]: !prev[key] }))
+                                }
+                              >
+                                {t(labelKey)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 border-t border-surface-200 pt-2 dark:border-surface-700">
+                          <span className="text-[11px] text-surface-500 dark:text-surface-400">
+                            {t('filter.showing', { shown: filteredCount, total: itemIds.length })}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-xs font-medium text-accent-600 hover:underline dark:text-accent-400"
+                            onClick={() => setFilter(EMPTY_FILTER)}
+                          >
+                            {t('filter.clear')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     className="flex h-8 w-8 items-center justify-center rounded-lg text-accent-600 transition-colors hover:bg-accent-50 dark:text-accent-400 dark:hover:bg-accent-900/20"
                     onClick={handleNewItem}
@@ -480,6 +668,9 @@ export default function MainPanel(): React.ReactElement {
                 onDeleteItem={handleItemDelete}
                 onToggleFavorite={(id) => void toggleFavorite(id)}
                 onNewItem={handleNewItem}
+                filter={filter}
+                attachmentItemIds={attachmentItemIds}
+                oldPasswordDays={settings.passwordHealthOldDays}
               />
             </div>
 

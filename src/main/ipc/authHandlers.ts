@@ -52,6 +52,7 @@ import {
   maybeRunScheduledBackup,
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
+import { runAutoPurgeFromSettings } from './trashHandlers';
 import { purgeTempDirectorySecurely } from './fileHandlers';
 
 /**
@@ -68,6 +69,25 @@ function scheduleSearchIndexBuild(): void {
       cause: error instanceof Error ? error.message : String(error),
     });
   });
+}
+
+/**
+ * Kicks off the trash auto-purge after a successful unlock.
+ * Fire-and-forget: purge failures must never block unlocking.
+ */
+function scheduleTrashAutoPurge(): void {
+  setTimeout(() => {
+    try {
+      const result = runAutoPurgeFromSettings();
+      if (result.purgedCount > 0) {
+        logger.info('Auto-purged expired trash entries', { purgedCount: result.purgedCount });
+      }
+    } catch (error) {
+      logger.warn('Trash auto-purge failed', {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }, 0);
 }
 
 /**
@@ -573,6 +593,7 @@ export async function unlockVault(
     currentKdfIterations = sessionKdfIterations;
 
     scheduleSearchIndexBuild();
+    scheduleTrashAutoPurge();
 
     const argon2idAvailable = isArgon2idAvailable();
     return {

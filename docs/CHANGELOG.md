@@ -10,6 +10,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Trash Recovery & Auto-Purge, In-Folder Filtering & Tag Management, 2FA Authenticator Hub & Portable Smart Sync Merge (v0.7.0)
+
+- **Trash / Recycle Bin recovery & automatic purge**:
+  - Registered all five `trash:*` IPC handlers in `src/main/ipc/trashHandlers.ts` (`trash:get`, `trash:restore`, `trash:permanentDelete`, `trash:empty`, `trash:purge`) and wired `registerTrashHandlers()` in `src/main/index.ts`.
+  - `trash:get` decrypts display metadata (`title`/`name`, `subtitle` username, `emoji`) transiently in the main process without exposing passwords, notes, or OTP secrets, wiping all buffers/strings in `finally` blocks and marking undecryptable entries as `isCorrupted`.
+  - `trash:restore` restores folders (including descendants, falling back to root if the parent is missing) and items (falling back to `"Restored Items"` if the original folder was deleted) and refreshes `searchIndexService`.
+  - Permanent delete, empty, and auto-purge clean up encrypted attachment blobs via `secureOverwriteAndUnlink()`. Automatic non-blocking `purgeExpiredTrash()` runs on vault unlock according to `trash_auto_purge_days`.
+  - Mounted `TrashView` in `MainPanel.tsx` with full EN/ID i18n, toast feedback, auto-purge countdown, a Trash count badge in `Sidebar.tsx`, and a stable `tRef` guard preventing reload loops.
+- **In-Folder Filtering & Full Tag Management (+ dead header cleanup)**:
+  - Added `TagRepository.update()` and `tag:update` IPC with case-insensitive duplicate checking, hex color validation (`#RRGGBB`), and search index refresh for all affected items; added `item:getAttachmentItemIds` for O(1) attachment filtering.
+  - Removed the non-functional `Share` placeholder button in `MainPanel.tsx` and wired the `Filter` button to a popover supporting local text search plus `Has 2FA`, `Favorites`, `Has Attachments`, and `Old Password` chips with active badge and `Clear Filters`.
+  - Added tag context menu & hover action menu (`Rename & Color`, `Delete Tag` with confirmation) in `Sidebar.tsx`.
+- **Dedicated 2FA Authenticator Hub**:
+  - Added `otp:listConfigured` (zero-secret metadata query) and `otp:generateBatch` (capped at 100 IDs with per-iteration `secureClear` / `secureClearString` in `finally`) in `src/main/ipc/otpHandlers.ts`.
+  - Built `AuthenticatorView.tsx` integrated with `otpTimerService`, instant search, `Privacy Mode` blur toggle, `Favorites Only` filter, circular countdown rings, 1-click copy via `useSecureClipboard`, `Open Item` navigation, and clock-drift warning banner; wired `'authenticator'` into `uiStore.ts`, `Sidebar.tsx`, and `MainPanel.tsx`.
+- **Smart Item-Level Sync Merge for Portable Vaults**:
+  - Added RAM-only `openEphemeralDiskDatabase()` in `src/main/database/connection.ts` and `src/main/services/vaultSyncMergeService.ts` (`inspectVaultMerge` & `executeSmartMerge`) to diff and transactionally merge `folders`, `tags` (with case-insensitive name dedup & re-mapping), `items`, `item_tags`, `item_custom_fields`, `item_password_history` (union capped at 20), and `trash` (with trash-vs-edit precedence).
+  - Conflicting items never leak plaintext in previews and archive the unselected side's password to `item_password_history` when passwords differ, or keep both as `"{title} (Conflict Copy)"`.
+  - Wired `vault:inspectMerge` and `vault:resolveConflict('smart_merge')` (creating a `pre_conflict` `.spmv` v2 snapshot first) into `VaultConflictDialog.tsx`, `SyncMergeConflictModal.tsx`, and `MainAppPage.tsx`.
+- **Tests & verification**:
+  - Added unit, integration, and E2E suites (`trashHandlers.test.ts`, `trashLifecycleFlow.test.ts`, `tagManagement.test.ts`, `otpBatchHandlers.test.ts`, `AuthenticatorView.test.tsx`, `vaultSyncMergeService.test.ts`, `portableSmartMergeFlow.test.ts`, and `tests/e2e/v07-trash-merge-authenticator-filter-tags.spec.ts`).
+  - Verified `typecheck`, `lint`, `format:check` (0 errors), 126 unit/integration test files (2,220 tests), and 64 active E2E tests (including 4/4 v0.7.0 E2E flows) passing; design document marked `Implemented`.
+
 #### Portable Export (`.spm` v2), Managed→Portable Migration & Live Sync Watcher, Language Switcher (EN/ID) & Browser CSV Importer (v0.6.0)
 
 - **Passphrase-protected portable encrypted export (`.spm` v2) & full-fidelity import round-trip**:

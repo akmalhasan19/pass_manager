@@ -177,6 +177,29 @@ export interface TrashEntry {
   deletedAt: number;
 }
 
+// --- Fitur 1: Trash Recovery & Auto-Purge (v0.7.0) ---
+
+/** Metadata aman hasil dekripsi parsial di Main Process untuk ditampilkan di TrashView. */
+export interface TrashEntryView {
+  id: string;
+  originalType: 'folder' | 'item';
+  originalId: string;
+  originalParentId: string | null;
+  deletedAt: number;
+  /** Judul item atau nama folder (fallback ke label generik jika korup). */
+  title: string;
+  /** Subtitle opsional (mis. username untuk item). */
+  subtitle: string | null;
+  emoji: string | null;
+  /** True jika payload terenkripsi gagal didekripsi (masih bisa dihapus permanen). */
+  isCorrupted?: boolean;
+}
+
+export interface TrashPurgeResult {
+  purgedCount: number;
+  retentionDays: number;
+}
+
 export type KdfParams =
   | { algorithm: 'pbkdf2'; iterations: number }
   | { algorithm: 'argon2id'; memoryCost: number; timeCost: number; parallelism: number };
@@ -1025,6 +1048,93 @@ export interface AutoBackupSnapshotInfo {
   trigger: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
 }
 
+// --- Fitur 2: Smart Item-Level Sync Merge (v0.7.0) ---
+
+export type MergeEntityChoice = 'local' | 'disk' | 'both';
+
+export interface MergeItemSummary {
+  id: string;
+  title: string;
+  username: string;
+  url: string;
+  folderId: string;
+  updatedAt: number;
+  hasOtp: boolean;
+  customFieldCount: number;
+  passwordChanged: boolean;
+}
+
+export interface MergeConflictItem {
+  itemId: string;
+  local: MergeItemSummary;
+  disk: MergeItemSummary;
+  /** Daftar nama field yang berbeda (mis. ['password', 'notes', 'url']) tanpa plaintext rahasia. */
+  differingFields: string[];
+}
+
+export interface VaultMergePreview {
+  vaultId: string;
+  autoMergeable: {
+    foldersAddedFromDisk: number;
+    foldersUpdatedFromDisk: number;
+    itemsAddedFromDisk: number;
+    itemsUpdatedFromDisk: number;
+    itemsAddedLocally: number;
+    itemsUpdatedLocally: number;
+    tagsMerged: number;
+  };
+  /** Hanya item yang diubah di kedua sisi dengan isi berbeda. */
+  conflicts: MergeConflictItem[];
+  /** True jika konflik bisa diselesaikan 100% otomatis tanpa intervensi manual. */
+  canAutoMergeCleanly: boolean;
+}
+
+export interface SmartMergeCommitPayload {
+  /** Peta keputusan user untuk setiap itemId di `conflicts`. Default jika kosong: newer `updatedAt`. */
+  itemChoices: Record<string, MergeEntityChoice>;
+}
+
+// --- Fitur 3: Dedicated 2FA Authenticator Hub (v0.7.0) ---
+
+export interface AuthenticatorItemSummary {
+  itemId: string;
+  folderId: string;
+  folderName: string;
+  title: string;
+  username: string;
+  url: string;
+  emoji: string | null;
+  isFavorite: boolean;
+  updatedAt: number;
+  /** Konfigurasi TOTP non-sensitif (secret TIDAK pernah disertakan). */
+  otpPeriod: number;
+  otpDigits: number;
+  otpAlgorithm: string;
+}
+
+export interface BatchOtpCodeEntry {
+  itemId: string;
+  code: string;
+  remaining: number;
+  period: number;
+}
+
+// --- Fitur 4: In-Folder Filtering & Tag Management (v0.7.0) ---
+
+export interface FolderFilterState {
+  query: string;
+  onlyWithOtp: boolean;
+  onlyFavorites: boolean;
+  onlyWithAttachments: boolean;
+  onlyWeakOrOld: boolean;
+}
+
+export interface TagUpdateInput {
+  id: string;
+  name?: string;
+  color?: string;
+}
+
 export interface VaultConflictInfo {
   vaultId: string;
   vaultName: string;
@@ -1033,7 +1143,11 @@ export interface VaultConflictInfo {
   diskModifiedAt: number;
 }
 
-export type VaultConflictResolution = 'reload_disk' | 'save_as_copy' | 'overwrite_disk';
+export type VaultConflictResolution =
+  | 'reload_disk'
+  | 'save_as_copy'
+  | 'overwrite_disk'
+  | 'smart_merge';
 
 export class DatabaseConflictError extends DatabaseError {
   public conflictInfo: VaultConflictInfo;

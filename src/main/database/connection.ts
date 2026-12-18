@@ -383,6 +383,88 @@ export function createDatabase(): SqlJsDatabase {
   return new SQL.Database();
 }
 
+/** A RAM-only SQLite handle opened from an encrypted SPDB file. */
+export interface EphemeralDiskDatabase {
+  database: SqlJsDatabase;
+  /** Closes the handle and zeroes the decrypted SQLite bytes and DB subkey. */
+  close: () => void;
+}
+
+/**
+ * Opens an encrypted SPDB vault database from disk in a temporary, RAM-only
+ * `sql.js` instance for diff/merge purposes. No plaintext SQLite file is ever
+ * written to disk.
+ *
+ * SECURITY: the decrypted SQLite bytes, the derived DB subkey, and the read
+ * file buffer are all wiped by `close()` (and on failure) in `finally`.
+ */
+export function openEphemeralDiskDatabase(
+  diskPath: string,
+  dek: Buffer,
+  vaultId: string,
+): EphemeralDiskDatabase {
+  if (!SQL) {
+    throw new DatabaseNotInitializedError();
+  }
+
+  let fileBuffer: Buffer | null = null;
+  let rawSqlite: Buffer | null = null;
+  let dbSubkey: Buffer | null = null;
+  let sqliteCopy: Uint8Array | null = null;
+  let diskDb: SqlJsDatabase | null = null;
+
+  try {
+    fileBuffer = readFileSync(diskPath);
+    if (!isSpdbBuffer(fileBuffer)) {
+      throw new DatabaseError(
+        'Disk database is not a valid encrypted SPDB file.',
+        'DB_INVALID_HEADER',
+        { vaultId },
+      );
+    }
+    dbSubkey = deriveDbSubkey(dek);
+    rawSqlite = decryptDatabaseBlob(fileBuffer, dbSubkey, vaultId);
+    // sql.js retains the typed array it receives; hand it a dedicated copy
+    // and keep the reference so `close()` can zero it after closing.
+    sqliteCopy = new Uint8Array(rawSqlite);
+    diskDb = new SQL.Database(sqliteCopy);
+
+    const openedDb = diskDb;
+    let closed = false;
+    const close = (): void => {
+      if (closed) return;
+      closed = true;
+      try {
+        openedDb.close();
+      } catch {
+        // Closing is best-effort; buffers are still wiped below.
+      } finally {
+        secureClear(sqliteCopy);
+        secureClear(rawSqlite);
+        secureClear(dbSubkey);
+        secureClear(fileBuffer);
+        sqliteCopy = null;
+        rawSqlite = null;
+        dbSubkey = null;
+        fileBuffer = null;
+      }
+    };
+
+    return { database: openedDb, close };
+  } catch (error) {
+    try {
+      diskDb?.close();
+    } catch {
+      // Ignore close errors while cleaning up a failed open.
+    }
+    secureClear(sqliteCopy);
+    secureClear(rawSqlite);
+    secureClear(dbSubkey);
+    secureClear(fileBuffer);
+    throw error instanceof DatabaseError ? error : new DatabaseCorruptedError(diskPath, error);
+  }
+}
+
 /**
  * Opens or creates the SQLite database at the given path.
  * If the file exists and is valid, loads it. If empty/corrupted, creates a new in-memory database.

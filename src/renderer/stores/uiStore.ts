@@ -6,6 +6,7 @@ export type ActiveView =
   | 'item'
   | 'health'
   | 'trash'
+  | 'authenticator'
   | 'settings'
   | 'favorites'
   | 'tag';
