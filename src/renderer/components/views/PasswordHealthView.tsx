@@ -259,6 +259,17 @@ export default function PasswordHealthView({
     );
   }
 
+  // v0.8.0 Fase 2 (older main-process payloads may omit these fields).
+  const insecureUrls = report.insecureUrls ?? [];
+  const duplicateLogins = report.duplicateLogins ?? [];
+  const twoFactorCoverage = report.twoFactorCoverage ?? {
+    totalLoginItems: 0,
+    withTwoFactor: 0,
+    withoutTwoFactor: 0,
+    coveragePercent: 100,
+    favoritesWithoutTwoFactor: [],
+  };
+
   const weakPct = Math.round((report.weak / report.total) * 100);
   const strongPct = Math.round((report.strong / report.total) * 100);
   const reusedPct = Math.round((report.reused / report.total) * 100);
@@ -456,6 +467,61 @@ export default function PasswordHealthView({
         )}
       </div>
 
+      {/* Vault Hygiene summary (v0.8.0 Fase 2) */}
+      <div className="notion-card space-y-3 p-4">
+        <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300">
+          {t('health.hygiene.title')}
+        </h3>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div>
+            <div className="mb-1 flex items-center justify-between text-xs text-surface-500 dark:text-surface-400">
+              <span>{t('health.twoFactor.coverage')}</span>
+              <span className="font-semibold text-surface-900 dark:text-white">
+                {twoFactorCoverage.coveragePercent}%
+              </span>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-surface-200 dark:bg-surface-700">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                style={{ width: `${twoFactorCoverage.coveragePercent}%` }}
+              />
+            </div>
+            <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
+              {t('health.twoFactor.coverageDetail', {
+                withTwoFactor: twoFactorCoverage.withTwoFactor,
+                totalLoginItems: twoFactorCoverage.totalLoginItems,
+              })}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-100 text-lg dark:bg-red-900/40">
+              🔓
+            </div>
+            <div>
+              <div className="text-xl font-semibold tabular-nums text-surface-900 dark:text-white">
+                {insecureUrls.length}
+              </div>
+              <div className="text-xs text-surface-500 dark:text-surface-400">
+                {t('health.insecureUrls.count', { count: insecureUrls.length })}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-lg dark:bg-amber-900/40">
+              👥
+            </div>
+            <div>
+              <div className="text-xl font-semibold tabular-nums text-surface-900 dark:text-white">
+                {duplicateLogins.length}
+              </div>
+              <div className="text-xs text-surface-500 dark:text-surface-400">
+                {t('health.duplicateLogins.count')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
         {/* Progress bars */}
         <div className="notion-card space-y-3 p-4 md:col-span-3">
@@ -602,6 +668,111 @@ export default function PasswordHealthView({
           </div>
         </div>
       )}
+
+      {insecureUrls.length > 0 && (
+        <div className="notion-card p-4">
+          <h3 className="mb-3 text-sm font-medium text-surface-700 dark:text-surface-300">
+            {t('health.insecureUrls.title')} ({insecureUrls.length})
+          </h3>
+          <div className="space-y-1">
+            {insecureUrls.map((entry) => (
+              <div
+                key={entry.itemId}
+                className="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-800/50"
+                onClick={() => goToItem(entry.itemId)}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-surface-900 dark:text-white">
+                    {entry.title}
+                  </div>
+                  <div className="truncate text-xs text-red-500">{entry.url}</div>
+                </div>
+                <Gobtn onClick={() => goToItem(entry.itemId)} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {duplicateLogins.length > 0 && (
+        <div className="notion-card p-4">
+          <h3 className="mb-3 text-sm font-medium text-surface-700 dark:text-surface-300">
+            {t('health.duplicateLogins.title', { count: duplicateLogins.length })}
+          </h3>
+          <div className="space-y-3">
+            {duplicateLogins.map((group) => (
+              <div key={group.key} className="rounded px-2 py-1.5">
+                <div className="mb-1 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                    {group.domain} · {group.username}
+                  </span>
+                  <span className="text-xs text-surface-400 dark:text-surface-500">
+                    {t('health.duplicateLogins.sameAccount', { count: group.count })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {group.items.map((dupItem) => (
+                    <span
+                      key={dupItem.itemId}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-surface-100 px-2 py-0.5 text-xs text-surface-600 transition-colors hover:bg-surface-200 dark:bg-surface-800 dark:text-surface-400 dark:hover:bg-surface-700"
+                      onClick={() => goToItem(dupItem.itemId)}
+                    >
+                      {dupItem.title}
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="h-3 w-3 opacity-50"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
+                        />
+                      </svg>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="notion-card p-4">
+        <h3 className="mb-3 text-sm font-medium text-surface-700 dark:text-surface-300">
+          {t('health.twoFactor.title')}
+        </h3>
+        {twoFactorCoverage.favoritesWithoutTwoFactor.length > 0 ? (
+          <div className="space-y-1">
+            {twoFactorCoverage.favoritesWithoutTwoFactor.map((entry) => (
+              <div
+                key={entry.itemId}
+                className="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-800/50"
+                onClick={() => goToItem(entry.itemId)}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-surface-900 dark:text-white">
+                    {entry.title}
+                  </div>
+                  {entry.url && (
+                    <div className="truncate text-xs text-surface-400 dark:text-surface-500">
+                      {entry.url}
+                    </div>
+                  )}
+                </div>
+                <Gobtn onClick={() => goToItem(entry.itemId)} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-emerald-600 dark:text-emerald-400">
+            {t('health.twoFactor.allFavoritesProtected')}
+          </p>
+        )}
+      </div>
 
       <ConfirmDialog
         isOpen={showBreachConfirm}

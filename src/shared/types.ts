@@ -430,6 +430,55 @@ export class DatabaseNotInitializedError extends DatabaseError {
   }
 }
 
+// --- Fitur 1: Unlock Brute-Force Throttling (v0.8.0) ---
+
+export interface UnlockThrottleStatus {
+  isThrottled: boolean;
+  /** Sisa waktu tunggu dalam milidetik sebelum percobaan berikutnya diizinkan (0 jika tidak diblokir). */
+  retryAfterMs: number;
+  /** Jumlah kegagalan verifikasi berturut-turut untuk vault ini. */
+  failedAttempts: number;
+  /** Timestamp epoch (ms) berakhirnya cooldown, atau null jika tidak aktif. */
+  lockedUntil: number | null;
+}
+
+// Perluasan pada response AUTH_UNLOCK / VAULT_SELECT / AUTH_RECOVER_WITH_KEY:
+// {
+//   success: false,
+//   error: string,
+//   throttled?: boolean,
+//   retryAfterMs?: number,
+//   failedAttempts?: number,
+// }
+
+// --- Fitur 2: Expanded Password Health Audit (v0.8.0) ---
+
+export interface InsecureUrlEntry {
+  itemId: string;
+  title: string;
+  url: string;
+}
+
+export interface DuplicateLoginGroup {
+  /** Key normalisasi `${normalizedHost}::${normalizedUsername}` untuk pengelompokan stabil. */
+  key: string;
+  domain: string;
+  username: string;
+  count: number;
+  items: Array<{ itemId: string; title: string }>;
+}
+
+export interface TwoFactorCoverageSummary {
+  /** Total item login (memiliki password atau pasangan url+username). */
+  totalLoginItems: number;
+  withTwoFactor: number;
+  withoutTwoFactor: number;
+  /** Persentase bulat 0–100 (100 jika totalLoginItems === 0). */
+  coveragePercent: number;
+  /** Item Favorite yang belum memiliki TOTP — prioritas tinggi untuk diamankan. */
+  favoritesWithoutTwoFactor: Array<{ itemId: string; title: string; url: string }>;
+}
+
 export interface HealthReport {
   total: number;
   weak: number;
@@ -444,6 +493,25 @@ export interface HealthReport {
     items: Array<{ itemId: string; title: string }>;
   }>;
   oldPasswords: Array<{ itemId: string; title: string; daysSinceChange: number }>;
+  // Tambahan v0.8.0 (aditif — skor A–F tidak berubah):
+  insecureUrls: InsecureUrlEntry[];
+  duplicateLogins: DuplicateLoginGroup[];
+  twoFactorCoverage: TwoFactorCoverageSummary;
+}
+
+// --- Fitur 3: Item Duplication (v0.8.0) ---
+
+export interface ItemDuplicateOptions {
+  /** Default: true — menyalin password dengan re-encryption IV baru. */
+  includePassword?: boolean;
+  /** Default: false — TOTP secret tidak disalin secara default agar 2FA Hub tidak duplikat. */
+  includeOtp?: boolean;
+  /** Default: true — menyalin notes dengan re-encryption IV baru. */
+  includeNotes?: boolean;
+  /** Default: true — menyalin custom fields dengan re-encryption IV baru. */
+  includeCustomFields?: boolean;
+  /** Default: true — menyalin relasi tags. */
+  includeTags?: boolean;
 }
 
 export const EXPORT_FORMAT_VERSION = 1;

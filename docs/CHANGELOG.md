@@ -10,6 +10,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Unlock Brute-Force Throttling, Expanded Password Health Audit, Item Duplication & Quick-Create Templates (v0.8.0)
+
+- **Unlock brute-force throttling (exponential backoff, main process)**:
+  - Added RAM-only per-vault throttle state (`unlockThrottleService`) enforced at the IPC layer for `auth:unlock`, vault select, and recovery-key unlock: after 4 consecutive failures, further attempts are rejected *before* KDF with 1s → 2s → 4s → … cooldowns capped at 60s; state resets on success and is wiped on lock.
+  - Lock screen shows a live countdown and `failedAttempts` (`auth.throttle.*`, 100% EN/ID parity verified by `localeParity.test.ts`).
+- **Expanded Password Health audit** (`passwordHealth.ts` / `healthHandlers.ts`):
+  - New additive report fields: insecure `http://` URLs (with item references), duplicate logins (same username + host), and 2FA coverage (login items with/without OTP secret, favorites without 2FA). Existing A–F score calculation unchanged.
+  - `PasswordHealthView` renders *Vault Hygiene* sections (Insecure URLs, Duplicate Logins, 2FA Coverage) with "Go to Item" navigation.
+- **Item duplication** (`item:duplicate`):
+  - Transactional, fresh-IV re-encryption (transient decrypt → re-encrypt; raw ciphertext never copied) with unique `"{title} (Copy) (n)"` titles, defaults `includePassword/Notes/CustomFields/Tags: true`, `includeOtp: false`; password history and attachments are intentionally not copied. Wired in `ItemDetailView` header and list context menus (MainPanel/FolderView).
+- **Quick-create from templates**:
+  - `ITEM_TEMPLATES` (`login`, `api-key`, `card`, `recovery-codes`, `server-db`, `secure-note`) reuse the existing `CUSTOM_FIELD_PRESETS`; the "+ New Item" split button chevron (MainPanel bottom bar + FolderView empty state) creates a pre-filled item in one IPC call — the main button still creates the standard item (100% backward-compatible). No schema migration (stays at schema v6); zero new dependencies.
+- **Bugfix (found by v0.8.0 E2E)**:
+  - `ItemDetailView` now shows the Custom Fields section for brand-new template/duplicate items that already carry fields, instead of hiding them until save.
+- **Tests & verification**:
+  - Added `localeParity` coverage for the `auth.throttle.retryIn` key, `unlockThrottleFlow` integration tests, `itemDuplicateHandlers` / `itemTemplates` unit tests, `itemDuplicateAndTemplateFlow` integration tests, and E2E suite `tests/e2e/v08-throttle-health-templates-duplicate.spec.ts` (throttle countdown & recovery, API Key template + duplicate with fields/tags, health flags incl. Go to Item).
+  - Verified `typecheck`, `lint`, `format:check` (0 errors), 131 unit/integration test files (2,279 tests), and 67 active E2E tests (3/3 v0.8.0 scenarios) passing; design document marked `Implemented`.
+
 #### Trash Recovery & Auto-Purge, In-Folder Filtering & Tag Management, 2FA Authenticator Hub & Portable Smart Sync Merge (v0.7.0)
 
 - **Trash / Recycle Bin recovery & automatic purge**:

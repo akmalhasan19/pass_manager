@@ -17,6 +17,13 @@ import PasswordHealthView from '../views/PasswordHealthView';
 import TrashView from '../views/TrashView';
 import AuthenticatorView from '../views/AuthenticatorView';
 import MoveItemModal from '../items/MoveItemModal';
+import {
+  ITEM_TEMPLATES,
+  buildPresetCustomFields,
+  getCustomFieldPreset,
+  getItemTemplate,
+  type ItemTemplateId,
+} from '../../utils/customFieldPresets';
 import type { Folder, FolderFilterState, Item, Tag, ItemDecrypted } from '../../../shared/types';
 
 const EMPTY_FILTER: FolderFilterState = {
@@ -43,6 +50,7 @@ export default function MainPanel(): React.ReactElement {
     loadItems,
     loadItemById,
     createItem,
+    duplicateItem,
     updateItem,
     deleteItem,
     toggleFavorite,
@@ -60,6 +68,8 @@ export default function MainPanel(): React.ReactElement {
   } | null>(null);
   const [moveItemId, setMoveItemId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FolderFilterState>(EMPTY_FILTER);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const templateMenuRef = useRef<HTMLDivElement>(null);
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [attachmentItemIds, setAttachmentItemIds] = useState<Set<string>>(new Set());
   const filterPopoverRef = useRef<HTMLDivElement>(null);
@@ -124,6 +134,88 @@ export default function MainPanel(): React.ReactElement {
     }
   }, [currentFolderId, createItem, setSelectedItem, setActiveView, loadItems]);
 
+  const handleNewItemFromTemplate = useCallback(
+    async (templateId: ItemTemplateId) => {
+      if (!currentFolderId) return;
+      const template = getItemTemplate(templateId);
+      if (!template) return;
+
+      try {
+        const baseTitle = t(template.defaultTitleKey);
+        const customFields = template.presetId
+          ? buildPresetCustomFields(getCustomFieldPreset(template.presetId)!, 0)
+          : undefined;
+
+        let title = baseTitle;
+        let newItem = await createItem(currentFolderId, {
+          title,
+          emoji: template.emoji,
+          ...(customFields ? { customFields } : {}),
+        });
+        if (!newItem) {
+          let counter = 2;
+          while (counter <= 100) {
+            title = `${baseTitle} (${counter})`;
+            newItem = await createItem(currentFolderId, {
+              title,
+              emoji: template.emoji,
+              ...(customFields ? { customFields } : {}),
+            });
+            if (newItem) break;
+            counter++;
+          }
+        }
+
+        if (newItem) {
+          setIsNewItem(true);
+          setSelectedItem(newItem.id);
+          setActiveView('item');
+          await loadItems(currentFolderId);
+        } else {
+          showError(t('item.createFromTemplateFailed'));
+        }
+      } catch (err) {
+        // SECURITY: Use centralized logger — sanitization prevents key/password leakage
+        logger.error('Failed to create item from template:', err);
+        showError(t('item.createFromTemplateFailed'));
+      }
+    },
+    [currentFolderId, createItem, loadItems, setActiveView, setSelectedItem, showError, t],
+  );
+
+  const handleDuplicateItem = useCallback(
+    async (id: string) => {
+      try {
+        const duplicated = await duplicateItem(id);
+        if (!duplicated) {
+          showError(t('item.duplicateFailed'));
+          return;
+        }
+        showSuccess(t('item.duplicateSuccess'));
+        if (currentFolderId) {
+          await loadItems(currentFolderId);
+        }
+        setIsNewItem(true);
+        setSelectedItem(duplicated.id);
+        setActiveView('item');
+      } catch (err) {
+        // SECURITY: Use centralized logger — sanitization prevents key/password leakage
+        logger.error('Failed to duplicate item:', err);
+        showError(t('item.duplicateFailed'));
+      }
+    },
+    [
+      currentFolderId,
+      duplicateItem,
+      loadItems,
+      setActiveView,
+      setSelectedItem,
+      showError,
+      showSuccess,
+      t,
+    ],
+  );
+
   const handleSelectItem = useCallback(
     (id: string) => {
       if (id === selectedItemId) {
@@ -156,6 +248,24 @@ export default function MainPanel(): React.ReactElement {
       void loadFolderItems(folderId);
     }
   }, [loadTree]);
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTemplateMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [templateMenuOpen]);
 
   useEffect(() => {
     if (!listContextMenu) return;
@@ -667,32 +777,71 @@ export default function MainPanel(): React.ReactElement {
                 onSelectItem={handleSelectItem}
                 onDeleteItem={handleItemDelete}
                 onToggleFavorite={(id) => void toggleFavorite(id)}
+                onDuplicateItem={handleDuplicateItem}
                 onNewItem={handleNewItem}
+                onNewItemFromTemplate={handleNewItemFromTemplate}
                 filter={filter}
                 attachmentItemIds={attachmentItemIds}
                 oldPasswordDays={settings.passwordHealthOldDays}
               />
             </div>
 
-            {/* New Item Button */}
+            {/* New Item Button (split button — v0.8.0 Fase 3) */}
             <div className="border-t border-surface-200 p-3 dark:border-surface-700">
-              <button
-                className="flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium text-white shadow-lg transition-all active:scale-[0.98]"
-                style={{ backgroundColor: '#5E5CE6' }}
-                onClick={handleNewItem}
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-4 w-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2.5}
+              <div className="relative flex" ref={templateMenuRef}>
+                <button
+                  className="flex flex-1 items-center justify-center gap-2 rounded-l-xl py-3 text-sm font-medium text-white shadow-lg transition-all active:scale-[0.98]"
+                  style={{ backgroundColor: '#5E5CE6' }}
+                  onClick={handleNewItem}
                 >
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                </svg>
-                <span>New Item</span>
-              </button>
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    className="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={2.5}
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                  </svg>
+                  <span>New Item</span>
+                </button>
+                <button
+                  type="button"
+                  className="flex items-center justify-center rounded-r-xl border-l border-white/30 px-2 text-white shadow-lg transition-all active:scale-[0.98]"
+                  style={{ backgroundColor: '#5E5CE6' }}
+                  onClick={() => setTemplateMenuOpen((open) => !open)}
+                  aria-label={t('item.newItemFromTemplate')}
+                  aria-haspopup="menu"
+                  aria-expanded={templateMenuOpen}
+                >
+                  <span aria-hidden="true">▾</span>
+                </button>
+                {templateMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label={t('item.chooseTemplate')}
+                    className="absolute bottom-full right-0 z-50 mb-2 min-w-[200px] rounded-lg border border-surface-200 bg-white py-1 shadow-lg dark:border-surface-700 dark:bg-surface-800"
+                    style={{ animation: 'fadeIn 0.1s ease-out' }}
+                  >
+                    {ITEM_TEMPLATES.map((template) => (
+                      <button
+                        key={template.id}
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+                        onClick={() => {
+                          setTemplateMenuOpen(false);
+                          void handleNewItemFromTemplate(template.id);
+                        }}
+                      >
+                        <span aria-hidden="true">{template.emoji}</span>
+                        {t(template.nameKey)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </motion.div>
         )}
@@ -781,6 +930,7 @@ export default function MainPanel(): React.ReactElement {
                 onFileAttach={handleFileAttach}
                 onFileSaveAs={handleFileSaveAs}
                 onFileDelete={handleFileDelete}
+                onDuplicate={handleDuplicateItem}
               />
             </div>
           </motion.div>
@@ -919,6 +1069,29 @@ export default function MainPanel(): React.ReactElement {
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 11v6m0 0l-2-2m2 2l2-2" />
             </svg>
             {t('item.moveToFolder')}
+          </button>
+          <button
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+            onClick={() => {
+              void handleDuplicateItem(listContextMenu.itemId);
+              setListContextMenu(null);
+            }}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
+              />
+            </svg>
+            {t('item.duplicate')}
           </button>
         </div>
       )}

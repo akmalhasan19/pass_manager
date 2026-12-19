@@ -35,7 +35,7 @@ interface ItemDetailViewProps {
   onFileAttach: (itemId: string) => Promise<void>;
   onFileSaveAs: (attachmentId: string) => Promise<void>;
   onFileDelete: (attachmentId: string) => Promise<void>;
-  _onDuplicate?: (id: string) => void;
+  onDuplicate?: (id: string) => void;
 }
 
 function formatDate(ts: number): string {
@@ -112,7 +112,7 @@ export default function ItemDetailView({
   onFileAttach,
   onFileSaveAs,
   onFileDelete,
-  _onDuplicate,
+  onDuplicate,
 }: ItemDetailViewProps): React.ReactElement {
   const [title, setTitle] = useState(item?.title || '');
   const [username, setUsername] = useState(item?.username || '');
@@ -618,6 +618,15 @@ export default function ItemDetailView({
             >
               {editMode ? t('item.done') : t('item.edit')}
             </button>
+            {onDuplicate && (
+              <button
+                className="rounded-lg border border-surface-200 px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-100 dark:border-surface-700 dark:hover:bg-surface-800"
+                onClick={() => onDuplicate(item.id)}
+                aria-label={t('item.duplicate')}
+              >
+                {t('item.duplicate')}
+              </button>
+            )}
             <button
               className="rounded-lg border border-surface-200 p-2 transition-colors hover:bg-surface-100 dark:border-surface-700 dark:hover:bg-surface-800"
               aria-label="More options"
@@ -969,8 +978,10 @@ export default function ItemDetailView({
           onChange={handleOtpChange}
         />
 
-        {/* Custom Fields Section */}
-        {!isNewItem && item && (
+        {/* Custom Fields Section — shown for brand-new items only when fields
+            were pre-populated (templates/duplication), otherwise hidden
+            until the item is saved. */}
+        {item && (!isNewItem || (item.customFields?.length ?? 0) > 0) && (
           <CustomFieldsSection
             itemId={item.id}
             fields={item.customFields ?? []}

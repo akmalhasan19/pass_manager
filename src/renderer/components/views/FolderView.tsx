@@ -5,6 +5,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import MoveItemModal from '../items/MoveItemModal';
 import BulkActionBar from '../items/BulkActionBar';
 import { useItemStore } from '../../stores/itemStore';
+import { ITEM_TEMPLATES, type ItemTemplateId } from '../../utils/customFieldPresets';
 
 type SortOption = 'name' | 'createdAt' | 'updatedAt' | 'sortOrder';
 
@@ -24,6 +25,7 @@ interface FolderViewProps {
   onDuplicateItem?: (id: string) => void;
   onEditItem?: (id: string) => void;
   onNewItem?: () => void;
+  onNewItemFromTemplate?: (templateId: ItemTemplateId) => void;
   filter?: FolderFilterState;
   attachmentItemIds?: Set<string>;
   oldPasswordDays?: number;
@@ -111,12 +113,15 @@ export default function FolderView({
   onDuplicateItem,
   onEditItem,
   onNewItem,
+  onNewItemFromTemplate,
   filter = EMPTY_FILTER_STATE,
   attachmentItemIds,
   oldPasswordDays = 90,
 }: FolderViewProps): React.ReactElement {
   const [sortBy, setSortBy] = useState<SortOption>('sortOrder');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const templateMenuRef = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [moveItemId, setMoveItemId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -305,6 +310,24 @@ export default function FolderView({
     },
     [copySecure],
   );
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTemplateMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [templateMenuOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -544,22 +567,60 @@ export default function FolderView({
                 : 'Select a folder from the sidebar to view its items.'}
             </p>
             {currentFolderId && onNewItem && (
-              <button
-                className="bg-primary text-on-primary hover:bg-primary-container mt-4 flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors"
-                onClick={onNewItem}
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-4 w-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
+              <div className="relative mt-4 flex" ref={templateMenuRef}>
+                <button
+                  className="bg-primary text-on-primary hover:bg-primary-container flex items-center gap-1.5 rounded-l-lg px-3 py-2 text-sm font-medium transition-colors"
+                  onClick={onNewItem}
                 >
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                </svg>
-                New Item
-              </button>
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    className="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                  </svg>
+                  New Item
+                </button>
+                {onNewItemFromTemplate && (
+                  <button
+                    type="button"
+                    className="bg-primary text-on-primary hover:bg-primary-container flex items-center justify-center rounded-r-lg border-l border-white/30 px-2 transition-colors"
+                    onClick={() => setTemplateMenuOpen((open) => !open)}
+                    aria-label={t('item.newItemFromTemplate')}
+                    aria-haspopup="menu"
+                    aria-expanded={templateMenuOpen}
+                  >
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                )}
+                {templateMenuOpen && onNewItemFromTemplate && (
+                  <div
+                    role="menu"
+                    aria-label={t('item.chooseTemplate')}
+                    className="absolute left-1/2 top-full z-50 mt-2 min-w-[200px] -translate-x-1/2 rounded-lg border border-surface-200 bg-white py-1 shadow-lg dark:border-surface-700 dark:bg-surface-800"
+                    style={{ animation: 'fadeIn 0.1s ease-out' }}
+                  >
+                    {ITEM_TEMPLATES.map((template) => (
+                      <button
+                        key={template.id}
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+                        onClick={() => {
+                          setTemplateMenuOpen(false);
+                          onNewItemFromTemplate(template.id);
+                        }}
+                      >
+                        <span aria-hidden="true">{template.emoji}</span>
+                        {t(template.nameKey)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}

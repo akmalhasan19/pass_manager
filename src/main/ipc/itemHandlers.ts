@@ -3,6 +3,7 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import {
   BULK_OPERATION_LIMITS,
   CUSTOM_FIELD_LIMITS,
+  ITEM_DUPLICATE_CONFIG,
   MAX_FIELD_LENGTHS,
   OTP_DEFAULTS,
   PASSWORD_HISTORY_MAX_ENTRIES,
@@ -27,6 +28,7 @@ import type {
   CustomFieldType,
   Item,
   ItemDecrypted,
+  ItemDuplicateOptions,
   PasswordHistoryEntryDecrypted,
   TagUpdateInput,
   TotpConfig,
@@ -124,6 +126,89 @@ function validateBulkItemIds(input: unknown): { ids: string[] } | { error: strin
     };
   }
   return { ids };
+}
+
+/**
+ * Builds a unique duplicate title for an item: `"{title} (Copy)"`, then
+ * `"{title} (Copy 2)"`, … up to `ITEM_DUPLICATE_CONFIG.MAX_COPY_COUNTER`.
+ * Comparison is case-insensitive. When the suffix would exceed
+ * `MAX_FIELD_LENGTHS.ITEM_TITLE`, the base title is truncated safely so
+ * the result always fits the field limit.
+ */
+export function buildUniqueDuplicateTitle(baseTitle: string, existingTitles: string[]): string {
+  const existing = new Set(existingTitles.map((title) => title.toLowerCase()));
+  const base = baseTitle.length > 0 ? baseTitle : 'Untitled';
+
+  const buildCandidate = (suffix: string): string => {
+    const maxBaseLength = MAX_FIELD_LENGTHS.ITEM_TITLE - suffix.length;
+    const trimmedBase = base.length > maxBaseLength ? base.slice(0, maxBaseLength) : base;
+    return `${trimmedBase}${suffix}`;
+  };
+
+  const firstSuffix = ` (${ITEM_DUPLICATE_CONFIG.COPY_SUFFIX})`;
+  const firstCandidate = buildCandidate(firstSuffix);
+  if (!existing.has(firstCandidate.toLowerCase())) {
+    return firstCandidate;
+  }
+
+  for (let counter = 2; counter <= ITEM_DUPLICATE_CONFIG.MAX_COPY_COUNTER; counter++) {
+    const suffix = ` (${ITEM_DUPLICATE_CONFIG.COPY_SUFFIX} ${counter})`;
+    const candidate = buildCandidate(suffix);
+    if (!existing.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+
+  // Every numbered suffix up to the cap is taken; fall back to the last
+  // candidate (still within the length limit) rather than failing.
+  return buildCandidate(
+    ` (${ITEM_DUPLICATE_CONFIG.COPY_SUFFIX} ${ITEM_DUPLICATE_CONFIG.MAX_COPY_COUNTER})`,
+  );
+}
+
+/**
+ * Validates renderer-supplied duplication options. Non-boolean values are
+ * rejected so a malformed payload can never silently widen the copy scope
+ * (e.g. leaking the OTP secret). Defaults: password/notes/custom fields/
+ * tags copied, OTP secret NOT copied.
+ */
+function normalizeDuplicateOptions(
+  options: unknown,
+): { options: Required<ItemDuplicateOptions> } | { error: string } {
+  const defaults: Required<ItemDuplicateOptions> = {
+    includePassword: true,
+    includeOtp: false,
+    includeNotes: true,
+    includeCustomFields: true,
+    includeTags: true,
+  };
+
+  if (options === undefined || options === null) {
+    return { options: defaults };
+  }
+  if (typeof options !== 'object' || Array.isArray(options)) {
+    return { error: 'Duplicate options must be an object.' };
+  }
+
+  const raw = options as Record<string, unknown>;
+  const normalized: Required<ItemDuplicateOptions> = { ...defaults };
+  const keys: Array<keyof ItemDuplicateOptions> = [
+    'includePassword',
+    'includeOtp',
+    'includeNotes',
+    'includeCustomFields',
+    'includeTags',
+  ];
+  for (const keyName of keys) {
+    const value = raw[keyName];
+    if (value !== undefined) {
+      if (typeof value !== 'boolean') {
+        return { error: `Duplicate option "${keyName}" must be a boolean.` };
+      }
+      normalized[keyName] = value;
+    }
+  }
+  return { options: normalized };
 }
 
 /**
@@ -774,6 +859,176 @@ export function registerItemHandlers(): void {
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error',
         };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_DUPLICATE,
+    (
+      _event,
+      {
+        itemId,
+        options,
+      }: {
+        itemId: string;
+        options?: ItemDuplicateOptions;
+      },
+    ) => {
+      // Transient plaintext material collected for fresh-IV re-encryption;
+      // every entry is wiped in the finally block below.
+      const plaintexts: string[] = [];
+      const encryptedBuffers: Buffer[] = [];
+
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const activeDek = getMasterKey();
+        if (!activeDek) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        try {
+          assertValidId(itemId, 'item');
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Invalid item ID.',
+          };
+        }
+
+        const normalizedOptions = normalizeDuplicateOptions(options);
+        if ('error' in normalizedOptions) {
+          return { success: false, error: normalizedOptions.error };
+        }
+        const opts = normalizedOptions.options;
+
+        const sourceItem = itemRepo.getById(itemId);
+        if (!sourceItem) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        const existingTitles = itemRepo.getByFolder(sourceItem.folderId).map((item) => item.title);
+        const newTitle = buildUniqueDuplicateTitle(sourceItem.title, existingTitles);
+
+        // SECURITY: Fresh-IV re-encryption. Every copied secret field is
+        // decrypted transiently and re-encrypted with a new random IV;
+        // raw ciphertext is never copied between rows.
+        let newPasswordEncrypted: ArrayBuffer | null = null;
+        let newNotesEncrypted: ArrayBuffer | null = null;
+        let newOtpSecretEncrypted: ArrayBuffer | null = null;
+
+        let passwordBuf: Buffer | null = null;
+        if (opts.includePassword && sourceItem.passwordEncrypted) {
+          passwordBuf = Buffer.from(sourceItem.passwordEncrypted);
+          const passwordPlaintext = decryptString(passwordBuf, activeDek);
+          plaintexts.push(passwordPlaintext);
+          const encrypted = encryptString(passwordPlaintext, activeDek);
+          encryptedBuffers.push(encrypted);
+          newPasswordEncrypted = encrypted as unknown as ArrayBuffer;
+        }
+
+        let notesBuf: Buffer | null = null;
+        if (opts.includeNotes && sourceItem.notesEncrypted) {
+          notesBuf = Buffer.from(sourceItem.notesEncrypted);
+          const notesPlaintext = decryptString(notesBuf, activeDek);
+          plaintexts.push(notesPlaintext);
+          const encrypted = encryptString(notesPlaintext, activeDek);
+          encryptedBuffers.push(encrypted);
+          newNotesEncrypted = encrypted as unknown as ArrayBuffer;
+        }
+
+        let otpBuf: Buffer | null = null;
+        if (opts.includeOtp && sourceItem.otpSecretEncrypted) {
+          otpBuf = Buffer.from(sourceItem.otpSecretEncrypted);
+          const otpPlaintext = decryptString(otpBuf, activeDek);
+          plaintexts.push(otpPlaintext);
+          const encrypted = encryptString(otpPlaintext, activeDek);
+          encryptedBuffers.push(encrypted);
+          newOtpSecretEncrypted = encrypted as unknown as ArrayBuffer;
+        }
+
+        // Pre-encrypt custom fields before opening the transaction so the
+        // write phase stays minimal and cannot fail mid-transaction on a
+        // decryption error.
+        let newCustomFields: CustomFieldReplaceInput[] = [];
+        if (opts.includeCustomFields) {
+          newCustomFields = customFieldRepo.getByItemId(sourceItem.id).map((field) => {
+            const fieldBuf = Buffer.from(field.valueEncrypted);
+            try {
+              const valuePlaintext = decryptString(fieldBuf, activeDek);
+              plaintexts.push(valuePlaintext);
+              const encrypted = encryptString(valuePlaintext, activeDek);
+              encryptedBuffers.push(encrypted);
+              return {
+                label: field.label,
+                fieldType: field.fieldType,
+                valueEncrypted: encrypted as unknown as ArrayBuffer,
+                sortOrder: field.sortOrder,
+              };
+            } finally {
+              // SECURITY: Wipe the ciphertext copy after transient decryption
+              secureClear(fieldBuf);
+            }
+          });
+        }
+
+        const sourceTags = opts.includeTags ? tagRepo.getByItem(sourceItem.id) : [];
+
+        let newItem: Item | null = null;
+        runInTransaction(() => {
+          newItem = itemRepo.create(sourceItem.folderId, {
+            title: newTitle,
+            username: sourceItem.username,
+            passwordEncrypted: newPasswordEncrypted,
+            passwordUpdatedAt:
+              opts.includePassword && sourceItem.passwordEncrypted ? Date.now() : null,
+            url: sourceItem.url,
+            notesEncrypted: newNotesEncrypted,
+            emoji: sourceItem.emoji,
+            coverImage: sourceItem.coverImage,
+            otpSecretEncrypted: newOtpSecretEncrypted,
+            otpPeriod: sourceItem.otpPeriod,
+            otpDigits: sourceItem.otpDigits,
+            otpAlgorithm: sourceItem.otpAlgorithm,
+          });
+
+          if (opts.includeCustomFields && newCustomFields.length > 0) {
+            customFieldRepo.replaceForItem(newItem.id, newCustomFields, {
+              transactional: false,
+            });
+          }
+
+          for (const tag of sourceTags) {
+            tagRepo.attachToItem(newItem.id, tag.id);
+          }
+          // Deliberately NOT copied: item_password_history and attachments.
+        });
+
+        if (!newItem) {
+          return { success: false, error: 'Failed to duplicate item.' };
+        }
+
+        saveDatabase();
+        safeUpsertIndexedItem(newItem.id, activeDek);
+
+        const data = decryptItem(newItem, activeDek);
+        return { success: true, data };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      } finally {
+        // SECURITY: Wipe sensitive material before leaving scope
+        for (const plaintext of plaintexts) {
+          secureClearString(plaintext);
+        }
+        for (const encrypted of encryptedBuffers) {
+          secureClear(encrypted);
+        }
       }
     },
   );

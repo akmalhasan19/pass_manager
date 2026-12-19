@@ -19,6 +19,15 @@ const ANALYZE_REPORT = {
   weakPasswords: [],
   reusedPasswords: [],
   oldPasswords: [],
+  insecureUrls: [],
+  duplicateLogins: [],
+  twoFactorCoverage: {
+    totalLoginItems: 0,
+    withTwoFactor: 0,
+    withoutTwoFactor: 0,
+    coveragePercent: 100,
+    favoritesWithoutTwoFactor: [],
+  },
 };
 
 beforeEach(() => {
@@ -130,6 +139,60 @@ describe('PasswordHealthView breach audit (opt-in)', () => {
 
     expect(await screen.findByText(/Network unavailable/)).toBeDefined();
     expect(screen.queryByText('Compromised')).toBeNull();
+  });
+
+  it('renders the v0.8.0 hygiene sections and Go to Item calls onSelectItem', async () => {
+    const onSelectItem = vi.fn();
+    analyzeMock.mockResolvedValue({
+      success: true,
+      data: {
+        ...ANALYZE_REPORT,
+        insecureUrls: [{ itemId: 'i1', title: 'Old Site', url: 'http://example.com/login' }],
+        duplicateLogins: [
+          {
+            key: 'example.com::user@example.com',
+            domain: 'example.com',
+            username: 'user@example.com',
+            count: 2,
+            items: [
+              { itemId: 'i1', title: 'Old Site' },
+              { itemId: 'i2', title: 'Old Site Copy' },
+            ],
+          },
+        ],
+        twoFactorCoverage: {
+          totalLoginItems: 2,
+          withTwoFactor: 1,
+          withoutTwoFactor: 1,
+          coveragePercent: 50,
+          favoritesWithoutTwoFactor: [
+            { itemId: 'i1', title: 'Old Site', url: 'http://example.com/login' },
+          ],
+        },
+      },
+    });
+
+    const utils = render(<PasswordHealthView onSelectItem={onSelectItem} />);
+    await screen.findByText('Unencrypted HTTP URLs (1)');
+
+    // Hygiene summary, duplicate group header, and favorite-without-2FA section.
+    expect(screen.getByText('2FA Coverage')).toBeDefined();
+    expect(screen.getByText('50%')).toBeDefined();
+    expect(screen.getByText(/1 \/ 2 accounts protected with TOTP/)).toBeDefined();
+    expect(screen.getByText('Duplicate Logins (1 group(s))')).toBeDefined();
+    expect(screen.getByText(/example\.com · user@example\.com/)).toBeDefined();
+    expect(screen.getByText('Accounts Missing 2FA (Favorites Priority)')).toBeDefined();
+
+    fireEvent.click(screen.getAllByText('Go to item')[0]);
+    expect(onSelectItem).toHaveBeenCalled();
+    utils.unmount();
+  });
+
+  it('shows a positive message when every favorite already has 2FA', async () => {
+    await renderReadyView();
+
+    expect(screen.getByText('All favorite accounts already have 2FA enabled.')).toBeDefined();
+    expect(screen.queryByText(/Unencrypted HTTP URLs/)).toBeNull();
   });
 
   it('clears breach results on vault lock event and removes the progress listener on unmount', async () => {

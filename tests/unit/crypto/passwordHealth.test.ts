@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { analyzeHealth } from '../../../src/main/crypto/passwordHealth';
+import {
+  analyzeHealth,
+  isLocalOrPrivateHost,
+  detectInsecureUrls,
+  detectDuplicateLogins,
+  computeTwoFactorCoverage,
+} from '../../../src/main/crypto/passwordHealth';
 import type { Item } from '../../../src/shared/types';
 
 function makeItem(
@@ -564,5 +570,196 @@ describe('analyzeHealth', () => {
     const report2 = analyzeHealth(items, passwords2);
 
     expect(report1.reusedPasswords[0].hash).toBe(report2.reusedPasswords[0].hash);
+  });
+});
+
+// --- v0.8.0 Fase 2: expanded security audit ---
+
+const strongPw = 'V3ry$tr0ng!P@ssw0rd';
+
+describe('isLocalOrPrivateHost (v0.8.0)', () => {
+  it.each([
+    'localhost',
+    'app.localhost',
+    '127.0.0.1',
+    '::1',
+    '0.0.0.0',
+    'my-pc.local',
+    'router.lan',
+    '10.0.0.5',
+    '192.168.1.10',
+    '172.16.0.1',
+    '172.31.255.255',
+  ])('treats %s as local/private', (host) => {
+    expect(isLocalOrPrivateHost(host)).toBe(true);
+  });
+
+  it.each(['example.com', '172.32.0.1', '192.169.0.1', '11.0.0.1', 'sub.example.com'])(
+    'treats %s as public',
+    (host) => {
+      expect(isLocalOrPrivateHost(host)).toBe(false);
+    },
+  );
+});
+
+describe('detectInsecureUrls (v0.8.0)', () => {
+  it('flags explicit public http:// URLs on password items', () => {
+    const items = [
+      makeItem('1', 'Old Site', now, { url: 'http://example.com/login' }),
+      makeItem('2', 'Secure Site', now, { url: 'https://example.com/login' }),
+    ];
+    const passwords = new Map([
+      ['1', strongPw],
+      ['2', strongPw],
+    ]);
+    const entries = detectInsecureUrls(items, passwords);
+
+    expect(entries).toEqual([{ itemId: '1', title: 'Old Site', url: 'http://example.com/login' }]);
+  });
+
+  it('ignores http:// URLs without an explicit scheme and items without a password', () => {
+    const items = [
+      makeItem('1', 'No Scheme', now, { url: 'example.com/login' }),
+      makeItem('2', 'No Password', now, { url: 'http://example.com/login' }),
+    ];
+    expect(detectInsecureUrls(items, new Map([['1', strongPw]]))).toEqual([]);
+  });
+
+  it('excludes localhost and RFC1918 hosts', () => {
+    const items = [
+      makeItem('1', 'Local Dev', now, { url: 'http://localhost:3000/login' }),
+      makeItem('2', 'Home Router', now, { url: 'http://192.168.1.1/admin' }),
+      makeItem('3', 'Docker Net', now, { url: 'http://172.20.0.2:8080/' }),
+      makeItem('4', 'mDNS Host', now, { url: 'http://my-server.local/' }),
+    ];
+    const passwords = new Map(items.map((i) => [i.id, strongPw]));
+    expect(detectInsecureUrls(items, passwords)).toEqual([]);
+  });
+
+  it('is exposed through analyzeHealth without changing the A–F score', () => {
+    const items = [makeItem('1', 'Old Site', now, { url: 'http://example.com/login' })];
+    const report = analyzeHealth(items, new Map([['1', strongPw]]));
+
+    expect(report.insecureUrls).toHaveLength(1);
+    expect(report.score).toBe('A');
+  });
+});
+
+describe('detectDuplicateLogins (v0.8.0)', () => {
+  it('groups by normalized host and username (www stripped, case-insensitive)', () => {
+    const items = [
+      makeItem('1', 'GitHub Main', now, {
+        url: 'https://www.github.com/login',
+        username: 'User@Example.com',
+      }),
+      makeItem('2', 'GitHub Alt', now, { url: 'github.com', username: ' user@example.com ' }),
+      makeItem('3', 'Other', now, { url: 'https://example.com', username: 'user@example.com' }),
+    ];
+    const groups = detectDuplicateLogins(items);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].key).toBe('github.com::user@example.com');
+    expect(groups[0].domain).toBe('github.com');
+    expect(groups[0].username).toBe('user@example.com');
+    expect(groups[0].count).toBe(2);
+    expect(groups[0].items).toEqual([
+      { itemId: '1', title: 'GitHub Main' },
+      { itemId: '2', title: 'GitHub Alt' },
+    ]);
+  });
+
+  it('sorts groups from most to least items and skips incomplete entries', () => {
+    const items = [
+      makeItem('1', 'A1', now, { url: 'https://a.com', username: 'u' }),
+      makeItem('2', 'A2', now, { url: 'https://a.com', username: 'u' }),
+      makeItem('3', 'A3', now, { url: 'https://A.COM', username: 'U' }),
+      makeItem('4', 'B1', now, { url: 'https://b.com', username: 'u' }),
+      makeItem('5', 'B2', now, { url: 'https://www.b.com', username: 'u' }),
+      makeItem('6', 'No Username', now, { url: 'https://c.com', username: '  ' }),
+      makeItem('7', 'No URL', now, { url: '', username: 'u' }),
+    ];
+    const groups = detectDuplicateLogins(items);
+
+    expect(groups.map((g) => g.count)).toEqual([3, 2]);
+  });
+
+  it('returns an empty list when the vault is empty', () => {
+    expect(detectDuplicateLogins([])).toEqual([]);
+  });
+});
+
+describe('computeTwoFactorCoverage (v0.8.0)', () => {
+  const otpEncrypted = new ArrayBuffer(8);
+
+  it('reports 100% coverage for an empty vault', () => {
+    expect(computeTwoFactorCoverage([], new Map())).toEqual({
+      totalLoginItems: 0,
+      withTwoFactor: 0,
+      withoutTwoFactor: 0,
+      coveragePercent: 100,
+      favoritesWithoutTwoFactor: [],
+    });
+  });
+
+  it('counts login items and excludes pure notes', () => {
+    const items = [
+      makeItem('1', 'With 2FA', now, { otpSecretEncrypted: otpEncrypted }),
+      makeItem('2', 'Without 2FA', now, { url: 'https://example.com' }),
+      makeItem('3', 'Pure Note', now),
+    ];
+    const passwords = new Map([
+      ['1', strongPw],
+      ['2', strongPw],
+    ]);
+    const summary = computeTwoFactorCoverage(items, passwords);
+
+    expect(summary.totalLoginItems).toBe(2);
+    expect(summary.withTwoFactor).toBe(1);
+    expect(summary.withoutTwoFactor).toBe(1);
+    expect(summary.coveragePercent).toBe(50);
+  });
+
+  it('treats an https URL without a password as a login item and reads otp config', () => {
+    const items = [
+      makeItem('1', 'URL Only No 2FA', now, { url: 'https://example.com' }),
+      makeItem('2', 'URL With OTP', now, {
+        url: 'https://example.org',
+        otp: { secret: 'JBSWY3DPEHPK3PXP', period: 30, digits: 6, algorithm: 'SHA1' },
+      }),
+    ];
+    const summary = computeTwoFactorCoverage(items, new Map());
+
+    expect(summary.totalLoginItems).toBe(2);
+    expect(summary.withTwoFactor).toBe(1);
+    expect(summary.coveragePercent).toBe(50);
+  });
+
+  it('lists favorite login items without 2FA only', () => {
+    const items = [
+      makeItem('1', 'Fav No 2FA', now, { isFavorite: true, url: 'https://bank.example.com' }),
+      makeItem('2', 'Fav With 2FA', now, { isFavorite: true, otpSecretEncrypted: otpEncrypted }),
+      makeItem('3', 'NonFav No 2FA', now, { url: 'https://example.com' }),
+      makeItem('4', 'Fav Note', now, { isFavorite: true }),
+    ];
+    const passwords = new Map([
+      ['1', strongPw],
+      ['2', strongPw],
+      ['3', strongPw],
+    ]);
+    const summary = computeTwoFactorCoverage(items, passwords);
+
+    expect(summary.favoritesWithoutTwoFactor).toEqual([
+      { itemId: '1', title: 'Fav No 2FA', url: 'https://bank.example.com' },
+    ]);
+  });
+
+  it('is exposed through analyzeHealth with the A–F score unchanged', () => {
+    const items = [makeItem('1', 'Fav No 2FA', now, { isFavorite: true })];
+    const report = analyzeHealth(items, new Map([['1', strongPw]]));
+
+    expect(report.twoFactorCoverage.totalLoginItems).toBe(1);
+    expect(report.twoFactorCoverage.coveragePercent).toBe(0);
+    expect(report.twoFactorCoverage.favoritesWithoutTwoFactor).toHaveLength(1);
+    expect(report.score).toBe('A');
   });
 });

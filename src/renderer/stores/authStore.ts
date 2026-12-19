@@ -30,6 +30,8 @@ interface AuthState {
   isBackingUpVault: boolean;
   isRestoringVault: boolean;
   isLinkingVault: boolean;
+  throttleRetryAfterMs: number;
+  throttleFailedAttempts: number;
   checkAuth: () => Promise<void>;
   initApp: (password: string) => Promise<void>;
   unlock: (password: string) => Promise<void>;
@@ -54,6 +56,8 @@ interface AuthState {
   restoreVault: (filePath: string, name: string) => Promise<boolean>;
   clearError: () => void;
   clearVaultError: () => void;
+  refreshThrottleStatus: (vaultId?: string | null) => Promise<void>;
+  clearThrottle: () => void;
   setSelectedVaultId: (vaultId: string | null) => void;
   loadVaults: () => Promise<void>;
   refreshActiveVaultName: () => void;
@@ -123,7 +127,35 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isBackingUpVault: false,
   isRestoringVault: false,
   isLinkingVault: false,
+  throttleRetryAfterMs: 0,
+  throttleFailedAttempts: 0,
   ...deriveFlags('idle'),
+
+  refreshThrottleStatus: async (vaultId?: string | null) => {
+    const targetVaultId = vaultId ?? get().selectedVaultId ?? undefined;
+    if (!window.electron?.auth?.getThrottleStatus) {
+      set({ throttleRetryAfterMs: 0, throttleFailedAttempts: 0 });
+      return;
+    }
+    try {
+      const result = await window.electron.auth.getThrottleStatus(targetVaultId);
+      if (result.success && result.data && get().selectedVaultId === (targetVaultId ?? null)) {
+        set({
+          throttleRetryAfterMs: result.data.retryAfterMs,
+          throttleFailedAttempts: result.data.failedAttempts,
+        });
+      } else if (result.success && result.data && vaultId) {
+        set({
+          throttleRetryAfterMs: result.data.retryAfterMs,
+          throttleFailedAttempts: result.data.failedAttempts,
+        });
+      }
+    } catch {
+      // Non-fatal: the lock screen keeps its last known throttle state.
+    }
+  },
+
+  clearThrottle: () => set({ throttleRetryAfterMs: 0, throttleFailedAttempts: 0 }),
 
   /**
    * Loads the vault list from the main process via IPC.
@@ -161,7 +193,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   setSelectedVaultId: (vaultId: string | null) => {
-    set({ selectedVaultId: vaultId });
+    set({ selectedVaultId: vaultId, throttleRetryAfterMs: 0, throttleFailedAttempts: 0 });
+    void get().refreshThrottleStatus(vaultId);
   },
 
   checkAuth: async () => {
@@ -315,6 +348,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           activeVaultId: null,
           activeVaultName: null,
           error: result.error || t('auth.error.incorrectPassword'),
+          throttleRetryAfterMs: result.throttled ? (result.retryAfterMs ?? 0) : 0,
+          throttleFailedAttempts: result.failedAttempts ?? get().throttleFailedAttempts,
           ...deriveFlags('locked'),
         });
         return;
@@ -326,6 +361,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         activeVaultName: resolveVaultName(vaults, unlockedVaultId),
         selectedVaultId: unlockedVaultId,
         error: null,
+        throttleRetryAfterMs: 0,
+        throttleFailedAttempts: 0,
         ...deriveFlags('unlocked'),
       });
 
@@ -518,6 +555,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             error: errorMsg,
           }),
           isSwitchingVault: false,
+          throttleRetryAfterMs: result.throttled ? (result.retryAfterMs ?? 0) : 0,
+          throttleFailedAttempts: result.failedAttempts ?? get().throttleFailedAttempts,
           ...deriveFlags('locked'),
         });
         return;
@@ -544,6 +583,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         error: null,
         vaultError: null,
         isSwitchingVault: false,
+        throttleRetryAfterMs: 0,
+        throttleFailedAttempts: 0,
         ...deriveFlags('unlocked'),
       });
 

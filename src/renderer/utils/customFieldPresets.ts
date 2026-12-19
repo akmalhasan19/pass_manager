@@ -60,6 +60,77 @@ export const CUSTOM_FIELD_PRESETS: readonly CustomFieldPreset[] = [
   },
 ] as const;
 
+export type ItemTemplateId =
+  | 'login'
+  | 'api-key'
+  | 'card'
+  | 'recovery-codes'
+  | 'server-db'
+  | 'secure-note';
+
+export interface ItemTemplateDefinition {
+  id: ItemTemplateId;
+  /** i18n key for the template display name in the split-button menu. */
+  nameKey: string;
+  /** i18n key for the default item title created from this template. */
+  defaultTitleKey: string;
+  emoji: string;
+  /** Links directly to CUSTOM_FIELD_PRESETS when the template seeds fields. */
+  presetId?: CustomFieldPresetId;
+}
+
+/**
+ * Quick-create item templates for the "+ New Item ▾" split button
+ * (v0.8.0 Fase 3). Templates with a `presetId` reuse the existing
+ * `CUSTOM_FIELD_PRESETS` field definitions instead of duplicating them.
+ */
+export const ITEM_TEMPLATES: readonly ItemTemplateDefinition[] = [
+  {
+    id: 'login',
+    nameKey: 'item.templates.login',
+    defaultTitleKey: 'item.templates.defaultLoginTitle',
+    emoji: '🔐',
+  },
+  {
+    id: 'api-key',
+    nameKey: 'customFields.template.apiKey',
+    defaultTitleKey: 'item.templates.defaultApiKeyTitle',
+    emoji: '🔑',
+    presetId: 'api-key',
+  },
+  {
+    id: 'card',
+    nameKey: 'customFields.template.card',
+    defaultTitleKey: 'item.templates.defaultCardTitle',
+    emoji: '💳',
+    presetId: 'card',
+  },
+  {
+    id: 'recovery-codes',
+    nameKey: 'customFields.template.recoveryCodes',
+    defaultTitleKey: 'item.templates.defaultRecoveryCodesTitle',
+    emoji: '🛡️',
+    presetId: 'recovery-codes',
+  },
+  {
+    id: 'server-db',
+    nameKey: 'customFields.template.serverDb',
+    defaultTitleKey: 'item.templates.defaultServerDbTitle',
+    emoji: '🖥️',
+    presetId: 'server-db',
+  },
+  {
+    id: 'secure-note',
+    nameKey: 'item.templates.secureNote',
+    defaultTitleKey: 'item.templates.defaultSecureNoteTitle',
+    emoji: '📝',
+  },
+] as const;
+
+export function getItemTemplate(id: string): ItemTemplateDefinition | undefined {
+  return ITEM_TEMPLATES.find((template) => template.id === id);
+}
+
 export function getCustomFieldPreset(id: string): CustomFieldPreset | undefined {
   return CUSTOM_FIELD_PRESETS.find((preset) => preset.id === id);
 }

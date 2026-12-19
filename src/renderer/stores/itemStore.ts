@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import { produce } from 'immer';
-import type { BulkOperationResult, Item, ItemDecrypted, Tag, TotpConfig } from '../../shared/types';
+import type {
+  BulkOperationResult,
+  CustomFieldInput,
+  Item,
+  ItemDecrypted,
+  ItemDuplicateOptions,
+  Tag,
+  TotpConfig,
+} from '../../shared/types';
 
 export interface ItemState {
   items: Record<string, Item | ItemDecrypted>;
@@ -22,9 +30,11 @@ export interface ItemState {
       notes?: string | null;
       emoji?: string | null;
       coverImage?: string | null;
+      customFields?: CustomFieldInput[];
       otpConfig?: TotpConfig | null;
     },
   ) => Promise<ItemDecrypted | null>;
+  duplicateItem: (id: string, options?: ItemDuplicateOptions) => Promise<ItemDecrypted | null>;
   updateItem: (
     id: string,
     fields: {
@@ -142,6 +152,28 @@ export const useItemStore = create<ItemState>((set, get) => ({
       return item;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to create item';
+      set({ error: message });
+      return null;
+    }
+  },
+
+  duplicateItem: async (id, options) => {
+    set({ error: null });
+    try {
+      const result = await window.electron.items.duplicate(id, options);
+      if (!result.success) throw new Error(result.error || 'Failed to duplicate item');
+      const item = result.data;
+      set(
+        produce((state: ItemState) => {
+          state.items[item.id] = item;
+          if (state.currentFolderId === item.folderId) {
+            state.itemIds.push(item.id);
+          }
+        }),
+      );
+      return item;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to duplicate item';
       set({ error: message });
       return null;
     }

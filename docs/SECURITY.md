@@ -91,7 +91,7 @@ This ensures that even if an attacker obtains a memory dump, the key material ha
 | **SQL injection** | All queries use parameterized `?` placeholders. Zero string concatenation with user input in SQL. Column names in dynamic queries are hardcoded. |
 | **CSP bypass** | `script-src 'self'` only. No `unsafe-inline` or `unsafe-eval`. `frame-ancestors 'none'`. `form-action 'none'`. `base-uri 'self'`. |
 | **Electron vulnerability exploitation** | Electron 33+, `webSecurity: true`, `sandbox: true`, auto-updater for prompt patching. |
-| **Brute-force unlock** | PBKDF2 with 600K iterations per attempt. No rate limiting at IPC layer (local app). Strong master password policy enforced (score ≥ 2). |
+| **Brute-force unlock** | PBKDF2 with 600K iterations per attempt. Strong master password policy enforced (score ≥ 2). Since v0.8.0, the IPC unlock layer applies **per-vault exponential-backoff throttling** (RAM-only state in the main process, `unlockThrottleService`): after 4 consecutive failures, attempts are rejected *before* KDF with increasing cooldowns (1s → 2s → 4s → … capped at 60s) while a throttle is active; state resets on success. The lock screen shows a live countdown (`auth.throttle.*`). Throttle state is per-vault and does not persist across app restarts, so it complements — not replaces — the high KDF cost and password-strength policy. |
 
 ### What We Cannot Protect Against
 

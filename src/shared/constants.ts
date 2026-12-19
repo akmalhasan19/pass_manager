@@ -218,6 +218,29 @@ export const BULK_OPERATION_LIMITS = {
   MAX_ITEMS_PER_BATCH: 500,
 } as const;
 
+// ---------------------------------------------------------------------------
+// Unlock Throttling & Item Duplication (v0.8.0)
+// ---------------------------------------------------------------------------
+
+/**
+ * Progressive exponential-backoff schedule (ms) after consecutive failed
+ * unlock / recovery-key verification attempts per vault.
+ * Index = consecutive failure count (1-based via Math.min).
+ * Attempts 1–3: 0 ms (no delay, forgiving typos).
+ * Attempt 4: 2 s, 5: 5 s, 6: 15 s, 7: 30 s, 8+: 60 s (cap).
+ */
+export const UNLOCK_THROTTLE_CONFIG = {
+  FREE_ATTEMPTS: 3,
+  BACKOFF_SCHEDULE_MS: [0, 0, 0, 2_000, 5_000, 15_000, 30_000, 60_000] as readonly number[],
+  MAX_DELAY_MS: 60_000,
+} as const;
+
+/** Item duplication defaults (v0.8.0). */
+export const ITEM_DUPLICATE_CONFIG = {
+  COPY_SUFFIX: 'Copy',
+  MAX_COPY_COUNTER: 100,
+} as const;
+
 /** Passphrase (Diceware / EFF wordlist) defaults (Fitur 5). */
 export const PASSPHRASE_DEFAULTS = {
   MIN_WORDS: 3,

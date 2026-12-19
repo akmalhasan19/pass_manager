@@ -78,6 +78,15 @@ const ALL_OK_HEALTH: HealthReport = {
   weakPasswords: [],
   reusedPasswords: [],
   oldPasswords: [],
+  insecureUrls: [],
+  duplicateLogins: [],
+  twoFactorCoverage: {
+    totalLoginItems: 0,
+    withTwoFactor: 0,
+    withoutTwoFactor: 0,
+    coveragePercent: 100,
+    favoritesWithoutTwoFactor: [],
+  },
 };
 
 const RECENT_SNAPSHOT: AutoBackupSnapshotInfo = {

@@ -7,6 +7,7 @@ import type {
   AppLifecyclePreferences,
   ConvertToPortableInput,
   VaultExternalChangeInfo,
+  ItemDuplicateOptions,
 } from '../shared/types';
 
 const api = {
@@ -60,6 +61,8 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.AUTH_GENERATE_RECOVERY_KEY, { masterPassword }),
     recoverWithKey: (params: { vaultId: string; recoveryKey: string; newMasterPassword: string }) =>
       ipcRenderer.invoke(IPC_CHANNELS.AUTH_RECOVER_WITH_KEY, params),
+    getThrottleStatus: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_THROTTLE_STATUS, { vaultId }),
     // SECURITY: Clean up all IPC listeners to prevent lingering references
     // after lock or when the renderer no longer needs them.
     cleanupListeners: () => removeAllSensitiveListeners(),
@@ -207,6 +210,8 @@ const api = {
     bulkToggleFavorite: (itemIds: string[], isFavorite: boolean) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_TOGGLE_FAVORITE, { itemIds, isFavorite }),
     getAttachmentItemIds: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_ATTACHMENT_ITEM_IDS),
+    duplicate: (itemId: string, options?: ItemDuplicateOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_DUPLICATE, { itemId, options }),
     onItemsChanged: (callback: (payload: { reason?: string; itemId?: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.VAULT_ITEMS_CHANGED, (_event, payload) => callback(payload)),
     removeItemsChangedListener: () =>

@@ -39,6 +39,8 @@ import {
   ConvertToPortableInput,
   ConvertToPortableResult,
   VaultExternalChangeInfo,
+  UnlockThrottleStatus,
+  ItemDuplicateOptions,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -49,7 +51,14 @@ export interface ElectronAuthAPI {
     masterPassword: string,
     vaultId?: string,
   ): Promise<
-    IpcResult<void> & { vaultId?: string; needsMigration?: boolean; argon2idUnavailable?: boolean }
+    IpcResult<void> & {
+      vaultId?: string;
+      needsMigration?: boolean;
+      argon2idUnavailable?: boolean;
+      throttled?: boolean;
+      retryAfterMs?: number;
+      failedAttempts?: number;
+    }
   >;
   lock(): Promise<IpcResult<void>>;
   changePassword(
@@ -89,7 +98,15 @@ export interface ElectronAuthAPI {
     vaultId: string;
     recoveryKey: string;
     newMasterPassword: string;
-  }): Promise<IpcResult<GeneratedRecoveryKit> & { vaultId?: string }>;
+  }): Promise<
+    IpcResult<GeneratedRecoveryKit> & {
+      vaultId?: string;
+      throttled?: boolean;
+      retryAfterMs?: number;
+      failedAttempts?: number;
+    }
+  >;
+  getThrottleStatus(vaultId?: string): Promise<IpcResult<UnlockThrottleStatus>>;
   // SECURITY: Remove all IPC listeners to prevent lingering references on lock
   cleanupListeners(): void;
 }
@@ -159,6 +176,7 @@ export interface ElectronItemsAPI {
     isFavorite: boolean,
   ): Promise<IpcResult<BulkOperationResult>>;
   getAttachmentItemIds(): Promise<IpcResult<string[]>>;
+  duplicate(itemId: string, options?: ItemDuplicateOptions): Promise<IpcResult<ItemDecrypted>>;
   onItemsChanged(callback: (payload: { reason?: string; itemId?: string }) => void): void;
   removeItemsChangedListener(): void;
 }
@@ -352,7 +370,16 @@ export interface ElectronVaultsAPI {
     storageMode?: 'managed' | 'portable';
     portableDirectory?: string;
   }): Promise<IpcResult<VaultRegistryEntry>>;
-  select(vaultId: string, masterPassword: string): Promise<IpcResult<{ vaultId: string }>>;
+  select(
+    vaultId: string,
+    masterPassword: string,
+  ): Promise<
+    IpcResult<{ vaultId: string }> & {
+      throttled?: boolean;
+      retryAfterMs?: number;
+      failedAttempts?: number;
+    }
+  >;
   rename(vaultId: string, name: string): Promise<IpcResult<VaultRegistryEntry>>;
   delete(
     vaultId: string,

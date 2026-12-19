@@ -52,6 +52,7 @@ import {
   maybeRunScheduledBackup,
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
+import { checkThrottle, recordFailure, resetThrottle } from '../services/unlockThrottleService';
 import { runAutoPurgeFromSettings } from './trashHandlers';
 import { purgeTempDirectorySecurely } from './fileHandlers';
 
@@ -429,6 +430,12 @@ export interface UnlockVaultResult {
   needsMigration?: boolean;
   /** True when Argon2id is not available and PBKDF2 will be used as fallback. */
   argon2idUnavailable?: boolean;
+  /** True when the attempt was rejected (or will be delayed) by unlock throttling. */
+  throttled?: boolean;
+  /** Milliseconds to wait before the next attempt is allowed (0 when not throttled). */
+  retryAfterMs?: number;
+  /** Consecutive failed credential verifications for this vault. */
+  failedAttempts?: number;
 }
 
 /**
@@ -450,6 +457,25 @@ export async function unlockVault(
 
   try {
     await initializeSqlJs();
+
+    // Throttle guard runs before any KDF work so AUTH_UNLOCK and VAULT_SELECT
+    // (which both funnel through unlockVault) are protected, and a throttled
+    // attempt cannot burn CPU/memory on Argon2id/PBKDF2.
+    const throttleStatus = checkThrottle(vaultId);
+    if (throttleStatus.isThrottled) {
+      logger.warn('Vault unlock throttled', {
+        vaultId,
+        failedAttempts: throttleStatus.failedAttempts,
+        retryAfterMs: throttleStatus.retryAfterMs,
+      });
+      return {
+        success: false,
+        throttled: true,
+        retryAfterMs: throttleStatus.retryAfterMs,
+        failedAttempts: throttleStatus.failedAttempts,
+        error: 'Too many failed unlock attempts. Please wait and try again.',
+      };
+    }
 
     if (!vaultAuthFileExists(vaultId)) {
       return {
@@ -481,14 +507,38 @@ export async function unlockVault(
         const sourceVaultId = authMetadata.restoredFromVaultId;
         if (!sourceVaultId || sourceVaultId === vaultId || !kek) {
           secureClear(kek);
-          return { success: false, error: 'Invalid master password.' };
+          const failure = recordFailure(vaultId);
+          logger.warn('Vault unlock failed', {
+            vaultId,
+            failedAttempts: failure.failedAttempts,
+            retryAfterMs: failure.retryAfterMs,
+          });
+          return {
+            success: false,
+            throttled: failure.retryAfterMs > 0,
+            retryAfterMs: failure.retryAfterMs,
+            failedAttempts: failure.failedAttempts,
+            error: 'Invalid master password.',
+          };
         }
         try {
           dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(sourceVaultId));
           rebindSourceVaultId = sourceVaultId;
         } catch {
           secureClear(kek);
-          return { success: false, error: 'Invalid master password.' };
+          const failure = recordFailure(vaultId);
+          logger.warn('Vault unlock failed', {
+            vaultId,
+            failedAttempts: failure.failedAttempts,
+            retryAfterMs: failure.retryAfterMs,
+          });
+          return {
+            success: false,
+            throttled: failure.retryAfterMs > 0,
+            retryAfterMs: failure.retryAfterMs,
+            failedAttempts: failure.failedAttempts,
+            error: 'Invalid master password.',
+          };
         }
       } finally {
         secureClear(kek);
@@ -540,7 +590,19 @@ export async function unlockVault(
       const legacyKey = await deriveMasterKey(masterPassword, authMetadata.salt, kdfParams);
       if (!verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash)) {
         secureClear(legacyKey);
-        return { success: false, error: 'Invalid master password.' };
+        const failure = recordFailure(vaultId);
+        logger.warn('Vault unlock failed', {
+          vaultId,
+          failedAttempts: failure.failedAttempts,
+          retryAfterMs: failure.retryAfterMs,
+        });
+        return {
+          success: false,
+          throttled: failure.retryAfterMs > 0,
+          retryAfterMs: failure.retryAfterMs,
+          failedAttempts: failure.failedAttempts,
+          error: 'Invalid master password.',
+        };
       }
 
       dek = legacyKey;
@@ -568,7 +630,19 @@ export async function unlockVault(
     }
 
     if (!dek) {
-      return { success: false, error: 'Invalid master password.' };
+      const failure = recordFailure(vaultId);
+      logger.warn('Vault unlock failed', {
+        vaultId,
+        failedAttempts: failure.failedAttempts,
+        retryAfterMs: failure.retryAfterMs,
+      });
+      return {
+        success: false,
+        throttled: failure.retryAfterMs > 0,
+        retryAfterMs: failure.retryAfterMs,
+        failedAttempts: failure.failedAttempts,
+        error: 'Invalid master password.',
+      };
     }
 
     try {
@@ -591,6 +665,8 @@ export async function unlockVault(
     sessionMasterPassword = masterPassword;
     currentKdfAlgorithm = sessionKdfAlgorithm;
     currentKdfIterations = sessionKdfIterations;
+
+    resetThrottle(vaultId);
 
     scheduleSearchIndexBuild();
     scheduleTrashAutoPurge();
@@ -1501,6 +1577,25 @@ export function registerAuthHandlers(): void {
     },
   );
 
+  ipcMain.handle(IPC_CHANNELS.AUTH_GET_THROTTLE_STATUS, (_event, params?: { vaultId?: string }) => {
+    try {
+      const vaultId = params?.vaultId ?? activeVaultId;
+      if (!vaultId) {
+        return {
+          success: true,
+          data: { isThrottled: false, retryAfterMs: 0, failedAttempts: 0, lockedUntil: null },
+        };
+      }
+      return { success: true, data: checkThrottle(vaultId) };
+    } catch (error) {
+      return {
+        success: false,
+        error:
+          error instanceof Error ? error.message : 'Unknown error while reading throttle status',
+      };
+    }
+  });
+
   ipcMain.handle(
     IPC_CHANNELS.AUTH_RECOVER_WITH_KEY,
     async (
@@ -1517,6 +1612,25 @@ export function registerAuthHandlers(): void {
         if (!vaultId) {
           return { success: false, error: 'Vault is required to recover.' };
         }
+
+        // Shared throttle bucket with unlock: recovery cannot be used to
+        // bypass the unlock cooldown (and vice versa).
+        const throttleStatus = checkThrottle(vaultId);
+        if (throttleStatus.isThrottled) {
+          logger.warn('Vault unlock throttled', {
+            vaultId,
+            failedAttempts: throttleStatus.failedAttempts,
+            retryAfterMs: throttleStatus.retryAfterMs,
+          });
+          return {
+            success: false,
+            throttled: true,
+            retryAfterMs: throttleStatus.retryAfterMs,
+            failedAttempts: throttleStatus.failedAttempts,
+            error: 'Too many failed attempts. Please wait and try again.',
+          };
+        }
+
         if (!vaultAuthFileExists(vaultId)) {
           return { success: false, error: 'Auth metadata not found for this vault.' };
         }
@@ -1571,14 +1685,38 @@ export function registerAuthHandlers(): void {
             secureClear(dek);
             dek = null;
           }
-          return { success: false, error: 'Invalid recovery key.' };
+          const failure = recordFailure(vaultId);
+          logger.warn('Vault recovery failed', {
+            vaultId,
+            failedAttempts: failure.failedAttempts,
+            retryAfterMs: failure.retryAfterMs,
+          });
+          return {
+            success: false,
+            throttled: failure.retryAfterMs > 0,
+            retryAfterMs: failure.retryAfterMs,
+            failedAttempts: failure.failedAttempts,
+            error: 'Invalid recovery key.',
+          };
         } finally {
           secureClear(rawRecoveryKey);
           secureClear(recoveryKek);
         }
 
         if (!dek) {
-          return { success: false, error: 'Invalid recovery key.' };
+          const failure = recordFailure(vaultId);
+          logger.warn('Vault recovery failed', {
+            vaultId,
+            failedAttempts: failure.failedAttempts,
+            retryAfterMs: failure.retryAfterMs,
+          });
+          return {
+            success: false,
+            throttled: failure.retryAfterMs > 0,
+            retryAfterMs: failure.retryAfterMs,
+            failedAttempts: failure.failedAttempts,
+            error: 'Invalid recovery key.',
+          };
         }
 
         if (
@@ -1586,7 +1724,19 @@ export function registerAuthHandlers(): void {
           !verifyKeyAgainstHash(dek, authMetadata.verificationHash)
         ) {
           secureClear(dek);
-          return { success: false, error: 'Invalid recovery key.' };
+          const failure = recordFailure(vaultId);
+          logger.warn('Vault recovery failed', {
+            vaultId,
+            failedAttempts: failure.failedAttempts,
+            retryAfterMs: failure.retryAfterMs,
+          });
+          return {
+            success: false,
+            throttled: failure.retryAfterMs > 0,
+            retryAfterMs: failure.retryAfterMs,
+            failedAttempts: failure.failedAttempts,
+            error: 'Invalid recovery key.',
+          };
         }
 
         // Verify DEK opens vault (SPDB or legacy) — design flow step 2.
@@ -1632,6 +1782,8 @@ export function registerAuthHandlers(): void {
           sessionMasterPassword = newMasterPassword;
           currentKdfAlgorithm = flat.kdfAlgorithm;
           currentKdfIterations = flat.kdfIterations;
+
+          resetThrottle(vaultId);
 
           return {
             success: true,

@@ -40,6 +40,9 @@ export default function LockScreenPage(): React.ReactElement {
     restoreVault,
     vaultError,
     clearVaultError,
+    throttleRetryAfterMs,
+    refreshThrottleStatus,
+    clearThrottle,
   } = useAuthStore();
   const { t, locale, setLocale } = useTranslation();
 
@@ -81,6 +84,38 @@ export default function LockScreenPage(): React.ReactElement {
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+
+  // Sync the local countdown with the store's throttle state and refresh
+  // from the main process whenever the selected vault changes.
+  useEffect(() => {
+    setRemainingSeconds(Math.ceil(throttleRetryAfterMs / 1000));
+  }, [throttleRetryAfterMs]);
+
+  useEffect(() => {
+    void refreshThrottleStatus(selectedVaultId);
+  }, [selectedVaultId, refreshThrottleStatus]);
+
+  // 1-second countdown; active only while throttled and always cleaned up
+  // on unmount / vault change via the effect teardown.
+  useEffect(() => {
+    if (remainingSeconds <= 0) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      setRemainingSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [remainingSeconds > 0, selectedVaultId]);
+
+  useEffect(() => {
+    if (remainingSeconds <= 0) {
+      clearThrottle();
+    }
+  }, [remainingSeconds, clearThrottle]);
 
   // SECURITY: Clear password fields from React state on unmount to minimize
   // the window where plaintext password is held in memory.
@@ -296,6 +331,12 @@ export default function LockScreenPage(): React.ReactElement {
         setNewPassword('');
         setConfirmNewPassword('');
         if (!result.success) {
+          if (result.throttled && typeof result.retryAfterMs === 'number') {
+            useAuthStore.setState({
+              throttleRetryAfterMs: result.retryAfterMs,
+              throttleFailedAttempts: result.failedAttempts ?? 0,
+            });
+          }
           setRecoveryError(result.error || t('recoveryKit.lockScreen.recoverFailed'));
           return;
         }
@@ -498,23 +539,34 @@ export default function LockScreenPage(): React.ReactElement {
                 className="notion-input rounded-lg border border-surface-200 dark:border-surface-700"
               />
             </div>
-            {recoveryError && (
-              <div
-                role="alert"
-                id={recoveryErrorId}
-                className="rounded-lg border border-danger-400/30 bg-danger-50 px-4 py-3 dark:bg-danger-500/10"
-              >
-                <p className="text-sm text-danger-600 dark:text-danger-400">{recoveryError}</p>
-              </div>
-            )}
+            <div aria-live="polite">
+              {recoveryError && (
+                <div
+                  role="alert"
+                  id={recoveryErrorId}
+                  className="rounded-lg border border-danger-400/30 bg-danger-50 px-4 py-3 dark:bg-danger-500/10"
+                >
+                  <p className="text-sm text-danger-600 dark:text-danger-400">{recoveryError}</p>
+                </div>
+              )}
+              {remainingSeconds > 0 && (
+                <p className="mt-2 text-sm text-danger-600 dark:text-danger-400">
+                  {t('auth.throttle.retryIn', { seconds: remainingSeconds })}
+                </p>
+              )}
+            </div>
             <button
               type="submit"
-              disabled={isRecovering || !recoveryKeyInput.trim() || !newPassword}
+              disabled={
+                isRecovering || remainingSeconds > 0 || !recoveryKeyInput.trim() || !newPassword
+              }
               className="notion-button-primary w-full rounded-lg py-2.5"
             >
-              {isRecovering
-                ? t('recoveryKit.lockScreen.recovering')
-                : t('recoveryKit.lockScreen.recoverButton')}
+              {remainingSeconds > 0
+                ? t('auth.throttle.retryIn', { seconds: remainingSeconds })
+                : isRecovering
+                  ? t('recoveryKit.lockScreen.recovering')
+                  : t('recoveryKit.lockScreen.recoverButton')}
             </button>
             <button
               type="button"
@@ -719,36 +771,43 @@ export default function LockScreenPage(): React.ReactElement {
             )}
 
             {/* Error Display */}
-            {localError && (
-              <div
-                role="alert"
-                id={passwordErrorId}
-                className="animate-slide-up rounded-lg border border-danger-400/30 bg-danger-50 px-4 py-3 dark:bg-danger-500/10"
-              >
-                <div className="flex items-start gap-2">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-danger-500"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                    />
-                  </svg>
-                  <p className="text-sm text-danger-600 dark:text-danger-400">{localError}</p>
+            <div aria-live="polite">
+              {localError && (
+                <div
+                  role="alert"
+                  id={passwordErrorId}
+                  className="animate-slide-up rounded-lg border border-danger-400/30 bg-danger-50 px-4 py-3 dark:bg-danger-500/10"
+                >
+                  <div className="flex items-start gap-2">
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-danger-500"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                      />
+                    </svg>
+                    <p className="text-sm text-danger-600 dark:text-danger-400">{localError}</p>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+              {remainingSeconds > 0 && (
+                <p className="mt-2 text-sm text-danger-600 dark:text-danger-400">
+                  {t('auth.throttle.retryIn', { seconds: remainingSeconds })}
+                </p>
+              )}
+            </div>
 
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={isLoading || isCreatingVault || !password}
+              disabled={isLoading || isCreatingVault || remainingSeconds > 0 || !password}
               className="notion-button-primary w-full rounded-lg py-2.5"
             >
               {isLoading || isCreatingVault ? (
@@ -777,7 +836,9 @@ export default function LockScreenPage(): React.ReactElement {
                 </span>
               ) : (
                 <span className="flex items-center gap-2">
-                  {isSetup ? (
+                  {remainingSeconds > 0 ? (
+                    t('auth.throttle.retryIn', { seconds: remainingSeconds })
+                  ) : isSetup ? (
                     <>
                       <svg
                         xmlns="http://www.w3.org/2000/svg"

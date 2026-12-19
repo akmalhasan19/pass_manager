@@ -9,6 +9,7 @@ export const IPC_CHANNELS = {
   AUTH_GET_RECOVERY_STATUS: 'auth:getRecoveryStatus',
   AUTH_GENERATE_RECOVERY_KEY: 'auth:generateRecoveryKey',
   AUTH_RECOVER_WITH_KEY: 'auth:recoverWithKey',
+  AUTH_GET_THROTTLE_STATUS: 'auth:getThrottleStatus',
   AUTH_LOCKED: 'auth:locked',
 
   VAULT_LIST: 'vault:list',
@@ -72,6 +73,7 @@ export const IPC_CHANNELS = {
   ITEM_BULK_DETACH_TAG: 'item:bulkDetachTag',
   ITEM_BULK_TOGGLE_FAVORITE: 'item:bulkToggleFavorite',
   ITEM_GET_ATTACHMENT_ITEM_IDS: 'item:getAttachmentItemIds',
+  ITEM_DUPLICATE: 'item:duplicate',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',
