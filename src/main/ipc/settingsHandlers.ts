@@ -7,6 +7,7 @@ import {
 } from '../../shared/constants';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
 import {
+  applyContentProtectionToAllWindows,
   parseLifecyclePreferences,
   readEffectiveLifecyclePreferences,
   readLifecyclePreferences,
@@ -326,6 +327,7 @@ export function registerAppLifecycleHandlers(): void {
         });
 
         writeLifecyclePreferences(next);
+        applyContentProtectionToAllWindows(next.contentProtection);
         syncLoginItemSettings(next);
         persistLifecyclePreferencesToDb(next);
 

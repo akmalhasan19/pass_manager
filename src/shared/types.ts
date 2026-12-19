@@ -197,6 +197,37 @@ export interface BulkOtpImportResult {
   errors: Array<{ index: number; title: string; reason: string }>;
 }
 
+// --- Fase 3 (v0.11.0): Bulk 2FA Export (otpauth-migration:// QR Batch) ---
+
+export interface BulkOtpExportRequest {
+  /** Re-authentication: the active vault's master password. */
+  masterPassword: string;
+  /** Item IDs to export. */
+  itemIds: string[];
+}
+
+export interface BulkOtpExportBatch {
+  batchIndex: number;
+  batchSize: number;
+  batchId: number;
+  accountCount: number;
+  /** `otpauth-migration://offline?data=...` URI. Never log or persist this. */
+  uri: string;
+}
+
+export interface BulkOtpExportSkippedEntry {
+  itemId: string;
+  title: string;
+  reason: 'item-not-found' | 'no-otp' | 'non-standard-period' | 'decrypt-failed';
+}
+
+export interface BulkOtpExportResult {
+  exportedCount: number;
+  skippedCount: number;
+  batches: BulkOtpExportBatch[];
+  skipped: BulkOtpExportSkippedEntry[];
+}
+
 // --- Opt-In Breached Password Audit (v0.2.0) ---
 
 export interface BreachedPasswordEntry {
@@ -408,6 +439,8 @@ export interface AppLifecyclePreferences {
   launchAtStartup: boolean;
   /** Bahasa UI aktif (default 'en'); non-sensitif agar aktif sejak Lock Screen. */
   locale: AppLocale;
+  /** Lindungi Main Window & Quick Picker dari screen capture / screen sharing (default: true). */
+  contentProtection: boolean;
 }
 
 // --- Fitur 5: Passphrase & Unified Generator (v0.4.0) ---

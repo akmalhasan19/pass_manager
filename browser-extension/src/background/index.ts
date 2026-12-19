@@ -47,6 +47,11 @@ import { logRequest } from '../shared/auditLog';
 import { checkRateLimit, resetAllRateLimits } from '../shared/rateLimiter';
 import { recordViolation, resetAllSuspicion, clearTabSuspicion } from '../shared/suspiciousActivity';
 import {
+  EMPTY_KEYBOARD_AUTOFILL_STATE,
+  runKeyboardAutofill,
+  type KeyboardAutofillState,
+} from '../shared/autofillShortcut';
+import {
   HandshakeMessageType,
   HostRequestType,
   ExtensionResponseType,
@@ -538,10 +543,106 @@ async function sendEncryptedRequest<T extends ExtensionResponse>(
 // ---------------------------------------------------------------------------
 
 interface UiActionMessage {
-  action?: 'openApp' | 'openSettings' | 'openAddItem' | 'autofillSuccess';
+  action?:
+    | 'openApp'
+    | 'openSettings'
+    | 'openAddItem'
+    | 'autofillSuccess'
+    | 'scheduleClipboardClear';
   route?: string;
   prefillUrl?: string;
   prefillTitle?: string;
+  seconds?: number;
+}
+
+let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Clear the clipboard in the active tab after the requested delay. */
+function scheduleBackgroundClipboardClear(seconds: number): void {
+  if (clipboardClearTimer) {
+    clearTimeout(clipboardClearTimer);
+  }
+  clipboardClearTimer = setTimeout(() => {
+    clipboardClearTimer = null;
+    void (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tabId = tabs[0]?.id;
+        if (tabId !== undefined) {
+          await chrome.tabs.sendMessage(tabId, { action: 'clearClipboard' });
+        }
+      } catch {
+        // Best-effort: the tab may have navigated or closed.
+      }
+    })();
+  }, seconds * 1000);
+}
+
+let keyboardAutofillState: KeyboardAutofillState = { ...EMPTY_KEYBOARD_AUTOFILL_STATE };
+
+async function sendToastToTab(tabId: number, message: string): Promise<void> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { action: 'showToast', message });
+  } catch {
+    // Content script may not be available on this page.
+  }
+}
+
+async function handleAutofillActiveTabCommand(): Promise<void> {
+  try {
+    const { state: nextState } = await runKeyboardAutofill(
+      {
+        getActiveTab: async () => {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          return tabs[0];
+        },
+        checkRateLimit: (tabId, key, config) => checkRateLimit(tabId, key, config),
+        showToast: (tabId, message) => sendToastToTab(tabId, message),
+        getMatchingItems: async (url) => {
+          if (!session.handshakeComplete) {
+            throw new Error('Handshake not complete');
+          }
+          const request: GetMatchingItemsRequest = {
+            type: HostRequestType.GET_MATCHING_ITEMS,
+            url,
+            requestId: generateRequestId(),
+            timestamp: currentTimestamp(),
+            protocolVersion: PROTOCOL_VERSION,
+          };
+          return sendEncryptedRequest<ExtensionResponse>(request);
+        },
+        getCredentials: async (itemId) => {
+          if (!session.handshakeComplete) {
+            throw new Error('Handshake not complete');
+          }
+          const request: GetCredentialsRequest = {
+            type: HostRequestType.GET_CREDENTIALS,
+            itemId,
+            includeOtp: true,
+            requestId: generateRequestId(),
+            timestamp: currentTimestamp(),
+            protocolVersion: PROTOCOL_VERSION,
+          };
+          return sendEncryptedRequest<ExtensionResponse>(request);
+        },
+        sendAutofill: async (tabId, payload) => {
+          await chrome.tabs.sendMessage(tabId, { action: 'autofill', ...payload });
+        },
+        pulseSuccess: () => pulseAutofillSuccess(),
+      },
+      keyboardAutofillState,
+    );
+    keyboardAutofillState = nextState;
+  } catch (error) {
+    console.error('[SecurePass] Keyboard autofill failed:', error);
+  }
+}
+
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command !== 'autofill-active-tab') return;
+    void handleAutofillActiveTabCommand();
+  });
 }
 
 chrome.runtime.onMessage.addListener(
@@ -599,6 +700,23 @@ async function handleContentMessage(
       type: ExtensionResponseType.CLIPBOARD_CONFIRMATION,
       field: 'password',
       clearAfterSeconds: 0,
+      requestId: generateRequestId(),
+      timestamp: currentTimestamp(),
+      protocolVersion: PROTOCOL_VERSION,
+    } as ExtensionResponse;
+  }
+
+  if (message.action === 'scheduleClipboardClear') {
+    const rawSeconds = (message as UiActionMessage).seconds;
+    const seconds =
+      typeof rawSeconds === 'number' && Number.isFinite(rawSeconds)
+        ? Math.min(300, Math.max(5, Math.floor(rawSeconds)))
+        : 45;
+    scheduleBackgroundClipboardClear(seconds);
+    return {
+      type: ExtensionResponseType.CLIPBOARD_CONFIRMATION,
+      field: 'password',
+      clearAfterSeconds: seconds,
       requestId: generateRequestId(),
       timestamp: currentTimestamp(),
       protocolVersion: PROTOCOL_VERSION,

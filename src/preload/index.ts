@@ -10,6 +10,7 @@ import type {
   VaultExternalChangeInfo,
   ItemDuplicateOptions,
   ExportScope,
+  BulkOtpExportRequest,
 } from '../shared/types';
 
 const api = {
@@ -330,6 +331,12 @@ const api = {
      * Secrets transit over IPC only; they are encrypted and wiped in main.
      */
     bulkImport: (request: unknown) => ipcRenderer.invoke(IPC_CHANNELS.OTP_BULK_IMPORT, request),
+    /**
+     * Bulk-export TOTP accounts as otpauth-migration:// QR batch URIs.
+     * Requires Master Password re-authentication; secrets are wiped in main.
+     */
+    bulkExport: (request: BulkOtpExportRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.OTP_BULK_EXPORT, request),
   },
 
   window: {

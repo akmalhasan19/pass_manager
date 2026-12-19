@@ -326,6 +326,77 @@
     .sync-dot.error {
       background: var(--danger);
     }
+
+    /* Ignored sites list */
+    .domain-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .domain-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      font-size: 12px;
+    }
+
+    .domain-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .domain-remove-btn,
+    .domain-clear-btn {
+      flex: 0 0 auto;
+      border: none;
+      border-radius: var(--radius);
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--bg-active);
+      color: var(--text-primary);
+    }
+
+    .domain-remove-btn:hover,
+    .domain-clear-btn:hover {
+      background: var(--border-color);
+    }
+
+    .domain-clear-btn {
+      margin-top: 6px;
+      color: var(--danger);
+    }
+
+    .domain-empty {
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 6px 0;
+    }
+
+    .section-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .section-count {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-transform: none;
+      letter-spacing: 0;
+    }
   </style>
 </head>
 <body>
@@ -379,6 +450,33 @@
         </div>
         <div class="setting-control">
           <div class="toggle on" id="autoCopyTotpToggle" role="switch" aria-checked="true" tabindex="0">
+            <div class="toggle-knob"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section" id="ignoredSitesSection">
+      <div class="section-header-row">
+        <div class="section-title">Ignored Sites (Never Save)</div>
+        <span class="section-count" id="neverSaveCount">0 sites</span>
+      </div>
+      <div class="domain-list" id="neverSaveList"></div>
+      <div class="domain-empty" id="neverSaveEmpty">No sites are currently ignored</div>
+      <button class="domain-clear-btn" id="neverSaveClearBtn" type="button">Clear All</button>
+    </div>
+
+    <div class="section">
+      <div class="section-title">Privacy</div>
+      <div class="setting-item">
+        <div>
+          <div class="setting-label">Load website icons (Google Favicon)</div>
+          <div class="setting-description">
+            When enabled, the hostnames of your saved sites are sent to Google's Favicon service to display website icons. Off by default so the extension never contacts third-party services.
+          </div>
+        </div>
+        <div class="setting-control">
+          <div class="toggle" id="externalFaviconsToggle" role="switch" aria-checked="false" tabindex="0">
             <div class="toggle-knob"></div>
           </div>
         </div>

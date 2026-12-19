@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import {
+  BULK_OTP_EXPORT_CONFIG,
   BULK_OTP_IMPORT_CONFIG,
   MAX_FIELD_LENGTHS,
   OTP_BATCH_MAX_ITEMS,
@@ -12,15 +13,22 @@ import { secureClear, secureClearString } from '../../shared/secureMemory';
 import type {
   AuthenticatorItemSummary,
   BatchOtpCodeEntry,
+  BulkOtpExportRequest,
+  BulkOtpExportResult,
+  BulkOtpExportSkippedEntry,
   BulkOtpImportEntry,
   BulkOtpImportRequest,
   BulkOtpImportResult,
   TotpConfig,
 } from '../../shared/types';
+import {
+  encodeOtpauthMigrationBatches,
+  type OtpMigrationExportInput,
+} from '../../shared/parseOtpauthMigration';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { FolderRepository } from '../database/repositories/FolderRepository';
 import { isDatabaseOpen, getDatabase, saveDatabase } from '../database/connection';
-import { getMasterKey } from './authHandlers';
+import { getMasterKey, verifyActiveVaultMasterPassword } from './authHandlers';
 import { decryptString, encryptString } from '../crypto/encryption';
 import { sanitizeField, sanitizeTotpConfig } from '../../shared/validation';
 import { upsertIndexedItem } from '../services/searchIndexService';
@@ -561,6 +569,142 @@ export function registerOtpHandlers(): void {
         if (typeof entry?.secret === 'string') {
           secureClearString(entry.secret);
         }
+      }
+    }
+  });
+
+  /**
+   * OTP_BULK_EXPORT: Export TOTP accounts as otpauth-migration:// QR batches.
+   *
+   * SECURITY:
+   * - Requires Master Password re-authentication via
+   *   verifyActiveVaultMasterPassword() before any OTP secret is decrypted.
+   * - Secrets are decrypted transiently and every secret string, decryption
+   *   buffer, and the Master Password are wiped in `finally`.
+   * - Never logs secrets, URIs, or the Master Password — only counts.
+   */
+  ipcMain.handle(IPC_CHANNELS.OTP_BULK_EXPORT, async (_event, payload: unknown) => {
+    const request = (payload && typeof payload === 'object' ? payload : {}) as BulkOtpExportRequest;
+    const exportEntries: OtpMigrationExportInput[] = [];
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+
+      const activeDek = getMasterKey();
+      if (!activeDek) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+
+      const rawIds = (request as { itemIds?: unknown }).itemIds;
+      if (!Array.isArray(rawIds)) {
+        return { success: false, error: 'Item IDs must be an array.' };
+      }
+      if (rawIds.length === 0) {
+        return { success: false, error: 'Select at least one item to export.' };
+      }
+
+      const ids: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of rawIds) {
+        if (typeof raw !== 'string') {
+          return { success: false, error: 'Item IDs must be strings.' };
+        }
+        try {
+          assertValidId(raw, 'item');
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Invalid item ID.',
+          };
+        }
+        if (!seen.has(raw)) {
+          seen.add(raw);
+          ids.push(raw);
+        }
+      }
+
+      if (ids.length > BULK_OTP_EXPORT_CONFIG.MAX_ENTRIES_PER_EXPORT) {
+        return {
+          success: false,
+          error: `At most ${BULK_OTP_EXPORT_CONFIG.MAX_ENTRIES_PER_EXPORT} items can be exported at once.`,
+        };
+      }
+
+      const masterPassword =
+        typeof request.masterPassword === 'string' ? request.masterPassword : '';
+      const verification = await verifyActiveVaultMasterPassword(masterPassword);
+      if (!verification.valid) {
+        return {
+          success: false,
+          error: verification.error ?? 'Invalid current master password.',
+          ...(verification.retryAfterMs !== undefined
+            ? { throttled: true, retryAfterMs: verification.retryAfterMs }
+            : {}),
+        };
+      }
+
+      const skipped: BulkOtpExportSkippedEntry[] = [];
+      for (const itemId of ids) {
+        const item = itemRepo.getById(itemId);
+        if (!item) {
+          skipped.push({ itemId, title: '', reason: 'item-not-found' });
+          continue;
+        }
+        if (!item.otpSecretEncrypted) {
+          skipped.push({ itemId, title: item.title, reason: 'no-otp' });
+          continue;
+        }
+        if ((item.otpPeriod || OTP_DEFAULTS.PERIOD) !== 30) {
+          skipped.push({ itemId, title: item.title, reason: 'non-standard-period' });
+          continue;
+        }
+
+        const secretBuf = Buffer.from(item.otpSecretEncrypted as unknown as ArrayBuffer);
+        let secret = '';
+        try {
+          secret = decryptString(secretBuf, activeDek);
+          if (!secret) {
+            skipped.push({ itemId, title: item.title, reason: 'decrypt-failed' });
+            continue;
+          }
+          const algorithm: 'SHA1' | 'SHA256' | 'SHA512' =
+            item.otpAlgorithm === 'SHA256' || item.otpAlgorithm === 'SHA512'
+              ? item.otpAlgorithm
+              : 'SHA1';
+          const digits: 6 | 8 = item.otpDigits === 8 ? 8 : 6;
+          const issuer = item.title || 'SecurePass';
+          const name = item.username ? `${issuer}:${item.username}` : issuer;
+          exportEntries.push({ secret, name, issuer, algorithm, digits });
+        } catch {
+          skipped.push({ itemId, title: item.title, reason: 'decrypt-failed' });
+          secret = secureClearString(secret);
+        } finally {
+          // SECURITY: Wipe sensitive material before leaving scope
+          secureClear(secretBuf);
+        }
+      }
+
+      const batches = encodeOtpauthMigrationBatches(exportEntries);
+      const data: BulkOtpExportResult = {
+        exportedCount: exportEntries.length,
+        skippedCount: skipped.length,
+        batches,
+        skipped,
+      };
+      return { success: true, data };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    } finally {
+      // SECURITY: Wipe sensitive material before leaving scope
+      for (const entry of exportEntries) {
+        entry.secret = secureClearString(entry.secret);
+      }
+      if (request && typeof request.masterPassword === 'string') {
+        request.masterPassword = secureClearString(request.masterPassword);
       }
     }
   });

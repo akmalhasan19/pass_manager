@@ -10,6 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Anti-Screen-Capture Protection, Extension UX & Privacy Parity, and Bulk 2FA Export (v0.11.0)
+
+- **Anti-Screen-Capture & Shoulder-Surfing Protection (`setContentProtection`)**:
+  - New app-level `contentProtection` preference (default `true`, stored in `{userData}/app-preferences.json`, backward-compatible parsing for legacy files) drives Electron's `setContentProtection()` on the main window (before `show()`, covering the Lock Screen) and the Quick Picker overlay, with `isDestroyed()` guards and best-effort `try/catch` for Linux compositors. Toggling **Block Screen Capture & Screenshots** in Settings → Security applies live to all windows without restart; the `SECURE_PASS_DISABLE_CONTENT_PROTECTION=1` override is dev/test only.
+- **Browser Extension UX & Privacy**:
+  - New shared `neverSaveDomains` module powers the content script and a Settings "Ignored Sites (Never Save)" manager (counter, per-domain Remove, Clear All, empty state); `chrome.storage.onChanged` syncs removals live to open tabs. Native Messaging Protocol v1 unchanged.
+  - Keyboard shortcut autofill (`autofill-active-tab`, `Alt+Shift+L` / macOS `Command+Shift+Y`): URL + rate-limit validation, multi-account cycling on repeat presses within 2000 ms, anti-phishing `checkMultiDomainMatch()`, `GET_CREDENTIALS { includeOtp: true }`, toast feedback for locked/no-match states, and `secureClearString()` wipes in `finally`.
+  - Favicon privacy is opt-in (`enableExternalFavicons`, default `false`): no domain leaks to Google's Favicon API unless enabled; local monogram fallback otherwise. Generator copies now auto-clear the clipboard per preference (background-alarm delegation when the popup closes early) and show the clear duration in the toast.
+- **Bulk 2FA Export (`otpauth-migration://` QR Batch)**:
+  - Zero-dependency Protobuf encoder (`ProtobufWriter` + RFC 4648 Base32 decoder) in `src/shared/parseOtpauthMigration.ts`: one shared 31-bit `batchId` per export, batches of 10 accounts (max 200), secret/payload bytes zero-filled immediately after encoding.
+  - New `otp:bulkExport` handler: Master Password re-authentication via the extracted (throttled, envelope + legacy KDF) `verifyActiveVaultMasterPassword()`, explicit `skipped[]` reasons for missing/non-standard-period TOTP, transient decryption under the active DEK, and deterministic `secureClear()`/`secureClearString()` wipes in `finally`; only counts are ever logged.
+  - New `BulkOtpExportModal` (Select accounts → Re-auth → Scan QR batches) opened from the Authenticator Hub **Export 2FA** button: QR codes rendered locally **blurred by default** with Reveal, batch navigation, account labels, and secure-clipboard Copy URI; all secret-bearing state wiped on close/unmount/vault lock.
+- **Invariants & verification**: zero schema migration (`schema_version` stays 6), zero new dependencies, Native Messaging Protocol v1 untouched, 100% EN/ID i18n parity, zero sensitive logging. Verified by unit/integration suites (incl. `appLifecycleService`, `parseOtpauthMigration` round-trips, bulk-export handler tests, cross-vault export→import round-trip, `localeParity`), the new Playwright suite `v11-content-protection-and-bulk-2fa-export.spec.ts` (toggle default-on + persistence across restart; wrong-password rejection → blurred QR → reveal → DOM wipe), full desktop quality gate (typecheck/lint/format/unit/E2E), and the browser-extension test/build pipeline (Chrome/Firefox/Edge). Design document marked `Implemented`.
+
 #### Extension Deep-Link Focus, In-App Auto-Update UI, Quick Picker Custom Fields & Bulk 2FA Import (v0.10.0)
 
 - **Extension ↔ Desktop App Bi-Directional Focus & Deep-Link (`FOCUS_APP`)**:

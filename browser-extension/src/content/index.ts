@@ -51,6 +51,12 @@ import {
   type DomainMatchResult,
 } from '../shared/anti-phishing';
 import { secureClearString } from '../shared/secureMemory';
+import {
+  NEVER_SAVE_DOMAINS_KEY,
+  addNeverSaveDomain,
+  getNeverSaveDomains,
+  normalizeDomainForBlocklist,
+} from '../shared/neverSaveDomains';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -74,9 +80,6 @@ const SCAN_DEBOUNCE_MS = 300;
 
 /** Delay before initial scan after DOMContentLoaded (ms). */
 const INITIAL_SCAN_DELAY_MS = 500;
-
-/** Storage key for domains where save prompts are disabled. */
-const NEVER_SAVE_DOMAINS_KEY = 'neverSaveDomains';
 
 /** Storage keys used by the app/extension for language preference. */
 const LANGUAGE_STORAGE_KEYS = ['language', 'locale', 'securepassLanguage'];
@@ -116,6 +119,7 @@ let extensionPreferences: ExtensionPreferences = {
   clipboardClearAfterSeconds: 45,
   defaultItemClickAction: 'autofill',
   autoCopyTotpOnAutofill: true,
+  enableExternalFavicons: false,
 };
 
 type PromptLanguage = 'en' | 'id';
@@ -823,13 +827,7 @@ function renderSavePromptBar(
   neverBtn.textContent = copy.neverButton;
   neverBtn.addEventListener('click', () => {
     neverSaveDomains.add(domain);
-    chrome.storage.local.get(NEVER_SAVE_DOMAINS_KEY, (data) => {
-      const stored: string[] = data[NEVER_SAVE_DOMAINS_KEY] || [];
-      if (!stored.includes(domain)) {
-        stored.push(domain);
-        chrome.storage.local.set({ [NEVER_SAVE_DOMAINS_KEY]: stored });
-      }
-    });
+    void addNeverSaveDomain(domain);
     removePromptBar();
   });
   actions.appendChild(neverBtn);
@@ -982,13 +980,7 @@ function renderUpdatePromptBar(
   neverBtn.textContent = copy.neverButton;
   neverBtn.addEventListener('click', () => {
     neverSaveDomains.add(domain);
-    chrome.storage.local.get(NEVER_SAVE_DOMAINS_KEY, (data) => {
-      const stored: string[] = data[NEVER_SAVE_DOMAINS_KEY] || [];
-      if (!stored.includes(domain)) {
-        stored.push(domain);
-        chrome.storage.local.set({ [NEVER_SAVE_DOMAINS_KEY]: stored });
-      }
-    });
+    void addNeverSaveDomain(domain);
     removePromptBar();
   });
   actions.appendChild(neverBtn);
@@ -1187,6 +1179,19 @@ function setupPreferenceListener(): void {
     const preferenceChange = changes[EXTENSION_PREFERENCES_KEY];
     if (preferenceChange?.newValue) {
       extensionPreferences = normalizeExtensionPreferences(preferenceChange.newValue);
+    }
+
+    // Live sync with the Settings page blocklist manager.
+    if (changes[NEVER_SAVE_DOMAINS_KEY]) {
+      neverSaveDomains.clear();
+      const stored = changes[NEVER_SAVE_DOMAINS_KEY].newValue;
+      if (Array.isArray(stored)) {
+        for (const domain of stored) {
+          if (typeof domain !== 'string') continue;
+          const normalized = normalizeDomainForBlocklist(domain);
+          if (normalized) neverSaveDomains.add(normalized);
+        }
+      }
     }
 
     for (const key of LANGUAGE_STORAGE_KEYS) {
@@ -1588,6 +1593,64 @@ function isLoginIframe(): boolean {
 // Event listeners
 // ---------------------------------------------------------------------------
 
+interface BackgroundActionMessage {
+  action?: 'showToast' | 'autofill' | 'clearClipboard';
+  message?: string;
+  username?: string;
+  password?: string;
+  otp?: string;
+}
+
+function setupRuntimeMessageListener(): void {
+  chrome.runtime.onMessage?.addListener?.((rawMessage: unknown, _sender, sendResponse) => {
+    if (!rawMessage || typeof rawMessage !== 'object') return false;
+    const message = rawMessage as BackgroundActionMessage;
+
+    if (message.action === 'showToast') {
+      if (typeof message.message === 'string' && message.message.length > 0) {
+        showTemporaryToast(message.message);
+      }
+      sendResponse({ success: true });
+      return false;
+    }
+
+    if (message.action === 'autofill') {
+      let password = typeof message.password === 'string' ? message.password : '';
+      let otp = typeof message.otp === 'string' ? message.otp : '';
+      const username = typeof message.username === 'string' ? message.username : '';
+      try {
+        const form = detectBestLoginForm(document);
+        if (form) {
+          if (form.usernameField && username) {
+            setFieldValue(form.usernameField.element, username);
+          }
+          if (form.passwordField && password) {
+            setFieldValue(form.passwordField.element, password);
+          }
+          const hasOtpField = !!form.otpField || (form.otpInputs?.length ?? 0) > 0;
+          if (hasOtpField && otp) {
+            fillOtpCode(form, otp);
+          }
+        }
+      } finally {
+        // SECURITY: Wipe sensitive material before leaving scope
+        password = secureClearString(password);
+        otp = secureClearString(otp);
+      }
+      sendResponse({ success: true });
+      return false;
+    }
+
+    if (message.action === 'clearClipboard') {
+      navigator.clipboard?.writeText('').catch(() => {});
+      sendResponse({ success: true });
+      return false;
+    }
+
+    return false;
+  });
+}
+
 function setupEventListeners(): void {
   document.addEventListener('focusin', (event) => {
     const target = event.target;
@@ -1832,13 +1895,17 @@ async function initialize(): Promise<void> {
   await loadExtensionPreferences();
   loadPromptLanguage();
   setupPreferenceListener();
+  setupRuntimeMessageListener();
 
-  chrome.storage.local.get(NEVER_SAVE_DOMAINS_KEY, (data) => {
-    const stored: string[] = data[NEVER_SAVE_DOMAINS_KEY] || [];
-    for (const domain of stored) {
-      neverSaveDomains.add(domain);
-    }
-  });
+  getNeverSaveDomains()
+    .then((stored) => {
+      for (const domain of stored) {
+        neverSaveDomains.add(domain);
+      }
+    })
+    .catch(() => {
+      // Best-effort: empty blocklist on storage failure.
+    });
 
   setupMutationObserver();
   setupEventListeners();

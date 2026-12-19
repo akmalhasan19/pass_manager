@@ -26,6 +26,11 @@ import {
 } from '../shared/protocol';
 import { generatePassword, generatePassphrase } from '@app-shared/passwordGenerator';
 import {
+  getFaviconUrl as resolveFaviconUrl,
+  getMonogram,
+  getMonogramColor,
+} from '../shared/favicon';
+import {
   getExtensionPreferences,
   type ExtensionPreferences,
 } from '../shared/preferences';
@@ -87,12 +92,17 @@ function showToast(message: string, durationMs = 2500): void {
 }
 
 function getFaviconUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(parsed.hostname)}&sz=32`;
-  } catch {
-    return '';
+  return resolveFaviconUrl(url, currentPreferences?.enableExternalFavicons === true);
+}
+
+function renderFaviconHtml(url: string, title?: string): string {
+  const faviconSrc = getFaviconUrl(url);
+  if (faviconSrc) {
+    return `<img src="${escapeHtml(faviconSrc)}" alt="" />`;
   }
+  const monogram = getMonogram(url, title);
+  const color = getMonogramColor(url);
+  return `<span class="favicon-fallback" aria-hidden="true" style="background:${escapeHtml(color)}">${escapeHtml(monogram)}</span>`;
 }
 
 function getDisplayDomain(url: string): string {
@@ -130,6 +140,11 @@ function setMatchCount(count: number): void {
 }
 
 async function fetchMatchingItems(): Promise<void> {
+  try {
+    currentPreferences = await getExtensionPreferences();
+  } catch {
+    // Keep privacy-first defaults if storage is unavailable.
+  }
   setConnectionStatus('connecting', 'Connecting...');
   setVaultName('Checking vault...');
   searchWrapper.style.display = 'none';
@@ -375,10 +390,7 @@ function createItemRow(item: EncryptedCredentialItem): HTMLElement {
   itemEl.className = 'credential-item';
   itemEl.dataset.id = item.id;
 
-  const faviconSrc = getFaviconUrl(item.url);
-  const faviconHtml = faviconSrc
-    ? `<img src="${escapeHtml(faviconSrc)}" alt="" />`
-    : '<span class="favicon-fallback" aria-hidden="true">SP</span>';
+  const faviconHtml = renderFaviconHtml(item.url, item.title);
   const otpBadge = item.otpCode ? '<span class="otp-badge">OTP</span>' : '';
 
   itemEl.innerHTML = `
@@ -678,10 +690,7 @@ function renderVaultSearchResults(items: SearchItemMetadata[]): void {
     row.className = 'credential-item';
     row.dataset.id = item.id;
 
-    const faviconSrc = getFaviconUrl(item.url);
-    const faviconHtml = faviconSrc
-      ? `<img src="${escapeHtml(faviconSrc)}" alt="" />`
-      : '<span class="favicon-fallback" aria-hidden="true">SP</span>';
+    const faviconHtml = renderFaviconHtml(item.url, item.title);
 
     row.innerHTML = `
       <div class="credential-favicon">${faviconHtml}</div>
@@ -755,6 +764,21 @@ genRegenerateBtn.addEventListener('click', () => {
   refreshGenerator();
 });
 
+function scheduleGeneratorClipboardClear(seconds: number): void {
+  // Delegate to the background service worker so the clear still happens if
+  // the popup closes before the timer expires.
+  try {
+    void chrome.runtime
+      .sendMessage({ action: 'scheduleClipboardClear', seconds })
+      .catch(() => {});
+  } catch {
+    // Ignore messaging failures; local fallback timer still runs.
+  }
+  setTimeout(() => {
+    navigator.clipboard?.writeText('').catch(() => {});
+  }, seconds * 1000);
+}
+
 genCopyBtn.addEventListener('click', () => {
   const value = generatorOutput.value;
   if (!value) {
@@ -762,8 +786,25 @@ genCopyBtn.addEventListener('click', () => {
     return;
   }
   navigator.clipboard
-    .writeText(generatorOutput.value)
-    .then(() => showToast('Copied!'))
+    .writeText(value)
+    .then(async () => {
+      let preferences = currentPreferences;
+      if (!preferences) {
+        try {
+          preferences = await getExtensionPreferences();
+          currentPreferences = preferences;
+        } catch {
+          preferences = null;
+        }
+      }
+      if (preferences?.clearClipboardAfterCopy) {
+        const seconds = preferences.clipboardClearAfterSeconds;
+        scheduleGeneratorClipboardClear(seconds);
+        showToast(`Copied! Will clear in ${seconds}s`);
+      } else {
+        showToast('Copied!');
+      }
+    })
     .catch(() => showToast('Copy failed. Select the value and copy manually.'));
 });
 

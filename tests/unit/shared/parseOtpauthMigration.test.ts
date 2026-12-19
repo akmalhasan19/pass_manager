@@ -8,8 +8,14 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseOtpauthMigrationUri, isOtpauthMigrationUri } from '@shared/parseOtpauthMigration';
-import { BULK_OTP_IMPORT_CONFIG } from '@shared/constants';
+import {
+  parseOtpauthMigrationUri,
+  isOtpauthMigrationUri,
+  encodeOtpauthMigrationBatches,
+  decodeBase32,
+  type OtpMigrationExportInput,
+} from '@shared/parseOtpauthMigration';
+import { BULK_OTP_EXPORT_CONFIG, BULK_OTP_IMPORT_CONFIG } from '@shared/constants';
 
 // ---------------------------------------------------------------------------
 // Minimal Protobuf wire-format encoder (test-only fixture builder)
@@ -379,5 +385,202 @@ describe('isOtpauthMigrationUri', () => {
     expect(isOtpauthMigrationUri('  otpauth-migration://offline?data=x  ')).toBe(true);
     expect(isOtpauthMigrationUri('otpauth://totp/X?secret=Y')).toBe(false);
     expect(isOtpauthMigrationUri('')).toBe(false);
+  });
+});
+
+describe('decodeBase32', () => {
+  it('decodes RFC 4648 Base32, tolerating whitespace, padding, and lowercase', () => {
+    expect(Array.from(decodeBase32(base32NoPadding(SECRET_A)))).toEqual(Array.from(SECRET_A));
+    expect(Array.from(decodeBase32(base32NoPadding(SECRET_B).toLowerCase()))).toEqual(
+      Array.from(SECRET_B),
+    );
+    const padded = `${base32NoPadding(SECRET_C)}======`;
+    expect(Array.from(decodeBase32(padded.replace(/(.{4})/g, '$1 ')))).toEqual(
+      Array.from(SECRET_C),
+    );
+    expect(Array.from(decodeBase32(''))).toEqual([]);
+  });
+
+  it('throws on invalid Base32 characters', () => {
+    expect(() => decodeBase32('JBSWY3DP1!!!')).toThrow();
+    expect(() => decodeBase32('0189')).toThrow();
+  });
+});
+
+describe('encodeOtpauthMigrationBatches (round-trip)', () => {
+  const makeEntries = (count: number): OtpMigrationExportInput[] =>
+    Array.from({ length: count }, (_, i) => ({
+      secret: base32NoPadding(new Uint8Array([i + 1, (i * 7) & 0xff, (i * 13) & 0xff, 0xab])),
+      name: `GitHub:user${i}@example.com`,
+      issuer: 'GitHub',
+      algorithm: 'SHA1',
+      digits: 6,
+    }));
+
+  it('returns an empty array for zero entries', () => {
+    expect(encodeOtpauthMigrationBatches([])).toEqual([]);
+  });
+
+  it('round-trips a single account', () => {
+    const entries: OtpMigrationExportInput[] = [
+      {
+        secret: base32NoPadding(SECRET_A),
+        name: 'GitHub:alice@example.com',
+        issuer: 'GitHub',
+        algorithm: 'SHA1',
+        digits: 6,
+      },
+    ];
+    const batches = encodeOtpauthMigrationBatches(entries);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].batchIndex).toBe(0);
+    expect(batches[0].batchSize).toBe(1);
+    expect(batches[0].accountCount).toBe(1);
+    expect(batches[0].batchId).toBeGreaterThanOrEqual(0);
+    expect(batches[0].batchId).toBeLessThanOrEqual(0x7fffffff);
+    expect(isOtpauthMigrationUri(batches[0].uri)).toBe(true);
+
+    const parsed = parseOtpauthMigrationUri(batches[0].uri)!;
+    expect(parsed).not.toBeNull();
+    expect(parsed.version).toBe(1);
+    expect(parsed.batchSize).toBe(1);
+    expect(parsed.batchIndex).toBe(0);
+    expect(parsed.batchId).toBe(batches[0].batchId);
+    expect(parsed.entries).toHaveLength(1);
+    expect(parsed.entries[0]).toMatchObject({
+      supported: true,
+      issuer: 'GitHub',
+      account: 'alice@example.com',
+      algorithm: 'SHA1',
+      digits: 6,
+      type: 'totp',
+      secret: base32NoPadding(SECRET_A),
+    });
+  });
+
+  it('round-trips 10 accounts as a single default batch', () => {
+    const entries = makeEntries(BULK_OTP_EXPORT_CONFIG.ACCOUNTS_PER_QR_BATCH);
+    const batches = encodeOtpauthMigrationBatches(entries);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].accountCount).toBe(10);
+    const parsed = parseOtpauthMigrationUri(batches[0].uri)!;
+    expect(parsed.entries).toHaveLength(10);
+    expect(parsed.entries.every((e) => e.supported)).toBe(true);
+    expect(parsed.entries.map((e) => e.secret)).toEqual(entries.map((e) => e.secret));
+  });
+
+  it('splits 23 accounts into 3 batches sharing one batchId', () => {
+    const entries = makeEntries(23);
+    const batches = encodeOtpauthMigrationBatches(entries);
+    expect(batches).toHaveLength(3);
+    const batchId = batches[0].batchId;
+    expect(new Set(batches.map((b) => b.batchId)).size).toBe(1);
+    expect(batches.map((b) => b.batchIndex)).toEqual([0, 1, 2]);
+    expect(batches.map((b) => b.batchSize)).toEqual([3, 3, 3]);
+    expect(batches.map((b) => b.accountCount)).toEqual([10, 10, 3]);
+
+    const collected: OtpMigrationExportInput[] = [];
+    for (const batch of batches) {
+      const parsed = parseOtpauthMigrationUri(batch.uri)!;
+      expect(parsed).not.toBeNull();
+      expect(parsed.batchId).toBe(batchId);
+      expect(parsed.batchSize).toBe(3);
+      expect(parsed.batchIndex).toBe(batch.batchIndex);
+      expect(parsed.entries).toHaveLength(batch.accountCount);
+      for (const entry of parsed.entries) {
+        collected.push({
+          secret: entry.secret,
+          name: `${entry.issuer}:${entry.account}`,
+          issuer: entry.issuer,
+          algorithm: entry.algorithm,
+          digits: entry.digits,
+        });
+      }
+    }
+    expect(collected).toHaveLength(23);
+    expect(collected.map((e) => e.secret)).toEqual(entries.map((e) => e.secret));
+    expect(collected.map((e) => e.name)).toEqual(entries.map((e) => e.name));
+  });
+
+  it('preserves SHA1/SHA256/SHA512 and 6/8 digits', () => {
+    const entries: OtpMigrationExportInput[] = [
+      {
+        secret: base32NoPadding(SECRET_A),
+        name: 'A:one',
+        issuer: 'A',
+        algorithm: 'SHA1',
+        digits: 6,
+      },
+      {
+        secret: base32NoPadding(SECRET_B),
+        name: 'B:two',
+        issuer: 'B',
+        algorithm: 'SHA256',
+        digits: 8,
+      },
+      {
+        secret: base32NoPadding(SECRET_C),
+        name: 'C:three',
+        issuer: 'C',
+        algorithm: 'SHA512',
+        digits: 8,
+      },
+    ];
+    const [batch] = encodeOtpauthMigrationBatches(entries);
+    const parsed = parseOtpauthMigrationUri(batch.uri)!;
+    expect(parsed.entries.map((e) => e.algorithm)).toEqual(['SHA1', 'SHA256', 'SHA512']);
+    expect(parsed.entries.map((e) => e.digits)).toEqual([6, 8, 8]);
+    expect(parsed.entries.map((e) => e.secret)).toEqual(entries.map((e) => e.secret));
+  });
+
+  it('preserves Unicode names and issuers', () => {
+    const entries: OtpMigrationExportInput[] = [
+      {
+        secret: base32NoPadding(SECRET_A),
+        name: 'بريد:مستخدم@example.com',
+        issuer: 'بريد إلكتروني 🔐',
+        algorithm: 'SHA1',
+        digits: 6,
+      },
+      {
+        secret: base32NoPadding(SECRET_B),
+        name: 'Google:用户@例子.测试',
+        issuer: 'Google 日本語',
+        algorithm: 'SHA1',
+        digits: 6,
+      },
+    ];
+    const [batch] = encodeOtpauthMigrationBatches(entries);
+    const parsed = parseOtpauthMigrationUri(batch.uri)!;
+    expect(parsed.entries).toHaveLength(2);
+    expect(parsed.entries[0].issuer).toBe('بريد إلكتروني 🔐');
+    expect(parsed.entries[0].account).toBe('مستخدم@example.com');
+    expect(parsed.entries[1].issuer).toBe('Google 日本語');
+    expect(parsed.entries[1].account).toBe('用户@例子.测试');
+  });
+
+  it('honors explicit accountsPerBatch and batchId options', () => {
+    const entries = makeEntries(5);
+    const batches = encodeOtpauthMigrationBatches(entries, {
+      accountsPerBatch: 2,
+      batchId: 12345,
+    });
+    expect(batches.map((b) => b.accountCount)).toEqual([2, 2, 1]);
+    expect(batches.every((b) => b.batchId === 12345)).toBe(true);
+    expect(batches.map((b) => parseOtpauthMigrationUri(b.uri)!.batchSize)).toEqual([3, 3, 3]);
+  });
+
+  it('throws when an entry contains an invalid Base32 secret', () => {
+    expect(() =>
+      encodeOtpauthMigrationBatches([
+        {
+          secret: 'not-base32-0189!',
+          name: 'Bad',
+          issuer: 'Bad',
+          algorithm: 'SHA1',
+          digits: 6,
+        },
+      ]),
+    ).toThrow();
   });
 });

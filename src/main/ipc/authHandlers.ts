@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import { existsSync, unlinkSync, copyFileSync, readFileSync } from 'node:fs';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { secureClear } from '../../shared/secureMemory';
+import { secureClear, secureClearString } from '../../shared/secureMemory';
 import type { AuthMetadata, RecoveryKeySlot, WrappedKeySlot } from '../../shared/types';
 import { KDF_VERSION } from '../../shared/constants';
 import {
@@ -291,6 +291,122 @@ async function deriveKekFromMasterSlot(
 ): Promise<Buffer> {
   const salt = Buffer.from(slot.salt, 'base64');
   return deriveMasterKey(masterPassword, salt, slot.kdfParams);
+}
+
+/**
+ * Re-verify the active vault's Master Password (used by sensitive actions
+ * such as recovery-key generation and bulk 2FA export).
+ *
+ * SECURITY:
+ * - Shares the unlock throttle bucket so this path cannot be used to
+ *   brute-force the Master Password.
+ * - Supports both `masterKeySlot` (Envelope Encryption) and legacy KDF
+ *   metadata, and confirms the unwrapped DEK matches the active session DEK.
+ * - Wipes `kek`, `verifiedDek`, and `masterPassword` in `finally`.
+ */
+export async function verifyActiveVaultMasterPassword(
+  masterPassword: string,
+): Promise<{ valid: boolean; error?: string; retryAfterMs?: number }> {
+  let password = typeof masterPassword === 'string' ? masterPassword : '';
+  try {
+    const vaultId = activeVaultId;
+    const dek = activeDek;
+    if (!vaultId || !dek) {
+      return { valid: false, error: 'No vault is currently unlocked.' };
+    }
+    if (!password) {
+      return { valid: false, error: 'Current master password is required.' };
+    }
+
+    const throttleStatus = checkThrottle(vaultId);
+    if (throttleStatus.isThrottled) {
+      return {
+        valid: false,
+        error: 'Too many failed attempts. Please try again later.',
+        retryAfterMs: throttleStatus.retryAfterMs,
+      };
+    }
+
+    let authMetadata: AuthMetadata;
+    try {
+      authMetadata = readVaultAuthMetadata(vaultId);
+    } catch (error) {
+      return {
+        valid: false,
+        error: `Failed to read vault authentication data: ${error instanceof Error ? error.message : 'Unknown error'}. The vault may be corrupt.`,
+      };
+    }
+
+    let valid = false;
+    let kek: Buffer | null = null;
+    let verifiedDek: Buffer | null = null;
+    try {
+      if (authMetadata.masterKeySlot) {
+        try {
+          kek = await deriveKekFromMasterSlot(password, authMetadata.masterKeySlot);
+          verifiedDek = unwrapDek(
+            authMetadata.masterKeySlot.wrappedDek,
+            kek,
+            masterSlotAad(vaultId),
+          );
+          valid = verifiedDek.equals(dek);
+        } catch {
+          valid = false;
+        } finally {
+          // SECURITY: Wipe sensitive material before leaving scope
+          secureClear(kek);
+          secureClear(verifiedDek);
+          kek = null;
+          verifiedDek = null;
+        }
+      } else {
+        const kdfParams = effectiveKdfParamsFromMetadata(authMetadata);
+        if (!kdfParams) {
+          return {
+            valid: false,
+            error:
+              'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
+          };
+        }
+        if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
+          return {
+            valid: false,
+            error:
+              'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
+          };
+        }
+        const legacyKey = await deriveMasterKey(password, authMetadata.salt, kdfParams);
+        try {
+          const matchesHash = verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash);
+          const matchesSession = legacyKey.equals(dek);
+          valid = matchesHash && matchesSession;
+        } finally {
+          // SECURITY: Wipe sensitive material before leaving scope
+          secureClear(legacyKey);
+        }
+      }
+    } finally {
+      // SECURITY: Wipe sensitive material before leaving scope
+      secureClear(kek);
+      secureClear(verifiedDek);
+    }
+
+    if (!valid) {
+      const failure = recordFailure(vaultId);
+      return {
+        valid: false,
+        error: 'Invalid current master password.',
+        ...(failure.retryAfterMs > 0 ? { retryAfterMs: failure.retryAfterMs } : {}),
+      };
+    }
+
+    resetThrottle(vaultId);
+    return { valid: true };
+  } finally {
+    // SECURITY: Wipe sensitive material before leaving scope
+    password = secureClearString(password);
+    masterPassword = secureClearString(masterPassword);
+  }
 }
 
 /**
@@ -1500,6 +1616,16 @@ export function registerAuthHandlers(): void {
       if (!password) {
         return { success: false, error: 'Current master password is required.' };
       }
+      const verification = await verifyActiveVaultMasterPassword(password);
+      if (!verification.valid) {
+        return {
+          success: false,
+          error: verification.error ?? 'Invalid current master password.',
+          ...(verification.retryAfterMs !== undefined
+            ? { throttled: true, retryAfterMs: verification.retryAfterMs }
+            : {}),
+        };
+      }
       let authMetadata: AuthMetadata;
       try {
         authMetadata = readVaultAuthMetadata(vaultId);
@@ -1508,50 +1634,6 @@ export function registerAuthHandlers(): void {
           success: false,
           error: `Failed to read vault authentication data: ${error instanceof Error ? error.message : 'Unknown error'}. The vault may be corrupt.`,
         };
-      }
-      if (authMetadata.masterKeySlot) {
-        let kek: Buffer | null = null;
-        let verifiedDek: Buffer | null = null;
-        try {
-          kek = await deriveKekFromMasterSlot(password, authMetadata.masterKeySlot);
-          verifiedDek = unwrapDek(
-            authMetadata.masterKeySlot.wrappedDek,
-            kek,
-            masterSlotAad(vaultId),
-          );
-        } catch {
-          return { success: false, error: 'Invalid current master password.' };
-        } finally {
-          secureClear(kek);
-        }
-        const matchesSession = verifiedDek?.equals(dek) ?? false;
-        secureClear(verifiedDek);
-        if (!matchesSession) {
-          return { success: false, error: 'Invalid current master password.' };
-        }
-      } else {
-        const kdfParams = effectiveKdfParamsFromMetadata(authMetadata);
-        if (!kdfParams) {
-          return {
-            success: false,
-            error:
-              'Vault authentication data is corrupt: invalid PBKDF2 iterations count. Please restore from backup or contact support.',
-          };
-        }
-        if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
-          return {
-            success: false,
-            error:
-              'Vault authentication data is corrupt: invalid salt. Please restore from backup or contact support.',
-          };
-        }
-        const legacyKey = await deriveMasterKey(password, authMetadata.salt, kdfParams);
-        const matchesHash = verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash);
-        const matchesSession = legacyKey.equals(dek);
-        secureClear(legacyKey);
-        if (!matchesHash || !matchesSession) {
-          return { success: false, error: 'Invalid current master password.' };
-        }
       }
       const generated = generateFormattedRecoveryKey();
       const rawBytes = generated.rawBytes;

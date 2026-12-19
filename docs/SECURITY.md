@@ -235,6 +235,65 @@ Detailed design and invariants: [DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2
 
 Final audit (Fase 5) confirmed: zero sensitive logging in `src/main` (call sites log only IDs, titles, and error messages; `src/renderer/components/otp/` has no `console.*` calls), zero plaintext secret sent to the Quick Picker overlay (metadata-only IPC + E2E DOM assertion), all critical `secureClear()` / `secureClearString()` calls located in `finally` blocks with the `// SECURITY:` wipe comment, and `localeParity.test.ts` passing (100% EN/ID parity). Zero schema migration (`schema_version` stays 6), zero new dependencies, Native Messaging Protocol v1 additive only.
 
+## Anti-Screen-Capture, Extension Privacy & Bulk 2FA Export Security (v0.11.0)
+
+### Content Protection (`setContentProtection`)
+
+- Main window and Quick Picker overlay call Electron's
+  `setContentProtection(true)` by default (preference stored app-level in
+  `{userData}/app-preferences.json`, readable before unlock so the Lock
+  Screen is covered too). Application is guarded (`isDestroyed()`,
+  best-effort `try/catch`) and live-updated from Settings without restart.
+  The `SECURE_PASS_DISABLE_CONTENT_PROTECTION=1` override is honored only in
+  dev/test builds, never in production.
+
+### Browser Extension Privacy & Never-Save Manager
+
+- Domains in `neverSaveDomains` are normalized before storage, rendered in
+  Settings exclusively via DOM APIs (`textContent` / `escapeHtml()`, zero
+  raw `innerHTML` against domain data), and removals propagate live to open
+  tabs via `chrome.storage.onChanged`.
+- Favicon loading is opt-in (`enableExternalFavicons`, default `false`):
+  the popup shows a local monogram fallback instead of leaking visited
+  domains to Google's Favicon API. Keyboard autofill validates the active
+  tab (`http:`/`https:`), rate-limits, applies anti-phishing
+  `checkMultiDomainMatch()`, and wipes `password`/`otpCode` via
+  `secureClearString()` in `finally`; generator copies auto-clear the
+  clipboard (background-alarm delegation when the popup closes early).
+
+### Bulk 2FA Export (`otpauth-migration://`)
+
+- `otp:bulkExport` re-authenticates the Master Password through
+  `verifyActiveVaultMasterPassword()` (throttled, envelope + legacy KDF)
+  **before** any OTP secret is decrypted; wrong passwords, throttling, and
+  locked-vault states are rejected without touching secrets. Items without
+  a TOTP secret or with a non-standard period are skipped with explicit
+  reasons; decrypted secrets, buffers, and the Master Password are wiped in
+  `finally`. The handler logs only counts — never secrets, URIs, or the
+  Master Password.
+- `BulkOtpExportModal` renders QR batches blurred by default, keeps
+  `masterPassword`/`batches`/`qrDataUrls` only in local component state,
+  and wipes everything on close, unmount, or vault lock (auto-close on
+  auth-status change). The Protobuf encoder shares one `batchId` per export
+  and zero-fills secret/payload bytes immediately after encoding.
+
+### v0.11.0 Invariant Verification
+
+Final audit (Fase 4) confirmed via grep: zero sensitive `console.*` calls in
+`src/` outside the central `logger` (`src/shared/logger.ts`), zero
+`dangerouslySetInnerHTML` in code (mentions are documentation comments
+only), zero raw `innerHTML` against `neverSaveDomains` data (content-script
+`innerHTML` sinks use `escapeHtml()` for every dynamic value or static
+markup), and every `secureClear()` / `secureClearString()` in the v0.11.0
+paths sits in a `finally` block carrying the `// SECURITY:` wipe comment.
+Full quality gates green: desktop `typecheck`/`lint`/`format:check` (0
+errors), unit/integration/security suites (2389 tests, incl. `localeParity`
+100% EN/ID), Playwright E2E (75 passed incl. the new
+`v11-content-protection-and-bulk-2fa-export.spec.ts`), and the extension
+`typecheck`/`test`/`build:all` pipeline (240 tests, Chrome/Firefox/Edge).
+Zero schema migration (`schema_version` stays 6), zero new dependencies,
+Native Messaging Protocol v1 unchanged.
+
 ---
 
 ## Responsible Disclosure

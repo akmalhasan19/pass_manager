@@ -523,6 +523,71 @@ Detailed design: [DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2FA-IMPORT.md](D
   and are wiped on close/submit/unmount/lock. No schema migration (v6), no
   new dependencies, 100% EN/ID parity.
 
+## Anti-Screen-Capture, Extension UX/Privacy & Bulk 2FA Export (v0.11.0)
+
+### Content Protection (`setContentProtection`)
+
+- `contentProtection: boolean` (default `true`) lives in the app-level
+  lifecycle preferences (`src/shared/types.ts`,
+  `src/main/services/appLifecycleService.ts`) persisted to
+  `{userData}/app-preferences.json` next to `closeToTray`/`locale`, so it is
+  readable before the vault opens. `parseLifecyclePreferences()` validates
+  it with `isBoolean()` and falls back to `true` for legacy files;
+  `sanitizeLifecyclePreferencePatch()` accepts it safely.
+- `applyContentProtection(win, enabled)` wraps Electron's
+  `win.setContentProtection()` with `isDestroyed()` guard and best-effort
+  `try/catch`; it is applied to the main window before `show()` and to the
+  Quick Picker overlay right after construction, and
+  `applyContentProtectionToAllWindows()` re-applies live when the Settings
+  toggle (`settings.security.contentProtection.*`, EN/ID) changes.
+- `shouldDisableContentProtectionForDevOrTest()` only honors
+  `SECURE_PASS_DISABLE_CONTENT_PROTECTION=1` in dev/test builds — never in
+  production.
+
+### Browser Extension UX & Privacy
+
+- Shared `browser-extension/src/shared/neverSaveDomains.ts`
+  (`NEVER_SAVE_DOMAINS_KEY`, normalize/get/add/remove/clear) is used by the
+  content script and the popup Settings "Ignored Sites (Never Save)"
+  manager; a `chrome.storage.onChanged` listener makes removals live in
+  already-open tabs without reload. Native Messaging Protocol v1 is
+  untouched.
+- Keyboard autofill: `autofill-active-tab` command (`Alt+Shift+L`,
+  macOS `Command+Shift+Y`) in `manifest.json` drives a background flow that
+  validates the active tab URL (`http:`/`https:`), rate-limits, and cycles
+  through multiple matching accounts (exact domain → favorite → newest)
+  when the shortcut is pressed again within 2000 ms on the same tab/domain,
+  with anti-phishing `checkMultiDomainMatch()` before
+  `GET_CREDENTIALS { includeOtp: true }` and `secureClearString()` wipes in
+  `finally`.
+- Favicon privacy is opt-in: `enableExternalFavicons` (default `false`)
+  gates `getFaviconUrl()` in the popup, falling back to a local monogram so
+  no domain leaks to Google's Favicon API by default. Generator copies
+  schedule clipboard auto-clear per `clearClipboardAfterCopy`, delegating to
+  background alarms when the popup closes early.
+
+### Bulk 2FA Export (`otpauth-migration://`)
+
+- `src/shared/parseOtpauthMigration.ts` gains a zero-dependency Protobuf
+  encoder (`ProtobufWriter`, RFC 4648 `decodeBase32`):
+  `encodeOtpauthMigrationBatches()` shares one 31-bit `batchId` across
+  batches of `ACCOUNTS_PER_QR_BATCH` (10) within `MAX_ENTRIES_PER_EXPORT`
+  (200), wiping secret bytes and payload buffers with `fill(0)` as it goes.
+- `otp:bulkExport` (`otpHandlers.ts`) requires Master Password
+  re-authentication via the extracted `verifyActiveVaultMasterPassword()`
+  (shared with `AUTH_GENERATE_RECOVERY_KEY`, throttled through
+  `unlockThrottleService`, envelope + legacy KDF), skips items without a
+  TOTP secret or with `otpPeriod !== 30` with explicit `skipped[]` reasons,
+  decrypts transiently under the active DEK, and wipes every secret string,
+  buffer, and the Master Password in `finally`. Only counts are logged.
+- `BulkOtpExportModal` (Select accounts → Re-auth → Scan QR batches) renders
+  QR codes locally via `qrcode` **blurred by default** with a Reveal button,
+  batch navigation, account labels, and Copy URI through the secure
+  clipboard; all state (`masterPassword`, `batches`, `qrDataUrls`) is wiped
+  on close, unmount, or vault lock. Opened from the **Export 2FA** button in
+  the Authenticator Hub header. Zero schema migration (v6), zero new
+  dependencies, 100% EN/ID parity.
+
 ## Build Pipeline
 
 ```

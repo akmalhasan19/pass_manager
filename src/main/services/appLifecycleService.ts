@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +19,7 @@ export const DEFAULT_LIFECYCLE_PREFERENCES: AppLifecyclePreferences = {
   startMinimized: false,
   launchAtStartup: false,
   locale: 'en',
+  contentProtection: true,
 };
 
 const LINUX_AUTOSTART_FILE_NAME = 'securepass-manager.desktop';
@@ -52,6 +53,9 @@ export function parseLifecyclePreferences(raw: unknown): AppLifecyclePreferences
       ? obj.launchAtStartup
       : DEFAULT_LIFECYCLE_PREFERENCES.launchAtStartup,
     locale: isSupportedLocale(obj.locale) ? obj.locale : DEFAULT_LIFECYCLE_PREFERENCES.locale,
+    contentProtection: isBoolean(obj.contentProtection)
+      ? obj.contentProtection
+      : DEFAULT_LIFECYCLE_PREFERENCES.contentProtection,
   };
 }
 
@@ -64,7 +68,45 @@ export function sanitizeLifecyclePreferencePatch(
   if (isBoolean(patch.startMinimized)) sanitized.startMinimized = patch.startMinimized;
   if (isBoolean(patch.launchAtStartup)) sanitized.launchAtStartup = patch.launchAtStartup;
   if (isSupportedLocale(patch.locale)) sanitized.locale = patch.locale;
+  if (isBoolean(patch.contentProtection)) sanitized.contentProtection = patch.contentProtection;
   return sanitized;
+}
+
+/**
+ * Dev/E2E escape hatch for screen-capture protection. Only honored when the
+ * explicit env var is set AND the app is not a packaged production build.
+ */
+export function shouldDisableContentProtectionForDevOrTest(): boolean {
+  if (process.env.SECURE_PASS_DISABLE_CONTENT_PROTECTION !== '1') return false;
+  if (app?.isPackaged === true && !process.env.VITE_DEV_SERVER_URL) return false;
+  return Boolean(
+    !!process.env.VITE_DEV_SERVER_URL ||
+    app?.isPackaged !== true ||
+    process.env.NODE_ENV === 'test',
+  );
+}
+
+/** Best-effort content protection toggle for a single window. */
+export function applyContentProtection(win: BrowserWindow | null, enabled: boolean): void {
+  if (!win || win.isDestroyed()) return;
+  const effective = enabled && !shouldDisableContentProtectionForDevOrTest();
+  try {
+    win.setContentProtection(effective);
+  } catch {
+    // Best-effort: beberapa window manager Linux tidak mendukung flag ini.
+  }
+}
+
+/** Apply content protection to every live BrowserWindow (live toggle). */
+export function applyContentProtectionToAllWindows(enabled: boolean): void {
+  try {
+    const windows = BrowserWindow?.getAllWindows?.() ?? [];
+    for (const win of windows) {
+      applyContentProtection(win, enabled);
+    }
+  } catch {
+    // Best-effort: never throw into IPC handlers.
+  }
 }
 
 export function getLifecyclePreferencesPath(): string {

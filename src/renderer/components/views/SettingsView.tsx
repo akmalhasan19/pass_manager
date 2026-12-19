@@ -80,6 +80,7 @@ export default function SettingsView(): React.ReactElement {
     startMinimized: false,
     launchAtStartup: false,
     locale: 'en',
+    contentProtection: true,
   });
   const [lifecycleError, setLifecycleError] = useState('');
   const passwordErrorId = useId();
@@ -959,6 +960,30 @@ export default function SettingsView(): React.ReactElement {
                 <p className="text-xs text-surface-400 dark:text-surface-500">
                   {t('settings.security.otpPrivacyModeDesc')}
                 </p>
+              </div>
+
+              {/* Content protection */}
+              <div className="mt-6 space-y-1">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={lifecyclePrefs.contentProtection}
+                    onChange={(e) =>
+                      void handleLifecycleToggle('contentProtection', e.target.checked)
+                    }
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  <span className="text-sm font-medium">
+                    {t('settings.security.contentProtection.label')}
+                  </span>
+                </label>
+                <p className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('settings.security.contentProtection.description')}
+                </p>
+                <p className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('settings.security.contentProtection.platformNote')}
+                </p>
+                {lifecycleError && <p className="text-xs text-danger-500">{lifecycleError}</p>}
               </div>
             </section>
           )}

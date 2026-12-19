@@ -7,6 +7,25 @@ import { useSettingsStore } from '../../../../src/renderer/stores/settingsStore'
 import { otpTimerService } from '../../../../src/renderer/services/otpTimerService';
 import type { AuthenticatorItemSummary, BatchOtpCodeEntry } from '../../../../shared/types';
 
+// uiStore reads matchMedia at module init; jsdom does not provide it.
+// AuthenticatorView now imports BulkOtpExportModal -> useAuthStore -> uiStore,
+// so this polyfill is required here too (same pattern as Sidebar/FolderView).
+vi.hoisted(() => {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+});
+
 // ─── Mocks ──────────────────────────────────────────────────────────────────
 
 interface ElectronMock {

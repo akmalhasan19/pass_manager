@@ -23,7 +23,7 @@ import {
   cleanupQuickPicker,
   updateTrayMenu,
 } from './quickPicker/quickPickerManager';
-import { readLifecyclePreferences } from './services/appLifecycleService';
+import { applyContentProtection, readLifecyclePreferences } from './services/appLifecycleService';
 import { stopVaultSyncWatcher } from './services/vaultSyncWatcher';
 import {
   initAutoUpdater,
@@ -95,6 +95,10 @@ function createWindow(): void {
       devTools: isDev,
     },
   });
+
+  // SECURITY: Hide the window from screen capture / screen sharing before
+  // it is ever shown (default on; toggle persisted in app-preferences).
+  applyContentProtection(win, readLifecyclePreferences().contentProtection);
 
   // SECURITY: Block keyboard shortcuts that open DevTools in production.
   // Prevents F12, Ctrl+Shift+I (Cmd+Option+I on macOS), and Ctrl+Shift+J

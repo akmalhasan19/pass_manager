@@ -38,6 +38,7 @@ import { querySearchIndex, readSearchSettingsFromDb } from '../services/searchIn
 import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
 import { QUICK_PICKER_CUSTOM_FIELD_CONFIG } from '../../shared/constants';
 import { assertValidId } from '../../shared/sqlSafety';
+import { applyContentProtection, readLifecyclePreferences } from '../services/appLifecycleService';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -367,6 +368,9 @@ function createOverlay(): BrowserWindow {
       spellcheck: false,
     },
   });
+
+  // SECURITY: Hide the quick picker overlay from screen capture / sharing.
+  applyContentProtection(overlay, readLifecyclePreferences().contentProtection);
 
   // Load the quick picker HTML
   if (process.env.VITE_DEV_SERVER_URL) {

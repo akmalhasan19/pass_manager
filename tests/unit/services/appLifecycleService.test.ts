@@ -14,10 +14,12 @@ const fakeHomeDir = join(testDataDir, 'home');
 const hoisted = vi.hoisted(() => ({
   setLoginItemSettings: vi.fn(),
   getLoginItemSettings: vi.fn(),
+  getAllWindows: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
   app: {
+    isPackaged: false,
     getPath: (name: string) => {
       if (name === 'userData') return testDataDir;
       if (name === 'exe') return join(testDataDir, 'securepass-manager');
@@ -25,6 +27,9 @@ vi.mock('electron', () => ({
     },
     setLoginItemSettings: hoisted.setLoginItemSettings,
     getLoginItemSettings: hoisted.getLoginItemSettings,
+  },
+  BrowserWindow: {
+    getAllWindows: hoisted.getAllWindows,
   },
 }));
 
@@ -38,6 +43,8 @@ vi.mock('@main/database/connection', () => ({
 }));
 
 import {
+  applyContentProtection,
+  applyContentProtectionToAllWindows,
   DEFAULT_LIFECYCLE_PREFERENCES,
   getLifecyclePreferencesPath,
   getLinuxAutostartFilePath,
@@ -46,6 +53,7 @@ import {
   readEffectiveLifecyclePreferences,
   readLifecyclePreferences,
   sanitizeLifecyclePreferencePatch,
+  shouldDisableContentProtectionForDevOrTest,
   syncLoginItemSettings,
   writeLifecyclePreferences,
 } from '@main/services/appLifecycleService';
@@ -75,6 +83,10 @@ beforeEach(() => {
   hoisted.setLoginItemSettings.mockReset();
   hoisted.getLoginItemSettings.mockReset();
   hoisted.getLoginItemSettings.mockReturnValue({ openAtLogin: false });
+  hoisted.getAllWindows.mockReset();
+  hoisted.getAllWindows.mockReturnValue([]);
+  delete process.env.SECURE_PASS_DISABLE_CONTENT_PROTECTION;
+  delete process.env.VITE_DEV_SERVER_URL;
 });
 
 afterEach(() => {
@@ -93,6 +105,7 @@ describe('appLifecycleService preferences persistence', () => {
       startMinimized: true,
       launchAtStartup: true,
       locale: 'en',
+      contentProtection: false,
     });
 
     expect(written).toEqual({
@@ -100,16 +113,18 @@ describe('appLifecycleService preferences persistence', () => {
       startMinimized: true,
       launchAtStartup: true,
       locale: 'en',
+      contentProtection: false,
     });
     expect(readLifecyclePreferences()).toEqual(written);
 
-    // The file must never carry anything beyond the 3 boolean flags + locale.
+    // The file must never carry anything beyond the boolean flags + locale.
     const raw = JSON.parse(readFileSync(getLifecyclePreferencesPath(), 'utf-8')) as Record<
       string,
       unknown
     >;
     expect(Object.keys(raw).sort()).toEqual([
       'closeToTray',
+      'contentProtection',
       'launchAtStartup',
       'locale',
       'startMinimized',
@@ -127,7 +142,29 @@ describe('appLifecycleService preferences persistence', () => {
     expect(parseLifecyclePreferences('nope')).toEqual(DEFAULT_LIFECYCLE_PREFERENCES);
     expect(
       parseLifecyclePreferences({ closeToTray: 'yes', startMinimized: 1, launchAtStartup: true }),
-    ).toEqual({ closeToTray: true, startMinimized: false, launchAtStartup: true, locale: 'en' });
+    ).toEqual({
+      closeToTray: true,
+      startMinimized: false,
+      launchAtStartup: true,
+      locale: 'en',
+      contentProtection: true,
+    });
+  });
+
+  it('defaults contentProtection to true and stays backward-compatible with legacy files', () => {
+    expect(DEFAULT_LIFECYCLE_PREFERENCES.contentProtection).toBe(true);
+
+    // Legacy app-preferences.json without the contentProtection field.
+    const legacy = parseLifecyclePreferences({
+      closeToTray: false,
+      startMinimized: true,
+      launchAtStartup: false,
+      locale: 'id',
+    });
+    expect(legacy.contentProtection).toBe(true);
+
+    expect(parseLifecyclePreferences({ contentProtection: false }).contentProtection).toBe(false);
+    expect(parseLifecyclePreferences({ contentProtection: 'no' }).contentProtection).toBe(true);
   });
 
   it('sanitizes patches by keeping only genuine booleans and supported locales', () => {
@@ -138,13 +175,21 @@ describe('appLifecycleService preferences persistence', () => {
         startMinimized: 'hidden',
         launchAtStartup: true,
         locale: 'id',
+        contentProtection: false,
       }),
-    ).toEqual({ closeToTray: false, launchAtStartup: true, locale: 'id' });
+    ).toEqual({
+      closeToTray: false,
+      launchAtStartup: true,
+      locale: 'id',
+      contentProtection: false,
+    });
 
     expect(
       sanitizeLifecyclePreferencePatch({
         // @ts-expect-error runtime garbage must be dropped
         locale: 'fr',
+        // @ts-expect-error runtime garbage must be dropped
+        contentProtection: 'yes',
       }),
     ).toEqual({});
   });
@@ -165,6 +210,7 @@ describe('appLifecycleService preferences persistence', () => {
       startMinimized: false,
       launchAtStartup: false,
       locale: 'id',
+      contentProtection: true,
     });
     expect(written.locale).toBe('id');
     expect(readLifecyclePreferences().locale).toBe('id');
@@ -176,6 +222,8 @@ describe('appLifecycleService preferences persistence', () => {
       closeToTray: true,
       startMinimized: false,
       launchAtStartup: false,
+      locale: 'en',
+      contentProtection: true,
     });
     hoisted.getLoginItemSettings.mockReturnValue({ openAtLogin: true });
 
@@ -187,7 +235,13 @@ describe('syncLoginItemSettings', () => {
   it('calls setLoginItemSettings with --hidden on Windows when startMinimized is on', () => {
     setPlatform('win32');
 
-    syncLoginItemSettings({ closeToTray: true, startMinimized: true, launchAtStartup: true });
+    syncLoginItemSettings({
+      closeToTray: true,
+      startMinimized: true,
+      launchAtStartup: true,
+      locale: 'en',
+      contentProtection: true,
+    });
 
     expect(hoisted.setLoginItemSettings).toHaveBeenCalledWith({
       openAtLogin: true,
@@ -199,7 +253,13 @@ describe('syncLoginItemSettings', () => {
   it('calls setLoginItemSettings without hidden args by default on macOS', () => {
     setPlatform('darwin');
 
-    syncLoginItemSettings({ closeToTray: true, startMinimized: false, launchAtStartup: false });
+    syncLoginItemSettings({
+      closeToTray: true,
+      startMinimized: false,
+      launchAtStartup: false,
+      locale: 'en',
+      contentProtection: true,
+    });
 
     expect(hoisted.setLoginItemSettings).toHaveBeenCalledWith({
       openAtLogin: false,
@@ -220,14 +280,80 @@ describe('syncLoginItemSettings', () => {
     );
 
     expect(() =>
-      syncLoginItemSettings({ closeToTray: true, startMinimized: true, launchAtStartup: true }),
+      syncLoginItemSettings({
+        closeToTray: true,
+        startMinimized: true,
+        launchAtStartup: true,
+        locale: 'en',
+        contentProtection: true,
+      }),
     ).not.toThrow();
     expect(existsSync(autostartPath)).toBe(true);
     expect(readFileSync(autostartPath, 'utf-8')).toContain('--hidden');
 
     expect(() =>
-      syncLoginItemSettings({ closeToTray: true, startMinimized: false, launchAtStartup: false }),
+      syncLoginItemSettings({
+        closeToTray: true,
+        startMinimized: false,
+        launchAtStartup: false,
+        locale: 'en',
+        contentProtection: true,
+      }),
     ).not.toThrow();
     expect(existsSync(autostartPath)).toBe(false);
+  });
+});
+
+describe('content protection helpers', () => {
+  function makeWindow(destroyed = false) {
+    return {
+      isDestroyed: vi.fn(() => destroyed),
+      setContentProtection: vi.fn(),
+    };
+  }
+
+  it('calls setContentProtection on live windows and respects the isDestroyed guard', () => {
+    const live = makeWindow(false);
+    const destroyed = makeWindow(true);
+
+    applyContentProtection(live as never, true);
+    expect(live.setContentProtection).toHaveBeenCalledWith(true);
+
+    applyContentProtection(destroyed as never, true);
+    expect(destroyed.setContentProtection).not.toHaveBeenCalled();
+
+    applyContentProtection(null, true);
+    expect(live.setContentProtection).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies protection to all windows and swallows errors best-effort', () => {
+    const throwing = {
+      isDestroyed: () => false,
+      setContentProtection: vi.fn(() => {
+        throw new Error('unsupported');
+      }),
+    };
+    const ok = makeWindow(false);
+    hoisted.getAllWindows.mockReturnValue([throwing, ok]);
+
+    expect(() => applyContentProtectionToAllWindows(false)).not.toThrow();
+    expect(throwing.setContentProtection).toHaveBeenCalledWith(false);
+    expect(ok.setContentProtection).toHaveBeenCalledWith(false);
+  });
+
+  it('honors the dev/test disable override only when the env var is set', () => {
+    expect(shouldDisableContentProtectionForDevOrTest()).toBe(false);
+
+    process.env.SECURE_PASS_DISABLE_CONTENT_PROTECTION = '1';
+    expect(shouldDisableContentProtectionForDevOrTest()).toBe(true);
+
+    const win = makeWindow(false);
+    applyContentProtection(win as never, true);
+    expect(win.setContentProtection).toHaveBeenCalledWith(false);
+
+    delete process.env.SECURE_PASS_DISABLE_CONTENT_PROTECTION;
+    const win2 = makeWindow(false);
+    applyContentProtection(win2 as never, true);
+    expect(win2.setContentProtection).toHaveBeenCalledWith(true);
   });
 });

@@ -15,6 +15,8 @@ import {
   BatchOtpCodeEntry,
   BulkOtpImportRequest,
   BulkOtpImportResult,
+  BulkOtpExportRequest,
+  BulkOtpExportResult,
   AppSettings,
   SearchResultItem,
   HealthReport,
@@ -329,6 +331,12 @@ export interface ElectronOtpAPI {
   listConfigured(): Promise<IpcResult<AuthenticatorItemSummary[]>>;
   generateBatch(itemIds: string[]): Promise<IpcResult<BatchOtpCodeEntry[]>>;
   bulkImport(request: BulkOtpImportRequest): Promise<IpcResult<BulkOtpImportResult>>;
+  bulkExport(request: BulkOtpExportRequest): Promise<
+    IpcResult<BulkOtpExportResult> & {
+      throttled?: boolean;
+      retryAfterMs?: number;
+    }
+  >;
 }
 
 export interface ElectronQuickPickerAPI {

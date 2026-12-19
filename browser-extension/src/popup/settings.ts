@@ -11,7 +11,15 @@
 // Types
 // ---------------------------------------------------------------------------
 
-import { updateExtensionPreferences } from '../shared/preferences';
+import {
+  getExtensionPreferences,
+  updateExtensionPreferences,
+} from '../shared/preferences';
+import {
+  clearNeverSaveDomains,
+  getNeverSaveDomains,
+  removeNeverSaveDomain,
+} from '../shared/neverSaveDomains';
 
 export interface ExtensionSettings {
   offerSavePasswords: boolean;
@@ -21,6 +29,7 @@ export interface ExtensionSettings {
   defaultClickAction: 'autofill' | 'copy-password' | 'copy-username';
   syncWithDesktopApp: boolean;
   autoCopyTotpOnAutofill: boolean;
+  enableExternalFavicons: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -31,6 +40,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   defaultClickAction: 'autofill',
   syncWithDesktopApp: true,
   autoCopyTotpOnAutofill: true,
+  enableExternalFavicons: false,
 };
 
 const STORAGE_KEY = 'extension_settings';
@@ -50,6 +60,12 @@ const clearClipboardToggle = document.getElementById('clearClipboardToggle')!;
 const clipboardDelayInput = document.getElementById('clipboardDelayInput') as HTMLInputElement;
 const defaultActionSelect = document.getElementById('defaultActionSelect') as HTMLSelectElement;
 const syncToggle = document.getElementById('syncToggle')!;
+const externalFaviconsToggle = document.getElementById('externalFaviconsToggle')!;
+
+const neverSaveCount = document.getElementById('neverSaveCount')!;
+const neverSaveList = document.getElementById('neverSaveList')!;
+const neverSaveEmpty = document.getElementById('neverSaveEmpty')!;
+const neverSaveClearBtn = document.getElementById('neverSaveClearBtn') as HTMLButtonElement;
 
 const syncDot = document.getElementById('syncDot')!;
 const syncText = document.getElementById('syncText')!;
@@ -118,6 +134,7 @@ function bindSettingsToUI(settings: ExtensionSettings): void {
   setToggleState(autoCopyTotpToggle, settings.autoCopyTotpOnAutofill);
   setToggleState(clearClipboardToggle, settings.clearClipboardAfterCopy);
   setToggleState(syncToggle, settings.syncWithDesktopApp);
+  setToggleState(externalFaviconsToggle, settings.enableExternalFavicons);
 
   clipboardDelayInput.value = String(settings.clipboardClearDelaySeconds);
   defaultActionSelect.value = settings.defaultClickAction;
@@ -138,7 +155,55 @@ function readSettingsFromUI(): ExtensionSettings {
     defaultClickAction: defaultActionSelect.value as ExtensionSettings['defaultClickAction'],
     syncWithDesktopApp: getToggleState(syncToggle),
     autoCopyTotpOnAutofill: getToggleState(autoCopyTotpToggle),
+    enableExternalFavicons: getToggleState(externalFaviconsToggle),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Ignored Sites (Never Save)
+// ---------------------------------------------------------------------------
+
+async function refreshNeverSaveDomains(): Promise<void> {
+  let domains: string[] = [];
+  try {
+    domains = await getNeverSaveDomains();
+  } catch {
+    domains = [];
+  }
+
+  neverSaveCount.textContent = `${domains.length} ${domains.length === 1 ? 'site' : 'sites'}`;
+  neverSaveList.textContent = '';
+  neverSaveEmpty.style.display = domains.length === 0 ? '' : 'none';
+  neverSaveClearBtn.disabled = domains.length === 0;
+
+  for (const domain of domains) {
+    const row = document.createElement('div');
+    row.className = 'domain-row';
+
+    const name = document.createElement('span');
+    name.className = 'domain-name';
+    name.textContent = domain;
+    name.title = domain;
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'domain-remove-btn';
+    removeBtn.textContent = 'Remove';
+    removeBtn.setAttribute('aria-label', `Remove ${domain}`);
+    removeBtn.addEventListener('click', () => {
+      void (async () => {
+        try {
+          await removeNeverSaveDomain(domain);
+        } finally {
+          await refreshNeverSaveDomains();
+        }
+      })();
+    });
+
+    row.appendChild(name);
+    row.appendChild(removeBtn);
+    neverSaveList.appendChild(row);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -219,6 +284,7 @@ async function handleSave(): Promise<void> {
     await saveSettings(settings);
     await updateExtensionPreferences({
       autoCopyTotpOnAutofill: settings.autoCopyTotpOnAutofill,
+      enableExternalFavicons: settings.enableExternalFavicons,
     });
     await syncSettingsWithDesktop(settings);
     
@@ -257,15 +323,34 @@ async function init(): Promise<void> {
   setupToggle(autoCopyTotpToggle);
   setupToggle(clearClipboardToggle);
   setupToggle(syncToggle);
+  setupToggle(externalFaviconsToggle);
 
   // Load and bind settings
   const settings = await loadSettings();
+  try {
+    const prefs = await getExtensionPreferences();
+    settings.enableExternalFavicons = prefs.enableExternalFavicons;
+  } catch {
+    // Keep local setting value.
+  }
   bindSettingsToUI(settings);
 
   // Setup button listeners
   saveBtn.addEventListener('click', handleSave);
   resetBtn.addEventListener('click', handleReset);
   backBtn.addEventListener('click', handleBack);
+  neverSaveClearBtn.addEventListener('click', () => {
+    if (!confirm('Remove all ignored sites?')) return;
+    void (async () => {
+      try {
+        await clearNeverSaveDomains();
+      } finally {
+        await refreshNeverSaveDomains();
+      }
+    })();
+  });
+
+  await refreshNeverSaveDomains();
 
   // Initial sync status
   if (settings.syncWithDesktopApp) {

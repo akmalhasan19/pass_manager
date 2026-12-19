@@ -1,4 +1,4 @@
-import { BULK_OTP_IMPORT_CONFIG } from './constants';
+import { BULK_OTP_EXPORT_CONFIG, BULK_OTP_IMPORT_CONFIG } from './constants';
 
 /**
  * Zero-dependency decoder for Google Authenticator `otpauth-migration://`
@@ -348,4 +348,214 @@ export function parseOtpauthMigrationUri(uri: string): ParsedOtpauthMigration | 
 /** True when the value looks like an otpauth-migration URI (any malformed body). */
 export function isOtpauthMigrationUri(value: string): boolean {
   return typeof value === 'string' && value.trim().startsWith(MIGRATION_PREFIX);
+}
+
+// ---------------------------------------------------------------------------
+// Encoder (v0.11.0 Fase 3): zero-dependency Protobuf writer + Base32 decoder
+// ---------------------------------------------------------------------------
+
+export interface OtpMigrationExportInput {
+  /** RFC 4648 Base32 secret (will be decoded to raw bytes and wiped after encoding). */
+  secret: string;
+  /** Account label (e.g. "GitHub:user@example.com" or title). */
+  name: string;
+  /** Issuer (e.g. "GitHub"). */
+  issuer: string;
+  algorithm: 'SHA1' | 'SHA256' | 'SHA512';
+  digits: 6 | 8;
+}
+
+export interface EncodedOtpMigrationBatch {
+  batchIndex: number;
+  batchSize: number;
+  batchId: number;
+  accountCount: number;
+  uri: string;
+}
+
+/**
+ * RFC 4648 Base32 decoder (tolerates whitespace and `=` padding).
+ * Throws on any character outside the Base32 alphabet.
+ */
+export function decodeBase32(input: string): Uint8Array {
+  if (typeof input !== 'string') {
+    throw new MigrationParseError('Invalid Base32 input');
+  }
+  const cleaned = input.replace(/\s+/g, '').replace(/=/g, '').toUpperCase();
+  if (!/^[A-Z2-7]*$/.test(cleaned)) {
+    throw new MigrationParseError('Invalid Base32 character');
+  }
+  const out: number[] = [];
+  let buffer = 0;
+  let bitsLeft = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+    if (idx < 0) throw new MigrationParseError('Invalid Base32 character');
+    buffer = ((buffer << 5) | idx) & 0xffff;
+    bitsLeft += 5;
+    if (bitsLeft >= 8) {
+      bitsLeft -= 8;
+      out.push((buffer >>> bitsLeft) & 0xff);
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/** Minimal Protobuf wire-format writer (varint + length-delimited fields). */
+export class ProtobufWriter {
+  private readonly bytes: number[] = [];
+
+  writeVarint(value: number): void {
+    let v = value >>> 0;
+    do {
+      let byte = v & 0x7f;
+      v >>>= 7;
+      if (v > 0) byte |= 0x80;
+      this.bytes.push(byte);
+    } while (v > 0);
+  }
+
+  writeTag(fieldNumber: number, wireType: 0 | 2): void {
+    this.writeVarint(((fieldNumber << 3) | wireType) >>> 0);
+  }
+
+  writeBytes(fieldNumber: number, bytes: Uint8Array): void {
+    this.writeTag(fieldNumber, 2);
+    this.writeVarint(bytes.length);
+    for (let i = 0; i < bytes.length; i++) {
+      this.bytes.push(bytes[i]);
+    }
+  }
+
+  writeString(fieldNumber: number, value: string): void {
+    this.writeBytes(fieldNumber, new TextEncoder().encode(value));
+  }
+
+  toUint8Array(): Uint8Array {
+    return new Uint8Array(this.bytes);
+  }
+}
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Standard Base64 encoder (with padding) without Node Buffer dependency. */
+function encodeBase64(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+    out += BASE64_ALPHABET[b0 >>> 2];
+    out += BASE64_ALPHABET[((b0 & 0x03) << 4) | (b1 >>> 4)];
+    out += hasB1 ? BASE64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >>> 6)] : '=';
+    out += hasB2 ? BASE64_ALPHABET[b2 & 0x3f] : '=';
+  }
+  return out;
+}
+
+const EXPORT_ALGORITHM_ENUM: Record<OtpMigrationExportInput['algorithm'], number> = {
+  SHA1: 1,
+  SHA256: 2,
+  SHA512: 3,
+};
+
+/** 31-bit random non-negative integer for the shared `batch_id`. */
+function generateBatchId(): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] & 0x7fffffff;
+}
+
+function encodeOtpParameters(entry: OtpMigrationExportInput): Uint8Array {
+  const secretBytes = decodeBase32(entry.secret);
+  try {
+    const writer = new ProtobufWriter();
+    writer.writeBytes(1, secretBytes);
+    writer.writeString(2, entry.name);
+    writer.writeString(3, entry.issuer);
+    writer.writeTag(4, 0);
+    writer.writeVarint(EXPORT_ALGORITHM_ENUM[entry.algorithm] ?? 1);
+    writer.writeTag(5, 0);
+    writer.writeVarint(entry.digits === 8 ? 2 : 1);
+    writer.writeTag(6, 0);
+    writer.writeVarint(2); // TOTP
+    return writer.toUint8Array();
+  } finally {
+    // SECURITY: Wipe sensitive material before leaving scope
+    secretBytes.fill(0);
+  }
+}
+
+/**
+ * Encode TOTP accounts into one or more `otpauth-migration://offline?data=...`
+ * batch URIs compatible with Google Authenticator / parseOtpauthMigrationUri().
+ *
+ * SECURITY: raw secret bytes and Protobuf payload buffers are zeroed as soon
+ * as they have been consumed. Never log the returned URIs.
+ */
+export function encodeOtpauthMigrationBatches(
+  entries: OtpMigrationExportInput[],
+  options?: { accountsPerBatch?: number; batchId?: number },
+): EncodedOtpMigrationBatch[] {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const requestedBatchSize = options?.accountsPerBatch;
+  const accountsPerBatch =
+    typeof requestedBatchSize === 'number' && Number.isFinite(requestedBatchSize)
+      ? Math.max(1, Math.floor(requestedBatchSize))
+      : BULK_OTP_EXPORT_CONFIG.ACCOUNTS_PER_QR_BATCH;
+
+  const batchId =
+    typeof options?.batchId === 'number' && Number.isFinite(options.batchId)
+      ? Math.floor(options.batchId) & 0x7fffffff
+      : generateBatchId();
+
+  const batchSize = Math.ceil(entries.length / accountsPerBatch);
+  const batches: EncodedOtpMigrationBatch[] = [];
+
+  for (let batchIndex = 0; batchIndex < batchSize; batchIndex++) {
+    const chunk = entries.slice(
+      batchIndex * accountsPerBatch,
+      batchIndex * accountsPerBatch + accountsPerBatch,
+    );
+    const writer = new ProtobufWriter();
+    for (const entry of chunk) {
+      const params = encodeOtpParameters(entry);
+      try {
+        writer.writeBytes(1, params);
+      } finally {
+        // SECURITY: Wipe sensitive material before leaving scope
+        params.fill(0);
+      }
+    }
+    writer.writeTag(2, 0);
+    writer.writeVarint(1); // version
+    writer.writeTag(3, 0);
+    writer.writeVarint(batchSize);
+    writer.writeTag(4, 0);
+    writer.writeVarint(batchIndex);
+    writer.writeTag(5, 0);
+    writer.writeVarint(batchId);
+
+    const payloadBytes = writer.toUint8Array();
+    let uri: string;
+    try {
+      uri = `${MIGRATION_PREFIX}?data=${encodeURIComponent(encodeBase64(payloadBytes))}`;
+    } finally {
+      // SECURITY: Wipe sensitive material before leaving scope
+      payloadBytes.fill(0);
+    }
+
+    batches.push({
+      batchIndex,
+      batchSize,
+      batchId,
+      accountCount: chunk.length,
+      uri,
+    });
+  }
+
+  return batches;
 }

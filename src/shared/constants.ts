@@ -280,6 +280,14 @@ export const BULK_OTP_IMPORT_CONFIG = {
   MAX_MIGRATION_URI_LENGTH: 65_536,
 } as const;
 
+/** Konfigurasi bulk 2FA export ke format `otpauth-migration://` (v0.11.0 Fase 3). */
+export const BULK_OTP_EXPORT_CONFIG = {
+  /** Batas maksimum akun yang dapat diekspor dalam satu permintaan. */
+  MAX_ENTRIES_PER_EXPORT: 200,
+  /** Jumlah akun per QR batch (kompatibel Google Authenticator). */
+  ACCOUNTS_PER_QR_BATCH: 10,
+} as const;
+
 /** Konfigurasi scoped / selective `.spm` v2 export (v0.9.0). */
 export const SCOPED_EXPORT_CONFIG = {
   /** Batas wajar item terpilih pada mode scope 'items' untuk mencegah payload IPC abnormal. */

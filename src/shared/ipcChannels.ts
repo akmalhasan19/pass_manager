@@ -81,6 +81,7 @@ export const IPC_CHANNELS = {
   OTP_LIST_CONFIGURED: 'otp:listConfigured',
   OTP_GENERATE_BATCH: 'otp:generateBatch',
   OTP_BULK_IMPORT: 'otp:bulkImport',
+  OTP_BULK_EXPORT: 'otp:bulkExport',
 
   HEALTH_ANALYZE: 'health:analyze',
   HEALTH_CHECK_BREACHES: 'health:checkBreaches',

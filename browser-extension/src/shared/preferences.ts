@@ -7,6 +7,8 @@ export interface ExtensionPreferences {
   clipboardClearAfterSeconds: number;
   defaultItemClickAction: DefaultItemClickAction;
   autoCopyTotpOnAutofill: boolean;
+  /** Opt-in external favicon lookup via Google Favicon service (default: false). */
+  enableExternalFavicons: boolean;
 }
 
 export const EXTENSION_PREFERENCES_KEY = 'extensionPreferences';
@@ -18,6 +20,7 @@ export const DEFAULT_EXTENSION_PREFERENCES: ExtensionPreferences = {
   clipboardClearAfterSeconds: 45,
   defaultItemClickAction: 'autofill',
   autoCopyTotpOnAutofill: true,
+  enableExternalFavicons: false,
 };
 
 const VALID_CLICK_ACTIONS: DefaultItemClickAction[] = ['autofill', 'copy-password', 'copy-username'];
@@ -72,6 +75,10 @@ export function normalizeExtensionPreferences(value: unknown): ExtensionPreferen
     autoCopyTotpOnAutofill: normalizeBoolean(
       raw.autoCopyTotpOnAutofill,
       DEFAULT_EXTENSION_PREFERENCES.autoCopyTotpOnAutofill,
+    ),
+    enableExternalFavicons: normalizeBoolean(
+      raw.enableExternalFavicons,
+      DEFAULT_EXTENSION_PREFERENCES.enableExternalFavicons,
     ),
   };
 }
