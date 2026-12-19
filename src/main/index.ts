@@ -31,6 +31,7 @@ import {
   downloadUpdate,
   quitAndInstall,
   disposeAutoUpdater,
+  setOnBeforeQuitAndInstall,
 } from './ipc/updateHandlers';
 import { IPC_CHANNELS } from '../shared/ipcChannels';
 import {
@@ -149,7 +150,11 @@ function createWindow(): void {
 
   mainWindow = win;
 
-  // Initialize auto-updater
+  // Initialize auto-updater. The hook marks the session as quitting so
+  // `quitAndInstall()` is never swallowed by the close-to-tray handler.
+  setOnBeforeQuitAndInstall(() => {
+    isQuitting = true;
+  });
   initAutoUpdater(win);
 }
 

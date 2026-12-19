@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipcChannels';
 import type {
+  AppNavigateEvent,
   ImportFormat,
   VaultConflictInfo,
   VaultConflictResolution,
@@ -272,6 +273,9 @@ const api = {
     getLifecyclePrefs: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_LIFECYCLE_PREFS),
     setLifecyclePrefs: (prefs: Partial<AppLifecyclePreferences>) =>
       ipcRenderer.invoke(IPC_CHANNELS.APP_SET_LIFECYCLE_PREFS, { prefs }),
+    onNavigate: (callback: (event: AppNavigateEvent) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.APP_NAVIGATE, (_event, payload) => callback(payload)),
+    removeNavigateListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.APP_NAVIGATE),
   },
 
   trash: {
@@ -321,6 +325,11 @@ const api = {
      */
     generateBatch: (itemIds: string[]) =>
       ipcRenderer.invoke(IPC_CHANNELS.OTP_GENERATE_BATCH, { itemIds }),
+    /**
+     * Bulk-import decoded TOTP accounts in one transaction.
+     * Secrets transit over IPC only; they are encrypted and wiped in main.
+     */
+    bulkImport: (request: unknown) => ipcRenderer.invoke(IPC_CHANNELS.OTP_BULK_IMPORT, request),
   },
 
   window: {
@@ -346,8 +355,10 @@ const api = {
 
   quickPicker: {
     search: (query: string) => ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_SEARCH, { query }),
-    action: (itemId: string, action: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_ACTION, { itemId, action }),
+    action: (itemId: string, action: string, fieldId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_ACTION, { itemId, action, fieldId }),
+    getCustomFields: (itemId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_GET_CUSTOM_FIELDS, { itemId }),
     show: () => ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_SHOW),
     hide: () => ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_HIDE),
     getItems: () => ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_GET_ITEMS),
@@ -446,6 +457,8 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_ITEMS_CHANGED);
   // Remove external sync watcher listener
   ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED);
+  // Remove app deep-link navigate listener (Fase 1 FOCUS_APP)
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.APP_NAVIGATE);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

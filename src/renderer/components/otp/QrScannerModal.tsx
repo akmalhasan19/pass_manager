@@ -4,6 +4,7 @@ import Modal from '../ui/Modal';
 import { decodeQrImage, type QrScanResult } from '../../utils/parseOtpauthUri';
 import type { TotpConfig } from '../../../shared/types';
 import { sanitizeBase32Secret, sanitizeTotpConfig } from '../../../shared/validation';
+import { isOtpauthMigrationUri } from '../../../shared/parseOtpauthMigration';
 import {
   OTP_DEFAULTS,
   OTP_VALID_PERIODS,
@@ -91,6 +92,13 @@ export default function QrScannerModal({
       setPreviewUrl(src);
       try {
         const result = await decodeQrImage(src, jsQR);
+        // Migration QRs are classified by decodeQrImage so this single-item
+        // scanner can show a targeted hint instead of a generic error.
+        if (!result.success && result.error === 'qrScan.errorMigrationUri') {
+          setError(t('otp.bulkImport.useHubInstead'));
+          setScanning(false);
+          return;
+        }
         handleResult(result);
       } catch {
         setError(t('qrScan.errorUnknown'));
@@ -185,6 +193,11 @@ export default function QrScannerModal({
       // Also try pasting a raw otpauth:// URI string
       const text = e.clipboardData?.getData('text/plain');
       if (text) {
+        if (isOtpauthMigrationUri(text)) {
+          e.preventDefault();
+          setError(t('otp.bulkImport.useHubInstead'));
+          return;
+        }
         const { parseOtpauthUri, parsedToTotpConfig } = await import('../../utils/parseOtpauthUri');
         const parsed = parseOtpauthUri(text.trim());
         if (parsed) {

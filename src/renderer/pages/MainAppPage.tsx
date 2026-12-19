@@ -9,6 +9,8 @@ import VaultConflictDialog from '../components/ui/VaultConflictDialog';
 import SyncMergeConflictModal from '../components/ui/SyncMergeConflictModal';
 import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
+import UpdateBanner from '../components/ui/UpdateBanner';
+import { useUpdateStore } from '../stores/updateStore';
 import { useAutoLock } from '../hooks/useAutoLock';
 import { useItemStore } from '../stores/itemStore';
 import { useUIStore } from '../stores/uiStore';
@@ -86,6 +88,26 @@ export default function MainAppPage(): React.ReactElement {
       setIsReloadingExternal(false);
     }
   }, [refreshVisibleData, t]);
+
+  // Fase 2 (v0.10.0): subscribe to auto-updater events once for the whole
+  // session; the returned cleanup removes every update listener on unmount.
+  useEffect(() => {
+    const cleanup = useUpdateStore.getState().initListeners();
+    return cleanup;
+  }, []);
+
+  // Fase 1 (FOCUS_APP): receive deep-link navigation pushed from the main
+  // process when the browser extension asks to open/focus the desktop app.
+  useEffect(() => {
+    const electron = window.electron;
+    if (!electron?.app?.onNavigate) return;
+    electron.app.onNavigate((event) => {
+      useUIStore.getState().setPendingDeepLink(event);
+    });
+    return () => {
+      electron.app.removeNavigateListener?.();
+    };
+  }, []);
 
   // Refresh visible lists when the browser extension creates/updates an
   // item (main process pushes `vault:itemsChanged`).
@@ -202,6 +224,7 @@ export default function MainAppPage(): React.ReactElement {
       <TitleBar />
       <OtpOnboardingBanner />
       <ExtensionSetupBanner />
+      <UpdateBanner />
       {externalChange && (
         <div className="flex items-center justify-between gap-3 border-b border-accent-200 bg-accent-50 px-4 py-2 text-xs text-accent-800 dark:border-accent-800/50 dark:bg-accent-900/30 dark:text-accent-200">
           <span>{t('vault.externalChange.banner')}</span>

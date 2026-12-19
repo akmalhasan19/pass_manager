@@ -10,6 +10,45 @@ export interface Folder {
   children?: Folder[];
 }
 
+// --- Fase 1 (v0.10.0): Extension deep-link focus (FOCUS_APP) ---
+
+export type AppDeepLinkRoute = 'unlock' | 'newItem' | 'settings' | 'home';
+
+export interface AppNavigateEvent {
+  route: AppDeepLinkRoute;
+  /** Validated http/https URL from the active browser tab (prefill for New Item). */
+  prefillUrl?: string;
+  /** Sanitized suggested title (e.g. hostname) for New Item prefill. */
+  prefillTitle?: string;
+}
+
+// --- Fase 2 (v0.10.0): In-app auto-update UI ---
+
+/** Lifecycle status of the in-app auto-updater, mirrored in `updateStore`. */
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+/** Metadata about an available update, pushed from the main process. */
+export interface AppUpdateInfo {
+  version: string;
+  releaseDate?: string;
+  releaseNotes?: string;
+}
+
+/** Download progress pushed from the main process while an update downloads. */
+export interface AppUpdateProgress {
+  percent: number;
+  transferred: number;
+  total: number;
+  bytesPerSecond: number;
+}
+
 export interface TotpConfig {
   secret: string;
   period: number;
@@ -115,6 +154,47 @@ export interface CustomFieldInput {
   fieldType: CustomFieldType;
   value: string;
   sortOrder?: number;
+}
+
+// --- Fase 3 (v0.10.0): Quick Picker custom field metadata ---
+// Metadata-only view sent to the Quick Picker overlay. It deliberately
+// carries NO `value` and NO `valueEncrypted`: decryption + copy happen
+// exclusively in the main process (see `copy_custom_field` action).
+export interface QuickPickerCustomFieldMeta {
+  id: string;
+  label: string;
+  fieldType: CustomFieldType;
+}
+
+// --- Fase 4 (v0.10.0): Bulk 2FA Import (Google Authenticator otpauth-migration://) ---
+
+export interface BulkOtpImportEntry {
+  /** Mode penempatan: buat item baru di folder target atau tempel ke item existing. */
+  mode: 'create' | 'attach';
+  /** Wajib saat mode === 'attach'. */
+  targetItemId?: string;
+  /** Wajib saat mode === 'create'. */
+  title: string;
+  username?: string;
+  url?: string;
+  /** Base32 secret hasil dekode (hanya transit over IPC; di-wipe segera setelah enkripsi). */
+  secret: string;
+  period: number;
+  digits: 6 | 8;
+  algorithm: 'SHA1' | 'SHA256' | 'SHA512';
+}
+
+export interface BulkOtpImportRequest {
+  /** Folder tujuan untuk entry dengan mode === 'create' (fallback ke root/folder default bila kosong). */
+  targetFolderId?: string | null;
+  entries: BulkOtpImportEntry[];
+}
+
+export interface BulkOtpImportResult {
+  createdCount: number;
+  attachedCount: number;
+  skippedCount: number;
+  errors: Array<{ index: number; title: string; reason: string }>;
 }
 
 // --- Opt-In Breached Password Audit (v0.2.0) ---

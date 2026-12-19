@@ -1,4 +1,5 @@
 import type { TotpConfig } from '../../shared/types';
+import { isOtpauthMigrationUri } from '../../shared/parseOtpauthMigration';
 
 export interface ParsedOtpauth {
   type: 'totp' | 'hotp';
@@ -143,6 +144,12 @@ export async function decodeQrImage(
 
       const parsed = parseOtpauthUri(code.data);
       if (!parsed) {
+        // Google Authenticator batch exports get their own error key so the
+        // single-item scanner can point users to Bulk 2FA Import (Fase 4).
+        if (isOtpauthMigrationUri(code.data)) {
+          resolve({ success: false, error: 'qrScan.errorMigrationUri' });
+          return;
+        }
         resolve({ success: false, error: 'qrScan.errorInvalidOtpUri' });
         return;
       }

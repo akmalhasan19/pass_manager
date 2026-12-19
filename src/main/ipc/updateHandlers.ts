@@ -6,6 +6,19 @@ let updater: AppUpdater | null = null;
 let isChecking = false;
 
 /**
+ * Hook invoked before `quitAndInstall()` so the main process can mark the
+ * session as quitting (`isQuitting = true`). Without this, the close-to-tray
+ * handler in `src/main/index.ts` would intercept the window close triggered
+ * by the installer restart and the update would never install.
+ */
+let onBeforeQuitAndInstall: (() => void) | null = null;
+
+/** Register the callback fired right before `quitAndInstall()` runs. */
+export function setOnBeforeQuitAndInstall(callback: (() => void) | null): void {
+  onBeforeQuitAndInstall = callback;
+}
+
+/**
  * Initialize and configure the auto-updater.
  * Should be called after the main window is created.
  */
@@ -19,40 +32,50 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
 
   // --- Event: Update available ---
   updater.on('update-available', (info) => {
-    mainWindow.webContents.send(IPC_CHANNELS.UPDATE_AVAILABLE, {
-      version: info.version,
-      releaseDate: info.releaseDate,
-      releaseNotes: info.releaseNotes,
-    });
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.UPDATE_AVAILABLE, {
+        version: info.version,
+        releaseDate: info.releaseDate,
+        releaseNotes: info.releaseNotes,
+      });
+    }
   });
 
   // --- Event: No update available ---
   updater.on('update-not-available', () => {
-    mainWindow.webContents.send(IPC_CHANNELS.UPDATE_NOT_AVAILABLE);
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.UPDATE_NOT_AVAILABLE);
+    }
     isChecking = false;
   });
 
   // --- Event: Download progress ---
   updater.on('download-progress', (progress) => {
-    mainWindow.webContents.send(IPC_CHANNELS.UPDATE_DOWNLOAD_PROGRESS, {
-      percent: Math.round(progress.percent),
-      transferred: progress.transferred,
-      total: progress.total,
-      bytesPerSecond: progress.bytesPerSecond,
-    });
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.UPDATE_DOWNLOAD_PROGRESS, {
+        percent: Math.round(progress.percent),
+        transferred: progress.transferred,
+        total: progress.total,
+        bytesPerSecond: progress.bytesPerSecond,
+      });
+    }
   });
 
   // --- Event: Update downloaded ---
   updater.on('update-downloaded', () => {
-    mainWindow.webContents.send(IPC_CHANNELS.UPDATE_DOWNLOADED);
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.UPDATE_DOWNLOADED);
+    }
     isChecking = false;
   });
 
   // --- Event: Error ---
   updater.on('error', (error) => {
-    mainWindow.webContents.send(IPC_CHANNELS.UPDATE_ERROR, {
-      message: error.message,
-    });
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.UPDATE_ERROR, {
+        message: error.message,
+      });
+    }
     isChecking = false;
   });
 }
@@ -86,6 +109,9 @@ export async function downloadUpdate(): Promise<void> {
  */
 export function quitAndInstall(): void {
   if (!updater) return;
+  // Mark the session as quitting first so the close-to-tray handler does not
+  // swallow the window close triggered by the installer restart.
+  onBeforeQuitAndInstall?.();
   updater.quitAndInstall(false, true);
 }
 

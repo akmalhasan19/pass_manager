@@ -37,6 +37,8 @@ import {
   type CreateItemResponse,
   type UpdateItemResponse,
   type SearchItemsResponse,
+  type FocusAppRequest,
+  type FocusAppResponse,
   type ErrorResponse,
 } from './nativeMessaging';
 
@@ -384,6 +386,120 @@ function validateUpdateItemRequest(
   };
 }
 
+export const FOCUS_APP_MAX_PREFILL_URL_LENGTH = 2048;
+export const FOCUS_APP_MAX_PREFILL_TITLE_LENGTH = 200;
+export const FOCUS_APP_ROUTES = ['unlock', 'newItem', 'settings', 'home'] as const;
+
+/**
+ * Validate a FOCUS_APP request (Fase 1). `route` must be one of the known
+ * deep-link routes; `prefillUrl` must be http/https and ≤ 2048 chars
+ * (rejects `javascript:`/`data:`/`file:`/`chrome:`); `prefillTitle` ≤ 200 chars.
+ */
+export function validateFocusAppRequest(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<FocusAppRequest> {
+  let route: FocusAppRequest['route'];
+  if (raw.route !== undefined) {
+    if (
+      typeof raw.route !== 'string' ||
+      !(FOCUS_APP_ROUTES as readonly string[]).includes(raw.route)
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: ErrorCode.INVALID_MESSAGE,
+          message: 'Missing or invalid "route" value.',
+          field: 'route',
+        },
+      };
+    }
+    route = raw.route as FocusAppRequest['route'];
+  }
+
+  let prefillUrl: string | undefined;
+  if (raw.prefillUrl !== undefined) {
+    if (
+      typeof raw.prefillUrl !== 'string' ||
+      raw.prefillUrl.length > FOCUS_APP_MAX_PREFILL_URL_LENGTH
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: ErrorCode.INVALID_MESSAGE,
+          message: `"prefillUrl" must be a string of at most ${FOCUS_APP_MAX_PREFILL_URL_LENGTH} characters.`,
+          field: 'prefillUrl',
+        },
+      };
+    }
+    if (!isValidUrl(raw.prefillUrl)) {
+      return {
+        ok: false,
+        error: {
+          code: ErrorCode.INVALID_URL,
+          message: 'prefillUrl must use http: or https: protocol.',
+          field: 'prefillUrl',
+        },
+      };
+    }
+    prefillUrl = raw.prefillUrl;
+  }
+
+  let prefillTitle: string | undefined;
+  if (raw.prefillTitle !== undefined) {
+    if (
+      typeof raw.prefillTitle !== 'string' ||
+      raw.prefillTitle.length > FOCUS_APP_MAX_PREFILL_TITLE_LENGTH
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: ErrorCode.INVALID_MESSAGE,
+          message: `"prefillTitle" must be a string of at most ${FOCUS_APP_MAX_PREFILL_TITLE_LENGTH} characters.`,
+          field: 'prefillTitle',
+        },
+      };
+    }
+    prefillTitle = raw.prefillTitle;
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: HostRequestType.FOCUS_APP,
+      route,
+      prefillUrl,
+      prefillTitle,
+    },
+  };
+}
+
+function validateFocusAppResponse(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<FocusAppResponse> {
+  if (typeof raw.focused !== 'boolean' || typeof raw.vaultLocked !== 'boolean') {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "focused"/"vaultLocked" field.',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: ExtensionResponseType.FOCUS_APP_RESPONSE,
+      focused: raw.focused,
+      vaultLocked: raw.vaultLocked,
+    },
+  };
+}
+
 function validateSearchItemsRequest(
   base: ProtocolMessage,
   raw: Record<string, unknown>,
@@ -464,6 +580,9 @@ export function validateIncomingRequest(data: unknown): ValidationResult<HostReq
 
     case HostRequestType.SEARCH_ITEMS:
       return validateSearchItemsRequest(base, raw);
+
+    case HostRequestType.FOCUS_APP:
+      return validateFocusAppRequest(base, raw);
 
     default:
       return {
@@ -849,6 +968,9 @@ export function validateIncomingResponse(data: unknown): ValidationResult<Extens
 
     case ExtensionResponseType.SEARCH_ITEMS_RESPONSE:
       return validateSearchItemsResponse(base, raw);
+
+    case ExtensionResponseType.FOCUS_APP_RESPONSE:
+      return validateFocusAppResponse(base, raw);
 
     case ExtensionResponseType.ERROR:
       return validateErrorResponse(base, raw);

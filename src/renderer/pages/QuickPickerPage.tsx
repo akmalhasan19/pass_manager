@@ -29,6 +29,10 @@ interface QuickPickerItem {
   url: string;
   emoji: string | null;
   isFavorite: boolean;
+  /** Fase 3 (v0.10.0): presence flags — hide irrelevant actions per item. */
+  hasPassword?: boolean;
+  hasOtp?: boolean;
+  customFieldCount?: number;
   /** Deep-search match source (notes / tag / custom field), when applicable. */
   matchedIn?: 'title' | 'username' | 'url' | 'tag' | 'customField' | 'notes' | 'folder';
   /** Custom field label when `matchedIn === 'customField'`. */
@@ -46,7 +50,33 @@ function matchBadge(item: QuickPickerItem): string | null {
   return null;
 }
 
-type QuickPickerAction = 'copy_username' | 'copy_password' | 'copy_otp' | 'open_url';
+type QuickPickerAction =
+  | 'copy_username'
+  | 'copy_password'
+  | 'copy_otp'
+  | 'open_url'
+  | 'copy_custom_field';
+
+/** Fase 3 (v0.10.0): metadata-only custom field (no value, ever). */
+interface QuickPickerCustomFieldMeta {
+  id: string;
+  label: string;
+  fieldType: 'text' | 'hidden' | 'url' | 'date';
+}
+
+/** Leading icon per custom field type in the quick-action submenu. */
+function customFieldIcon(fieldType: QuickPickerCustomFieldMeta['fieldType']): string {
+  switch (fieldType) {
+    case 'hidden':
+      return '\u{1F512}';
+    case 'url':
+      return '\u{1F517}';
+    case 'date':
+      return '\u{1F4C5}';
+    default:
+      return '\u{1F4C4}';
+  }
+}
 
 interface Toast {
   id: string;
@@ -180,14 +210,32 @@ async function invokeQuickPickerSearch(query: string): Promise<QuickPickerItem[]
 async function invokeQuickPickerAction(
   itemId: string,
   action: QuickPickerAction,
+  fieldId?: string,
 ): Promise<QuickPickerActionResponse> {
   if (!window.electron?.quickPicker?.action) {
     return { success: false };
   }
   try {
-    return (await window.electron.quickPicker.action(itemId, action)) as QuickPickerActionResponse;
+    return (await window.electron.quickPicker.action(
+      itemId,
+      action,
+      fieldId,
+    )) as QuickPickerActionResponse;
   } catch {
     return { success: false };
+  }
+}
+
+/** Fase 3 (v0.10.0): load metadata-only custom fields for the selected item. */
+async function invokeGetCustomFields(itemId: string): Promise<QuickPickerCustomFieldMeta[]> {
+  if (!window.electron?.quickPicker?.getCustomFields) {
+    return [];
+  }
+  try {
+    const result = await window.electron.quickPicker.getCustomFields(itemId);
+    return (result.data ?? []) as QuickPickerCustomFieldMeta[];
+  } catch {
+    return [];
   }
 }
 
@@ -202,6 +250,10 @@ export default function QuickPickerPage(): React.ReactElement {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  // Fase 3 (v0.10.0): metadata-only custom fields for the selected item.
+  const [customFields, setCustomFields] = useState<QuickPickerCustomFieldMeta[]>([]);
+  const [selectedFieldIndex, setSelectedFieldIndex] = useState(0);
+  const [fieldsOpen, setFieldsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const { toasts, addToast } = useToasts();
@@ -261,8 +313,8 @@ export default function QuickPickerPage(): React.ReactElement {
   // -------------------------------------------------------------------------
 
   const performAction = useCallback(
-    async (itemId: string, action: QuickPickerAction) => {
-      const result = await invokeQuickPickerAction(itemId, action);
+    async (itemId: string, action: QuickPickerAction, fieldId?: string) => {
+      const result = await invokeQuickPickerAction(itemId, action, fieldId);
       if (!result.success) {
         addToast('Action failed', 'error');
         return;
@@ -273,6 +325,7 @@ export default function QuickPickerPage(): React.ReactElement {
         copy_password: 'Password copied to clipboard',
         copy_otp: 'OTP copied to clipboard',
         open_url: 'URL opened in browser',
+        copy_custom_field: 'Custom field copied to clipboard',
       };
 
       addToast(result.data?.clipboard?.message ?? actionLabels[action], 'success');
@@ -293,13 +346,67 @@ export default function QuickPickerPage(): React.ReactElement {
   // Keyboard navigation
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Fase 3 (v0.10.0): load metadata-only custom fields for the selected item.
+  // Cleared whenever the query, the selected item, or the overlay changes.
+  // -------------------------------------------------------------------------
+
+  useEffect(() => {
+    setCustomFields([]);
+    setSelectedFieldIndex(0);
+    setFieldsOpen(false);
+    if (!selectedItemId) return;
+    const item = items.find((i) => i.id === selectedItemId);
+    if (!item || !(item.customFieldCount && item.customFieldCount > 0)) return;
+    let cancelled = false;
+    void invokeGetCustomFields(selectedItemId).then((fields) => {
+      if (!cancelled) setCustomFields(fields);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedItemId, items]);
+
+  useEffect(() => {
+    setCustomFields([]);
+    setSelectedFieldIndex(0);
+    setFieldsOpen(false);
+  }, [query]);
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (fieldsOpen) {
+          setFieldsOpen(false);
+          setSelectedFieldIndex(0);
+          return;
+        }
         if (window.electron?.quickPicker?.hide) {
           window.electron.quickPicker.hide();
         }
         return;
+      }
+
+      // Sub-menu keyboard navigation (Fase 3): ↑/↓ move, Enter copies.
+      if (fieldsOpen && customFields.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSelectedFieldIndex((prev) => Math.min(prev + 1, customFields.length - 1));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSelectedFieldIndex((prev) => Math.max(prev - 1, 0));
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const field = customFields[selectedFieldIndex];
+          if (field && selectedItemId) {
+            void performAction(selectedItemId, 'copy_custom_field', field.id);
+          }
+          return;
+        }
       }
 
       if (e.key === 'ArrowDown') {
@@ -322,7 +429,16 @@ export default function QuickPickerPage(): React.ReactElement {
         const item = filteredItems[selectedIndex];
         if (item) {
           setSelectedItemId(item.id);
+          if (item.customFieldCount && item.customFieldCount > 0) {
+            setFieldsOpen(true);
+          }
         }
+        return;
+      }
+
+      if (e.key === 'Tab' && selectedItemId && customFields.length > 0) {
+        e.preventDefault();
+        setFieldsOpen((prev) => !prev);
         return;
       }
 
@@ -348,7 +464,15 @@ export default function QuickPickerPage(): React.ReactElement {
         }
       }
     },
-    [filteredItems, selectedIndex, selectedItemId, performAction],
+    [
+      filteredItems,
+      selectedIndex,
+      selectedItemId,
+      performAction,
+      fieldsOpen,
+      customFields,
+      selectedFieldIndex,
+    ],
   );
 
   // -------------------------------------------------------------------------
@@ -532,6 +656,13 @@ export default function QuickPickerPage(): React.ReactElement {
                     {matchBadge(item)}
                   </span>
                 )}
+                {/* Fase 3 (v0.10.0): custom field count badge */}
+                {item.customFieldCount !== undefined && item.customFieldCount > 0 && (
+                  <span className="shrink-0 rounded-full bg-surface-800 px-2 py-0.5 text-[10px] font-medium text-surface-300">
+                    {'\u{1F9E9} '}
+                    {item.customFieldCount}
+                  </span>
+                )}
                 {item.isFavorite && (
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
@@ -557,32 +688,77 @@ export default function QuickPickerPage(): React.ReactElement {
             <span className="text-xs text-surface-500">{selectedItem.username}</span>
           </div>
           <div className="flex flex-wrap gap-2">
-            <ActionButton
-              label="Copy Username"
-              shortcut="Ctrl+C"
-              onClick={() => handleAction('copy_username')}
-              variant="primary"
-            />
-            <ActionButton
-              label="Copy Password"
-              shortcut="Ctrl+V"
-              onClick={() => handleAction('copy_password')}
-              variant="primary"
-            />
-            <ActionButton
-              label="Copy OTP"
-              shortcut="Ctrl+T"
-              onClick={() => handleAction('copy_otp')}
-              variant="secondary"
-            />
-            <ActionButton
-              label="Open URL"
-              shortcut="Ctrl+O"
-              onClick={() => handleAction('open_url')}
-              variant="secondary"
-              disabled={!selectedItem.url}
-            />
+            {/* Fase 3 (v0.10.0): hide actions the item cannot service. */}
+            {selectedItem.username && (
+              <ActionButton
+                label="Copy Username"
+                shortcut="Ctrl+C"
+                onClick={() => handleAction('copy_username')}
+                variant="primary"
+              />
+            )}
+            {selectedItem.hasPassword && (
+              <ActionButton
+                label="Copy Password"
+                shortcut="Ctrl+V"
+                onClick={() => handleAction('copy_password')}
+                variant="primary"
+              />
+            )}
+            {selectedItem.hasOtp && (
+              <ActionButton
+                label="Copy OTP"
+                shortcut="Ctrl+T"
+                onClick={() => handleAction('copy_otp')}
+                variant="secondary"
+              />
+            )}
+            {selectedItem.url && (
+              <ActionButton
+                label="Open URL"
+                shortcut="Ctrl+O"
+                onClick={() => handleAction('open_url')}
+                variant="secondary"
+              />
+            )}
+            {customFields.length > 0 && (
+              <ActionButton
+                label={fieldsOpen ? 'Hide Fields' : 'Custom Fields'}
+                shortcut="Tab"
+                onClick={() => setFieldsOpen((prev) => !prev)}
+                variant="secondary"
+              />
+            )}
           </div>
+
+          {/* Fase 3 (v0.10.0): metadata-only custom field submenu.
+              Labels + types only — values never reach this window. */}
+          {fieldsOpen && customFields.length > 0 && (
+            <div className="mt-3 flex flex-col gap-1">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-surface-500">
+                Custom Fields
+              </span>
+              {customFields.map((field, index) => (
+                <button
+                  key={field.id}
+                  type="button"
+                  onClick={() =>
+                    selectedItemId &&
+                    void performAction(selectedItemId, 'copy_custom_field', field.id)
+                  }
+                  onMouseEnter={() => setSelectedFieldIndex(index)}
+                  className={`flex items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
+                    index === selectedFieldIndex
+                      ? 'bg-accent-600/30 text-surface-100'
+                      : 'text-surface-300 hover:bg-surface-800/70'
+                  }`}
+                >
+                  <span aria-hidden="true">{customFieldIcon(field.fieldType)}</span>
+                  <span className="truncate">Copy {field.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

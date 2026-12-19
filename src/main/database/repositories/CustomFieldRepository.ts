@@ -72,6 +72,44 @@ export class CustomFieldRepository {
   }
 
   /**
+   * Fase 3 (v0.10.0): jumlah custom field per item dalam 1 query agregasi
+   * (tanpa N+1). Dipakai Quick Picker untuk menampilkan badge tanpa
+   * memuat nilai terenkripsi satu per satu.
+   */
+  getCountsByItem(): Map<string, number> {
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const stmt = db.prepare(
+      'SELECT item_id, COUNT(*) AS cnt FROM item_custom_fields GROUP BY item_id',
+    );
+    const counts = new Map<string, number>();
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as Record<string, unknown>;
+      counts.set(row.item_id as string, Number(row.cnt));
+    }
+    stmt.free();
+    return counts;
+  }
+
+  /** Mengambil satu custom field berdasarkan id (untuk lookup Quick Picker). */
+  getById(id: string): CustomField | null {
+    assertValidId(id, 'customField');
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const stmt = db.prepare('SELECT * FROM item_custom_fields WHERE id = ?');
+    stmt.bind([id]);
+
+    let field: CustomField | null = null;
+    if (stmt.step()) {
+      field = this.rowToCustomField(stmt.getAsObject() as Record<string, unknown>);
+    }
+    stmt.free();
+    return field;
+  }
+
+  /**
    * Atomically synchronizes an item's custom fields with the given list in
    * a single transaction: rows whose ids are absent from `fields` are
    * deleted, rows with a matching id are updated, and the rest are inserted

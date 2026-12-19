@@ -10,6 +10,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Extension Deep-Link Focus, In-App Auto-Update UI, Quick Picker Custom Fields & Bulk 2FA Import (v0.10.0)
+
+- **Extension ↔ Desktop App Bi-Directional Focus & Deep-Link (`FOCUS_APP`)**:
+  - Native Messaging Protocol v1 extended **additively** (`PROTOCOL_VERSION` stays `1`): `FOCUS_APP` / `FOCUS_APP_RESPONSE` requests and responses in `src/shared/protocols/nativeMessaging.ts`, mirrored in the browser extension and `native-messaging-v1.schema.json`. Runtime validation requires a whitelisted `route` (`unlock` | `newItem` | `settings` | `home`), `prefillUrl` ≤ 2048 chars with `http:`/`https:` only (rejects `javascript:`, `data:`, `file:`), and `prefillTitle` ≤ 200 chars.
+  - `FOCUS_APP` is intentionally exempt from `VAULT_LOCKED` rejection so "Open App" can raise the Lock Screen; when unlocked, `app:navigate` pushes a sanitized deep link (`AppNavigateEvent`) to the renderer, which opens Settings/Home or a prefilled New Item form via transient `pendingDeepLink` state in `uiStore`. No secret data ever travels through `FOCUS_APP`.
+- **In-App Auto-Update UI & Release Notification Flow**:
+  - New RAM-only `updateStore` (Zustand, never persisted) drives a non-intrusive `UpdateBanner` on `MainAppPage` and a **Software Updates** card in Settings → About (status, last-checked time, progress bar, contextual Check / Download / Restart & Install actions). `electron-updater` stays `autoDownload = false`; checks happen only on explicit user action, and dev/offline failures degrade to a friendly unavailable state.
+  - Hardening: `isDestroyed()` guards on all `webContents.send` calls and an `onBeforeQuitAndInstall` hook that sets `isQuitting = true` so `quitAndInstall()` is never swallowed by close-to-tray.
+- **Quick Picker for Non-Login Items (Custom Fields & Secret Templates)**:
+  - `getQuickPickerAllItems()` / empty-query `fuzzySearch` no longer discard items without username/password: API Key, Card, Server/DB, and Recovery Code template items now appear (favorites first, then newest), with `hasPassword` / `hasOtp` / `customFieldCount` (one aggregation query, no N+1) on `QuickPickerItem`.
+  - New metadata-only `quickPicker:getCustomFields` returns only `{ id, label, fieldType }` — encrypted values are never decrypted or sent to the overlay. `copy_custom_field` decrypts in the main process with anti-IDOR ownership checks (`field.itemId === itemId`), copies via `clipboardService` with auto-clear, and wipes plaintext/buffer in `finally`.
+  - Overlay shows a 🧩 count badge, hides irrelevant standard actions, and offers a keyboard-navigable custom-field submenu (`↑`/`↓`, `Enter`, `Escape`, `Tab`).
+- **Bulk 2FA Import from Google Authenticator (`otpauth-migration://`)**:
+  - New zero-dependency Protobuf decoder (`src/shared/parseOtpauthMigration.ts`): bounds-checked varint/length-delimited reads, RFC 4648 Base32 encoding for secrets with immediate binary wipe, SHA1/SHA256/SHA512 + 6/8-digit mapping, HOTP/MD5 marked unsupported, and multi-QR batch metadata (`version`, `batchSize`, `batchIndex`, `batchId`).
+  - New transactional `otp:bulkImport` handler encrypts each secret under the active DEK inside **one SQLite transaction** (create-new or attach-to-existing), persists atomically, refreshes the search index, and wipes every secret/buffer in `finally`.
+  - New `BulkOtpImportModal` (image upload/drag/drop/paste or URI paste, jsQR decoding, batch progress with deduplication, smart attach suggestions, secret-free review table) opened from the new **Import 2FA** button in the Authenticator Hub; `QrScannerModal` now points migration QRs to that flow.
+- **Bugfixes found by the v0.10.0 E2E suite**:
+  - Quick Picker overlay failed to load its preload (`'../../preload/index.js'` resolved outside `dist-electron/`, leaving `window.electron` undefined); corrected to `'../preload/index.js'`, matching the main window.
+  - Renderer unlock/lock transitions now sync `setQuickPickerVaultState()` (via `SHORTCUT_ENABLED_STATE`), so the overlay's vault-locked gate works after a normal unlock instead of staying permanently "locked".
+- **Invariants & verification**: zero schema migration (`schema_version` stays 6), zero new dependencies, protocol v1 additive only, 100% EN/ID i18n parity, zero sensitive logging, deterministic `secureClear()`/`secureClearString()` in `finally`. Verified by unit/integration suites (`extensionService.focusApp`, `updateStore`, `quickPickerCustomFields`, `parseOtpauthMigration`, `bulkOtpImportFlow`, `quickPickerCustomFieldFlow`, `localeParity`), the new Playwright suite `v10-deeplink-updater-quickpicker-2fa-import.spec.ts`, and the browser-extension test/build pipeline. Design document marked `Implemented`.
+
 #### Credential & Secret Expiry Tracking + Scoped .spm v2 Export (v0.9.0)
 
 - **Credential & secret expiry tracking (zero migration, schema stays v6)**:

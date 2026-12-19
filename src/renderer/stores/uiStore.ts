@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { AppNavigateEvent } from '../../shared/types';
 
 export type ActiveView =
   | 'home'
@@ -20,6 +21,8 @@ interface UIState {
   /** Tag being browsed when `activeView === 'tag'` (Fase 3). */
   selectedTagId: string | null;
   centerPanelVisible: boolean;
+  /** Transient deep-link event from the browser extension (Fase 1 FOCUS_APP), consumed by MainPanel. */
+  pendingDeepLink: AppNavigateEvent | null;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   /** @deprecated Use the Theme setting in settingsStore instead. */
@@ -31,6 +34,8 @@ interface UIState {
   setSelectedTagId: (tagId: string | null) => void;
   toggleCenterPanel: () => void;
   setCenterPanelVisible: (visible: boolean) => void;
+  setPendingDeepLink: (event: AppNavigateEvent | null) => void;
+  clearPendingDeepLink: () => void;
   reset: () => void;
 }
 
@@ -46,6 +51,7 @@ export const useUIStore = create<UIState>((set) => ({
   activeView: 'home',
   selectedTagId: null,
   centerPanelVisible: true,
+  pendingDeepLink: null,
 
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
 
@@ -67,11 +73,16 @@ export const useUIStore = create<UIState>((set) => ({
 
   setCenterPanelVisible: (visible: boolean) => set({ centerPanelVisible: visible }),
 
+  setPendingDeepLink: (event: AppNavigateEvent | null) => set({ pendingDeepLink: event }),
+
+  clearPendingDeepLink: () => set({ pendingDeepLink: null }),
+
   reset: () =>
     set({
       activeView: 'home',
       selectedTagId: null,
       centerPanelVisible: true,
       quickFindOpen: false,
+      pendingDeepLink: null,
     }),
 }));

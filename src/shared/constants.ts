@@ -266,6 +266,20 @@ export const EXPIRY_TRACKING_CONFIG = {
   MAX_VALID_YEAR: 2100,
 } as const;
 
+/** Konfigurasi Quick Picker untuk item non-login (v0.10.0 Fase 3). */
+export const QUICK_PICKER_CUSTOM_FIELD_CONFIG = {
+  /** Batas maksimum custom field yang ditampilkan per item di Quick Picker. */
+  MAX_FIELDS_PER_ITEM: 30,
+} as const;
+
+/** Konfigurasi bulk 2FA import dari Google Authenticator (v0.10.0 Fase 4). */
+export const BULK_OTP_IMPORT_CONFIG = {
+  /** Batas maksimum akun TOTP dalam satu kali commit batch untuk mencegah payload abnormal. */
+  MAX_ENTRIES_PER_IMPORT: 200,
+  /** Batas panjang payload base64 URI otpauth-migration:// (64 KB). */
+  MAX_MIGRATION_URI_LENGTH: 65_536,
+} as const;
+
 /** Konfigurasi scoped / selective `.spm` v2 export (v0.9.0). */
 export const SCOPED_EXPORT_CONFIG = {
   /** Batas wajar item terpilih pada mode scope 'items' untuk mencegah payload IPC abnormal. */

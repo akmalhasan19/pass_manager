@@ -18,6 +18,7 @@ import {
   hideQuickPicker,
   type QuickPickerAction,
   getQuickPickerAllItems,
+  getQuickPickerCustomFields,
 } from '../quickPicker/quickPickerManager';
 import { logger } from '../../shared/logger';
 
@@ -41,11 +42,23 @@ export function registerQuickPickerHandlers(): void {
     return { success: true, data: items };
   });
 
-  // Perform action on an item
+  // Metadata-only custom fields for one item (Fase 3, v0.10.0)
+  ipcMain.handle(
+    IPC_CHANNELS.QUICK_PICKER_GET_CUSTOM_FIELDS,
+    (_event, { itemId }: { itemId: string }) => {
+      const fields = getQuickPickerCustomFields(itemId);
+      return { success: true, data: fields };
+    },
+  );
+
+  // Perform action on an item (`fieldId` only used by `copy_custom_field`)
   ipcMain.handle(
     IPC_CHANNELS.QUICK_PICKER_ACTION,
-    async (_event, { itemId, action }: { itemId: string; action: QuickPickerAction }) => {
-      const result = await handleQuickPickerAction(itemId, action);
+    async (
+      _event,
+      { itemId, action, fieldId }: { itemId: string; action: QuickPickerAction; fieldId?: string },
+    ) => {
+      const result = await handleQuickPickerAction(itemId, action, fieldId);
       return { success: result !== null, data: result };
     },
   );
@@ -71,6 +84,7 @@ export function registerQuickPickerHandlers(): void {
 export function cleanupQuickPickerHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.QUICK_PICKER_SEARCH);
   ipcMain.removeHandler(IPC_CHANNELS.QUICK_PICKER_GET_ITEMS);
+  ipcMain.removeHandler(IPC_CHANNELS.QUICK_PICKER_GET_CUSTOM_FIELDS);
   ipcMain.removeHandler(IPC_CHANNELS.QUICK_PICKER_ACTION);
   ipcMain.removeHandler(IPC_CHANNELS.QUICK_PICKER_SHOW);
   ipcMain.removeHandler(IPC_CHANNELS.QUICK_PICKER_HIDE);

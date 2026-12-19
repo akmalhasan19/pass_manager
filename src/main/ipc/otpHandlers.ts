@@ -1,16 +1,32 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { OTP_BATCH_MAX_ITEMS, OTP_DEFAULTS } from '../../shared/constants';
+import {
+  BULK_OTP_IMPORT_CONFIG,
+  MAX_FIELD_LENGTHS,
+  OTP_BATCH_MAX_ITEMS,
+  OTP_DEFAULTS,
+} from '../../shared/constants';
 import { assertValidId } from '../../shared/sqlSafety';
 import { generateTOTP, getRemainingSeconds, detectClockDrift } from '../services/totpService';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
-import type { AuthenticatorItemSummary, BatchOtpCodeEntry, TotpConfig } from '../../shared/types';
+import type {
+  AuthenticatorItemSummary,
+  BatchOtpCodeEntry,
+  BulkOtpImportEntry,
+  BulkOtpImportRequest,
+  BulkOtpImportResult,
+  TotpConfig,
+} from '../../shared/types';
 import { ItemRepository } from '../database/repositories/ItemRepository';
-import { isDatabaseOpen, getDatabase } from '../database/connection';
+import { FolderRepository } from '../database/repositories/FolderRepository';
+import { isDatabaseOpen, getDatabase, saveDatabase } from '../database/connection';
 import { getMasterKey } from './authHandlers';
-import { decryptString } from '../crypto/encryption';
+import { decryptString, encryptString } from '../crypto/encryption';
+import { sanitizeField, sanitizeTotpConfig } from '../../shared/validation';
+import { upsertIndexedItem } from '../services/searchIndexService';
 
 const itemRepo = new ItemRepository();
+const folderRepo = new FolderRepository();
 
 /**
  * Register OTP-related IPC handlers.
@@ -330,6 +346,222 @@ export function registerOtpHandlers(): void {
         success: false,
         error: error instanceof Error ? error.message : 'Unknown error',
       };
+    }
+  });
+
+  /**
+   * OTP_BULK_IMPORT: Persist a batch of decoded TOTP accounts transactionally.
+   *
+   * SECURITY:
+   * - Secrets arrive over IPC as Base32 strings and are encrypted under the
+   *   active DEK inside this handler scope only.
+   * - All mutations run in ONE SQLite transaction; any failure rolls back
+   *   the whole batch (no partial imports persisted to disk).
+   * - Every entry secret and temporary encryption buffer is wiped in
+   *   `finally` (see below), whether the commit succeeded or not.
+   * - Nothing sensitive is ever logged — only counts leave this handler.
+   */
+  ipcMain.handle(IPC_CHANNELS.OTP_BULK_IMPORT, (_event, payload: unknown) => {
+    const request = (payload ?? {}) as BulkOtpImportRequest;
+    const entries = Array.isArray(request.entries) ? request.entries : [];
+    // Collect every buffer that must be wiped before this scope exits.
+    const tempBuffers: Buffer[] = [];
+
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+
+      const activeDek = getMasterKey();
+      if (!activeDek) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+
+      if (entries.length < 1 || entries.length > BULK_OTP_IMPORT_CONFIG.MAX_ENTRIES_PER_IMPORT) {
+        return {
+          success: false,
+          error: `Entries must contain between 1 and ${BULK_OTP_IMPORT_CONFIG.MAX_ENTRIES_PER_IMPORT} accounts.`,
+        };
+      }
+
+      // Resolve the create-mode folder up front (explicit target, else first
+      // folder in the tree, else the vault's default root folder).
+      let createFolderId: string | null = null;
+      if (request.targetFolderId) {
+        try {
+          assertValidId(request.targetFolderId, 'folder');
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Invalid target folder ID.',
+          };
+        }
+        createFolderId = folderRepo.getById(request.targetFolderId) ? request.targetFolderId : null;
+      }
+      if (!createFolderId) {
+        const tree = folderRepo.getTree();
+        createFolderId = tree[0]?.id ?? folderRepo.getFlatList()[0]?.id ?? null;
+      }
+      if (!createFolderId) {
+        return { success: false, error: 'No folder available to create items in.' };
+      }
+
+      const result: BulkOtpImportResult = {
+        createdCount: 0,
+        attachedCount: 0,
+        skippedCount: 0,
+        errors: [],
+      };
+      const affectedItemIds: string[] = [];
+
+      const db = getDatabase();
+      if (!db) {
+        return { success: false, error: 'Database is not open.' };
+      }
+
+      db.run('BEGIN TRANSACTION');
+      try {
+        for (let index = 0; index < entries.length; index++) {
+          const entry: BulkOtpImportEntry = entries[index];
+
+          // Sanitize + validate the TOTP config (secret/digits/algorithm).
+          const { sanitized: totpConfig, error: totpError } = sanitizeTotpConfig({
+            secret: typeof entry.secret === 'string' ? entry.secret : '',
+            period: entry.period,
+            digits: entry.digits,
+            algorithm: entry.algorithm,
+          });
+          if (totpError) {
+            result.skippedCount++;
+            result.errors.push({
+              index,
+              title: typeof entry.title === 'string' ? entry.title : '',
+              reason: totpError,
+            });
+            continue;
+          }
+
+          // SECURITY: Encrypt the secret under the active DEK; the resulting
+          // buffer is wiped again after the transaction commits.
+          const encryptedSecret = encryptString(totpConfig.secret, activeDek);
+          tempBuffers.push(encryptedSecret);
+          // The sanitized copy is a second string reference to the secret — drop it.
+          secureClearString(totpConfig.secret);
+
+          if (entry.mode === 'attach') {
+            if (!entry.targetItemId) {
+              result.skippedCount++;
+              result.errors.push({
+                index,
+                title: entry.title ?? '',
+                reason: 'missing-target-item',
+              });
+              continue;
+            }
+            try {
+              assertValidId(entry.targetItemId, 'item');
+            } catch (error) {
+              result.skippedCount++;
+              result.errors.push({
+                index,
+                title: entry.title ?? '',
+                reason: error instanceof Error ? error.message : 'invalid-target-item',
+              });
+              continue;
+            }
+            if (!itemRepo.getById(entry.targetItemId)) {
+              result.skippedCount++;
+              result.errors.push({ index, title: entry.title ?? '', reason: 'item-not-found' });
+              continue;
+            }
+
+            itemRepo.update(entry.targetItemId, {
+              otpSecretEncrypted: encryptedSecret as unknown as ArrayBuffer,
+              otpPeriod: totpConfig.period,
+              otpDigits: totpConfig.digits,
+              otpAlgorithm: totpConfig.algorithm,
+            });
+            affectedItemIds.push(entry.targetItemId);
+            result.attachedCount++;
+          } else if (entry.mode === 'create') {
+            const title = sanitizeField(
+              'itemTitle',
+              typeof entry.title === 'string' ? entry.title : '',
+            ).trim();
+            if (!title || title.length > MAX_FIELD_LENGTHS.ITEM_TITLE) {
+              result.skippedCount++;
+              result.errors.push({ index, title: entry.title ?? '', reason: 'invalid-title' });
+              continue;
+            }
+            const username = sanitizeField(
+              'username',
+              typeof entry.username === 'string' ? entry.username : '',
+            );
+            if (username.length > MAX_FIELD_LENGTHS.USERNAME) {
+              result.skippedCount++;
+              result.errors.push({ index, title, reason: 'invalid-username' });
+              continue;
+            }
+            const url = sanitizeField('url', typeof entry.url === 'string' ? entry.url : '');
+            if (url.length > MAX_FIELD_LENGTHS.URL) {
+              result.skippedCount++;
+              result.errors.push({ index, title, reason: 'invalid-url' });
+              continue;
+            }
+
+            const created = itemRepo.create(createFolderId, {
+              title,
+              username,
+              url,
+              emoji: '🔐',
+              otpSecretEncrypted: encryptedSecret as unknown as ArrayBuffer,
+              otpPeriod: totpConfig.period,
+              otpDigits: totpConfig.digits,
+              otpAlgorithm: totpConfig.algorithm,
+            });
+            affectedItemIds.push(created.id);
+            result.createdCount++;
+          } else {
+            result.skippedCount++;
+            result.errors.push({ index, title: entry.title ?? '', reason: 'invalid-mode' });
+          }
+        }
+
+        db.run('COMMIT');
+      } catch (error) {
+        try {
+          db.run('ROLLBACK');
+        } catch {
+          // Transaction may already have ended; surface the original error.
+        }
+        throw error;
+      }
+
+      saveDatabase();
+      for (const itemId of affectedItemIds) {
+        try {
+          upsertIndexedItem(itemId, activeDek);
+        } catch {
+          // Index refresh is best-effort; the committed data is already safe.
+        }
+      }
+
+      return { success: true, data: result };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    } finally {
+      // SECURITY: Wipe sensitive material before leaving scope
+      for (const buffer of tempBuffers) {
+        secureClear(buffer);
+      }
+      for (const entry of entries) {
+        if (typeof entry?.secret === 'string') {
+          secureClearString(entry.secret);
+        }
+      }
     }
   });
 }

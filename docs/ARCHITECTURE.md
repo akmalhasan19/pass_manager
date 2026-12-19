@@ -456,6 +456,73 @@ settings, with repository search as fallback for pre-index states.
 - No schema migration (schema stays v6), no new IPC channels, no new
   dependencies.
 
+## Extension Deep-Link, Auto-Update UI, Quick Picker Custom Fields & Bulk 2FA Import (v0.10.0)
+
+Detailed design: [DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2FA-IMPORT.md](DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2FA-IMPORT.md).
+
+### Extension ↔ Desktop Bi-Directional Focus (`FOCUS_APP`)
+
+- Native Messaging Protocol v1 grows additively: `FOCUS_APP` /
+  `FOCUS_APP_RESPONSE` in `src/shared/protocols/nativeMessaging.ts`, the JSON
+  schema (`native-messaging-v1.schema.json`), runtime validation in
+  `src/shared/protocols/validation.ts`, and the mirrored extension protocol.
+  `PROTOCOL_VERSION` stays `1`.
+- `extensionService.handleFocusApp` deliberately bypasses the vault-locked
+  rejection (so "Open App" raises the Lock Screen), focuses the main window
+  via the shared `focusMainWindow()` helper, and — only when unlocked —
+  pushes a sanitized `app:navigate` event (`AppNavigateEvent`) to the
+  renderer. `MainAppPage` stores it as transient `pendingDeepLink` in
+  `uiStore`; `MainPanel` consumes it (Settings/Home routing or a prefilled
+  New Item) and clears it immediately. The extension popup sends
+  `route: 'unlock' | 'newItem' | 'home'` with validated prefill data; the
+  background service worker rate-limits `FOCUS_APP` to 10/min.
+
+### In-App Auto-Update UI
+
+- Existing `update:*` IPC (`updateHandlers.ts` + preload) is unchanged
+  except for `isDestroyed()` send guards and an `onBeforeQuitAndInstall`
+  hook that sets `isQuitting` so close-to-tray cannot intercept
+  `quitAndInstall()`.
+- Renderer: RAM-only `updateStore` (never persisted) subscribes to the
+  `window.electron.updates` events once from `MainAppPage`; `UpdateBanner`
+  shows only on `available` (undismissed) or `downloaded`, and Settings →
+  About renders the full Software Updates card. `autoDownload` remains
+  `false`; failures in dev/offline mode surface as a friendly unavailable
+  state with no background network traffic.
+
+### Quick Picker for Non-Login Items
+
+- `CustomFieldRepository.getCountsByItem()` provides per-item custom-field
+  counts in one `GROUP BY` aggregation (no N+1). `quickPickerManager`
+  includes all items (no username/password filter), sorted favorites-first
+  then newest, exposing `hasPassword` / `hasOtp` / `customFieldCount`.
+- `quickPicker:getCustomFields` returns metadata only (`id`, `label`,
+  `fieldType`, capped by `QUICK_PICKER_CUSTOM_FIELD_CONFIG`). The new
+  `copy_custom_field` action validates the field ID, enforces
+  `field.itemId === itemId` (anti-IDOR), decrypts transiently in the main
+  process, copies through `clipboardService` with auto-clear, and wipes in
+  `finally`. `QuickPickerPage` renders the 🧩 badge, conditional actions,
+  and a keyboard-navigable field submenu.
+
+### Bulk 2FA Import (`otpauth-migration://`)
+
+- `src/shared/parseOtpauthMigration.ts` is a zero-dependency, bounds-checked
+  Protobuf wire-format decoder (varint + length-delimited, unknown fields
+  skipped safely) plus an RFC 4648 Base32 encoder. Binary secrets are wiped
+  (`fill(0)`) right after encoding; HOTP/MD5 accounts are flagged
+  unsupported; multi-QR batch metadata is preserved for the import UI.
+- `otp:bulkImport` (`otpHandlers.ts`) validates entries
+  (`BULK_OTP_IMPORT_CONFIG`, max 200), then writes create/attach entries in
+  **one SQLite transaction** — attach updates the existing item's OTP
+  columns, create inserts a new item in the target/default folder — followed
+  by atomic `saveDatabase()` and search-index refresh. All secrets and
+  encryption buffers are wiped in `finally`; only counts leave the handler.
+- `BulkOtpImportModal` (3 steps: input via image/paste/URI with jsQR,
+  review with batch progress + smart matching, commit/result) is opened
+  from the Authenticator Hub header; secrets live only in component state
+  and are wiped on close/submit/unmount/lock. No schema migration (v6), no
+  new dependencies, 100% EN/ID parity.
+
 ## Build Pipeline
 
 ```

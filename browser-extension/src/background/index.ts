@@ -65,6 +65,7 @@ import {
   type UpdateItemRequest,
   type SearchItemsRequest,
   type UpdateExtensionSettingsRequest,
+  type FocusAppRequest,
   type MatchingItemsResponse,
 } from '../shared/protocol';
 
@@ -87,6 +88,7 @@ const RATE_LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   [HostRequestType.SEARCH_ITEMS]: { maxRequests: 20, windowMs: 60_000 },
   [HostRequestType.LOCK_VAULT]: { maxRequests: 3, windowMs: 60_000 },
   [HostRequestType.UPDATE_EXTENSION_SETTINGS]: { maxRequests: 5, windowMs: 60_000 },
+  [HostRequestType.FOCUS_APP]: { maxRequests: 10, windowMs: 60_000 },
 };
 
 // ---------------------------------------------------------------------------
@@ -538,6 +540,8 @@ async function sendEncryptedRequest<T extends ExtensionResponse>(
 interface UiActionMessage {
   action?: 'openApp' | 'openSettings' | 'openAddItem' | 'autofillSuccess';
   route?: string;
+  prefillUrl?: string;
+  prefillTitle?: string;
 }
 
 chrome.runtime.onMessage.addListener(
@@ -603,15 +607,60 @@ async function handleContentMessage(
 
   if (message.action === 'openApp' || message.action === 'openSettings' || message.action === 'openAddItem') {
     hostShutdown = false;
-    connectToHost();
-    return {
-      type: ExtensionResponseType.CLIPBOARD_CONFIRMATION,
-      field: 'password',
-      clearAfterSeconds: 0,
+
+    const validRoutes = ['unlock', 'newItem', 'settings', 'home'] as const;
+    const requestedRoute =
+      message.action === 'openSettings'
+        ? 'settings'
+        : message.action === 'openAddItem'
+          ? 'newItem'
+          : message.route && (validRoutes as readonly string[]).includes(message.route)
+            ? (message.route as (typeof validRoutes)[number])
+            : 'unlock';
+    const focusRoute = requestedRoute as FocusAppRequest['route'];
+
+    // Ensure we are connected before sending the encrypted FOCUS_APP request.
+    if (!session.handshakeComplete) {
+      if (!nativePort?.isConnected && !wsTransport?.isConnected) {
+        connectToHost();
+      }
+      logRequest(HostRequestType.FOCUS_APP, sender, {
+        level: 'warn',
+        message: 'FOCUS_APP deferred — handshake not complete, host notified to connect',
+        errorCode: ErrorCode.HANDSHAKE_REQUIRED,
+      });
+      return {
+        type: ExtensionResponseType.FOCUS_APP_RESPONSE,
+        focused: false,
+        vaultLocked: true,
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      } as ExtensionResponse;
+    }
+
+    if (!checkRateLimit(tabId, HostRequestType.FOCUS_APP, RATE_LIMITS[HostRequestType.FOCUS_APP])) {
+      return {
+        type: ExtensionResponseType.ERROR,
+        code: ErrorCode.RATE_LIMITED,
+        message: 'Too many requests. Please wait a moment and try again.',
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      } as ExtensionResponse;
+    }
+
+    const focusRequest: FocusAppRequest = {
+      type: HostRequestType.FOCUS_APP,
+      route: focusRoute,
+      ...(message.prefillUrl ? { prefillUrl: message.prefillUrl } : {}),
+      ...(message.prefillTitle ? { prefillTitle: message.prefillTitle } : {}),
       requestId: generateRequestId(),
       timestamp: currentTimestamp(),
       protocolVersion: PROTOCOL_VERSION,
-    } as ExtensionResponse;
+    };
+
+    return sendEncryptedRequest<ExtensionResponse>(focusRequest);
   }
 
   if (!('type' in message)) {
@@ -763,6 +812,12 @@ async function handleContentMessage(
     case HostRequestType.UPDATE_EXTENSION_SETTINGS:
       response = await sendEncryptedRequest<ExtensionResponse>(
         message as UpdateExtensionSettingsRequest,
+      );
+      break;
+
+    case HostRequestType.FOCUS_APP:
+      response = await sendEncryptedRequest<ExtensionResponse>(
+        message as FocusAppRequest,
       );
       break;
 

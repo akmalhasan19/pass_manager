@@ -36,7 +36,8 @@
         "CREATE_ITEM",
         "UPDATE_ITEM",
         "SEARCH_ITEMS",
-        "UPDATE_EXTENSION_SETTINGS"
+        "UPDATE_EXTENSION_SETTINGS",
+        "FOCUS_APP"
       ],
       "description": "Message types sent from the browser extension TO the Electron host."
     },
@@ -52,6 +53,7 @@
         "UPDATE_ITEM_RESPONSE",
         "SEARCH_ITEMS_RESPONSE",
         "EXTENSION_SETTINGS_RESPONSE",
+        "FOCUS_APP_RESPONSE",
         "HOST_SHUTDOWN",
         "ERROR"
       ],
@@ -528,6 +530,59 @@
         }
       ]
     },
+    "FocusAppRequest": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "FOCUS_APP"
+            },
+            "route": {
+              "type": "string",
+              "enum": ["unlock", "newItem", "settings", "home"],
+              "description": "Optional deep-link route for the desktop renderer."
+            },
+            "prefillUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "description": "Optional active-tab URL (http/https only), used to prefill a new item."
+            },
+            "prefillTitle": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "Optional suggested item title (sanitized in the main process)."
+            }
+          }
+        }
+      ]
+    },
+    "FocusAppResponse": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "focused", "vaultLocked"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "FOCUS_APP_RESPONSE"
+            },
+            "focused": {
+              "type": "boolean",
+              "description": "Whether the main desktop window was brought to the foreground."
+            },
+            "vaultLocked": {
+              "type": "boolean",
+              "description": "Whether the vault is currently locked (Lock Screen shown)."
+            }
+          }
+        }
+      ]
+    },
     "HostRequest": {
       "oneOf": [
         { "$ref": "#/definitions/GetCredentialsRequest" },
@@ -535,7 +590,8 @@
         { "$ref": "#/definitions/CopyToClipboardRequest" },
         { "$ref": "#/definitions/LockVaultRequest" },
         { "$ref": "#/definitions/UpdateItemRequest" },
-        { "$ref": "#/definitions/SearchItemsRequest" }
+        { "$ref": "#/definitions/SearchItemsRequest" },
+        { "$ref": "#/definitions/FocusAppRequest" }
       ],
       "description": "Any message sent from the browser extension to the Electron host."
     },
@@ -548,6 +604,7 @@
         { "$ref": "#/definitions/ClipboardConfirmationResponse" },
         { "$ref": "#/definitions/UpdateItemResponse" },
         { "$ref": "#/definitions/SearchItemsResponse" },
+        { "$ref": "#/definitions/FocusAppResponse" },
         { "$ref": "#/definitions/ErrorResponse" }
       ],
       "description": "Any message sent from the Electron host to the browser extension."

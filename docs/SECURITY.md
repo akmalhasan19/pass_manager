@@ -204,6 +204,39 @@ Final audit (Fase 6) confirmed: zero sensitive logging (central `logger` redacts
 
 ---
 
+## Extension Deep-Link, Auto-Update UI, Quick Picker Custom Fields & Bulk 2FA Security (v0.10.0)
+
+Detailed design and invariants: [DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2FA-IMPORT.md](DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2FA-IMPORT.md).
+
+### Extension Deep-Link Focus (`FOCUS_APP`)
+
+- Native Messaging Protocol v1 is extended **additively only** (`PROTOCOL_VERSION` stays `1`): `FOCUS_APP` / `FOCUS_APP_RESPONSE` are validated by the JSON schema and the runtime validators in `src/shared/protocols/validation.ts` before dispatch. Unknown or malformed requests are rejected with a structured error.
+- Validation is strict: `route` must be one of `unlock | newItem | settings | home`; `prefillUrl` is capped at 2048 chars and must use `http:` or `https:` (`javascript:`, `data:`, `file:` and scheme-less values are rejected); `prefillTitle` is capped at 200 chars. The extension background service worker additionally rate-limits `FOCUS_APP` to 10 requests/minute.
+- `FOCUS_APP` is deliberately exempt from the `VAULT_LOCKED` rejection so "Open App" can raise the Lock Screen, but **no vault data ever travels through it**: when locked, only window focus occurs; when unlocked, a sanitized `app:navigate` event carries only the whitelisted route and validated prefill fields to the renderer. The renderer stores it as transient `pendingDeepLink` state (never persisted) and clears it immediately after consumption.
+
+### In-App Auto-Update UI
+
+- `electron-updater` remains `autoDownload = false`; update checks and downloads happen **only on explicit user action** from Settings → About or the update banner, so no background network traffic or silent installs occur.
+- All `webContents.send` update events are guarded with `isDestroyed()` checks, and an `onBeforeQuitAndInstall` hook sets `isQuitting = true` before `quitAndInstall()` so close-to-tray cannot intercept the install quit. Update state lives in a RAM-only `updateStore` and is never persisted to disk/localStorage.
+
+### Quick Picker Custom Fields (Metadata-Only Overlay)
+
+- `quickPicker:getCustomFields` returns **only** `{ id, label, fieldType }` per field (capped by `QUICK_PICKER_CUSTOM_FIELD_CONFIG.MAX_FIELDS_PER_ITEM`). Encrypted values are never decrypted in that path and never sent to the overlay window — verified in code (`getQuickPickerCustomFields` maps only the three metadata fields) and by the v0.10.0 E2E suite, which asserts the plaintext never appears in the overlay DOM.
+- `copy_custom_field` decrypts transiently **inside the main process**, enforces anti-IDOR ownership (`field.itemId === itemId`, ID format validated with `assertValidId`), copies via `clipboardService` with the configured auto-clear, and wipes the plaintext string and buffer with `secureClearString()` / `secureClear()` inside a `finally` block (`// SECURITY: Wipe sensitive material before leaving scope`).
+- The overlay keeps its existing guarantees: only shown when the vault is unlocked (renderer unlock/lock transitions sync `setQuickPickerVaultState()` via `SHORTCUT_ENABLED_STATE`), destroyed/cleared on lock, and no credentials are persisted in the overlay window.
+
+### Bulk 2FA Import (`otpauth-migration://`)
+
+- `src/shared/parseOtpauthMigration.ts` is a zero-dependency, bounds-checked Protobuf decoder (varint + length-delimited reads, unknown fields skipped safely, malformed lengths rejected). Raw secret bytes are wiped with `fill(0)` immediately after RFC 4648 Base32 encoding; HOTP/MD5 accounts are flagged unsupported rather than silently imported, and multi-QR batch metadata (`batchSize` / `batchIndex` / `batchId`) is preserved for deduplication.
+- `otp:bulkImport` validates entries (max 200, `BULK_OTP_IMPORT_CONFIG`), then writes create-new and attach-to-existing entries inside **one SQLite transaction** — a failure anywhere rolls back the whole batch (no partial imports). Secrets are encrypted under the active DEK, persisted atomically (`saveDatabase()`), the search index is refreshed, and every secret string/buffer is wiped in `finally`. Only counts leave the handler; secrets are never logged.
+- `BulkOtpImportModal` keeps secrets only in component state (never logged, never rendered in the review table — labels/issuers/algorithm only) and wipes them on close, submit, unmount, and vault lock. jsQR image decoding runs locally; no image or URI leaves the device.
+
+### v0.10.0 Invariant Verification
+
+Final audit (Fase 5) confirmed: zero sensitive logging in `src/main` (call sites log only IDs, titles, and error messages; `src/renderer/components/otp/` has no `console.*` calls), zero plaintext secret sent to the Quick Picker overlay (metadata-only IPC + E2E DOM assertion), all critical `secureClear()` / `secureClearString()` calls located in `finally` blocks with the `// SECURITY:` wipe comment, and `localeParity.test.ts` passing (100% EN/ID parity). Zero schema migration (`schema_version` stays 6), zero new dependencies, Native Messaging Protocol v1 additive only.
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**

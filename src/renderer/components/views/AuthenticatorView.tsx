@@ -4,6 +4,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { otpTimerService } from '../../services/otpTimerService';
+import BulkOtpImportModal from '../otp/BulkOtpImportModal';
 
 interface AuthenticatorViewProps {
   onSelectItem?: (id: string) => void;
@@ -41,6 +42,7 @@ export default function AuthenticatorView({
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [clockDriftDetected, setClockDriftDetected] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
 
   const codesRef = useRef<Record<string, BatchOtpCodeEntry>>({});
   const isRefreshingRef = useRef(false);
@@ -253,6 +255,13 @@ export default function AuthenticatorView({
             >
               {t('authenticator.privacyMode')}
             </button>
+            <button
+              type="button"
+              onClick={() => setBulkImportOpen(true)}
+              className="rounded-full border border-accent-500 bg-accent-50 px-2.5 py-1 text-xs font-medium text-accent-700 transition-colors hover:bg-accent-100 dark:bg-accent-900/30 dark:text-accent-300 dark:hover:bg-accent-900/50"
+            >
+              {t('otp.bulkImport.openButton')}
+            </button>
           </div>
         </div>
 
@@ -458,6 +467,12 @@ export default function AuthenticatorView({
           </div>
         )}
       </div>
+
+      <BulkOtpImportModal
+        isOpen={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+        onImported={() => void loadAccounts()}
+      />
     </div>
   );
 }

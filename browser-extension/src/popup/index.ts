@@ -271,7 +271,7 @@ function showVaultLockedState(message?: string): void {
     </div>
   `;
   document.getElementById('statePrimaryAction')?.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ action: 'openApp' });
+    chrome.runtime.sendMessage({ action: 'openApp', route: 'unlock' });
   });
 }
 
@@ -294,7 +294,12 @@ function showNoMatchState(domain?: string, url?: string): void {
     </div>
   `;
   document.getElementById('statePrimaryAction')?.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ action: 'openApp', route: 'newItem' });
+    chrome.runtime.sendMessage({
+      action: 'openApp',
+      route: 'newItem',
+      prefillUrl: targetUrl,
+      prefillTitle: targetUrl ? getDisplayDomain(targetUrl) : undefined,
+    });
   });
 }
 
@@ -590,7 +595,7 @@ function filterItems(query: string): void {
 }
 
 openAppBtn.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ action: 'openApp' });
+  chrome.runtime.sendMessage({ action: 'openApp', route: 'home' });
 });
 
 refreshBtn.addEventListener('click', () => {

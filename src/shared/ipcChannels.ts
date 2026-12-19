@@ -80,6 +80,7 @@ export const IPC_CHANNELS = {
   OTP_CHECK_TIME_SYNC: 'otp:checkTimeSync',
   OTP_LIST_CONFIGURED: 'otp:listConfigured',
   OTP_GENERATE_BATCH: 'otp:generateBatch',
+  OTP_BULK_IMPORT: 'otp:bulkImport',
 
   HEALTH_ANALYZE: 'health:analyze',
   HEALTH_CHECK_BREACHES: 'health:checkBreaches',
@@ -161,6 +162,7 @@ export const IPC_CHANNELS = {
   QUICK_PICKER_SHOW: 'quickPicker:show',
   QUICK_PICKER_HIDE: 'quickPicker:hide',
   QUICK_PICKER_GET_ITEMS: 'quickPicker:getItems',
+  QUICK_PICKER_GET_CUSTOM_FIELDS: 'quickPicker:getCustomFields',
   QUICK_PICKER_ITEMS: 'quickPicker:items',
   QUICK_PICKER_FOCUS_SEARCH: 'quickPicker:focusSearch',
 
@@ -170,6 +172,9 @@ export const IPC_CHANNELS = {
   CLIPBOARD_STATUS: 'clipboard:status',
   CLIPBOARD_ON_STATUS_CHANGE: 'clipboard:onStatusChange',
   CLIPBOARD_CLEAR_STATUS_LISTENER: 'clipboard:clearStatusListener',
+
+  // App deep-link navigation (main → renderer push, Fase 1 FOCUS_APP)
+  APP_NAVIGATE: 'app:navigate',
 
   // Browser Extension integration
   EXTENSION_GET_STATUS: 'extension:getStatus',

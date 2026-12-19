@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useEffect, useId } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useAuthStore } from '../../stores/authStore';
+import { useUpdateStore } from '../../stores/updateStore';
 import {
   APP_NAME,
   APP_VERSION,
@@ -43,6 +44,14 @@ export default function SettingsView(): React.ReactElement {
   const { changePassword, activeVaultName } = useAuthStore();
   const { t, locale, setLocale } = useTranslation();
   const { status: extStatus, isLoading: extLoading, install, openStore } = useExtensionStatus();
+  const updateStatus = useUpdateStore((state) => state.status);
+  const updateInfo = useUpdateStore((state) => state.availableInfo);
+  const updateProgress = useUpdateStore((state) => state.progress);
+  const updateError = useUpdateStore((state) => state.error);
+  const lastCheckedAt = useUpdateStore((state) => state.lastCheckedAt);
+  const checkForUpdates = useUpdateStore((state) => state.checkForUpdates);
+  const downloadUpdate = useUpdateStore((state) => state.downloadUpdate);
+  const quitAndInstall = useUpdateStore((state) => state.quitAndInstall);
 
   const [activeSection, setActiveSection] = useState<string>('general');
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
@@ -1582,6 +1591,88 @@ export default function SettingsView(): React.ReactElement {
                     <span className="text-sm font-medium text-surface-800 dark:text-surface-200">
                       {t('settings.about.licenseValue')}
                     </span>
+                  </div>
+                </div>
+
+                {/* Fase 2 (v0.10.0): Software Updates in About */}
+                <div className="rounded-lg border border-surface-200 dark:border-surface-700">
+                  <div className="flex items-center justify-between px-4 py-3">
+                    <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-50">
+                      {t('settings.about.updates.title')}
+                    </h3>
+                    {lastCheckedAt && (
+                      <span className="text-xs text-surface-400 dark:text-surface-500">
+                        {t('settings.about.updates.lastChecked', {
+                          time: new Date(lastCheckedAt).toLocaleTimeString(),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="border-t border-surface-200 px-4 py-3 dark:border-surface-700">
+                    <p className="text-sm text-surface-600 dark:text-surface-400">
+                      {updateStatus === 'checking' && t('settings.about.updates.checking')}
+                      {updateStatus === 'available' &&
+                        updateInfo &&
+                        t('settings.about.updates.available', { version: updateInfo.version })}
+                      {updateStatus === 'not-available' && t('settings.about.updates.upToDate')}
+                      {updateStatus === 'downloading' &&
+                        t('settings.about.updates.downloading', {
+                          percent: Math.round(updateProgress?.percent ?? 0),
+                        })}
+                      {updateStatus === 'downloaded' && t('settings.about.updates.downloaded')}
+                      {updateStatus === 'error' &&
+                        t(
+                          updateError === 'updateUnavailable'
+                            ? 'settings.about.updates.unavailable'
+                            : 'settings.about.updates.error',
+                        )}
+                      {updateStatus === 'idle' && t('settings.about.updates.idle')}
+                    </p>
+                    {updateStatus === 'downloading' && (
+                      <div
+                        className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-200 dark:bg-surface-700"
+                        role="progressbar"
+                        aria-valuenow={Math.round(updateProgress?.percent ?? 0)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <div
+                          className="h-full bg-accent-500 transition-all"
+                          style={{ width: `${Math.round(updateProgress?.percent ?? 0)}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {(updateStatus === 'idle' ||
+                        updateStatus === 'not-available' ||
+                        updateStatus === 'error') && (
+                        <button
+                          type="button"
+                          onClick={() => void checkForUpdates()}
+                          className="notion-button text-xs"
+                        >
+                          {t('settings.about.updates.check')}
+                        </button>
+                      )}
+                      {updateStatus === 'available' && (
+                        <button
+                          type="button"
+                          onClick={() => void downloadUpdate()}
+                          className="notion-button text-xs"
+                        >
+                          {t('settings.about.updates.download')}
+                        </button>
+                      )}
+                      {updateStatus === 'downloaded' && (
+                        <button
+                          type="button"
+                          onClick={() => void quitAndInstall()}
+                          className="notion-button text-xs"
+                        >
+                          {t('settings.about.updates.restartInstall')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 

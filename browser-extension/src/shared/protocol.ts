@@ -28,6 +28,7 @@ export enum HostRequestType {
   UPDATE_ITEM = 'UPDATE_ITEM',
   SEARCH_ITEMS = 'SEARCH_ITEMS',
   UPDATE_EXTENSION_SETTINGS = 'UPDATE_EXTENSION_SETTINGS',
+  FOCUS_APP = 'FOCUS_APP',
 }
 
 export enum ExtensionResponseType {
@@ -40,6 +41,7 @@ export enum ExtensionResponseType {
   UPDATE_ITEM_RESPONSE = 'UPDATE_ITEM_RESPONSE',
   SEARCH_ITEMS_RESPONSE = 'SEARCH_ITEMS_RESPONSE',
   EXTENSION_SETTINGS_RESPONSE = 'EXTENSION_SETTINGS_RESPONSE',
+  FOCUS_APP_RESPONSE = 'FOCUS_APP_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
 }
@@ -124,6 +126,13 @@ export interface SearchItemsRequest extends ProtocolMessage {
   limit?: number;
 }
 
+export interface FocusAppRequest extends ProtocolMessage {
+  type: HostRequestType.FOCUS_APP;
+  route?: 'unlock' | 'newItem' | 'settings' | 'home';
+  prefillUrl?: string;
+  prefillTitle?: string;
+}
+
 export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
   type: HostRequestType.UPDATE_EXTENSION_SETTINGS;
   settings: {
@@ -144,7 +153,8 @@ export type HostRequest =
   | CreateItemRequest
   | UpdateItemRequest
   | SearchItemsRequest
-  | UpdateExtensionSettingsRequest;
+  | UpdateExtensionSettingsRequest
+  | FocusAppRequest;
 
 // ---------------------------------------------------------------------------
 // Response payloads (host → extension)
@@ -256,6 +266,12 @@ export interface ExtensionSettingsResponse extends ProtocolMessage {
   message: string;
 }
 
+export interface FocusAppResponse extends ProtocolMessage {
+  type: ExtensionResponseType.FOCUS_APP_RESPONSE;
+  focused: boolean;
+  vaultLocked: boolean;
+}
+
 export interface HostShutdownResponse extends ProtocolMessage {
   type: ExtensionResponseType.HOST_SHUTDOWN;
   message: string;
@@ -272,6 +288,7 @@ export type ExtensionResponse =
   | UpdateItemResponse
   | SearchItemsResponse
   | ExtensionSettingsResponse
+  | FocusAppResponse
   | HostShutdownResponse
   | ErrorResponse;
 

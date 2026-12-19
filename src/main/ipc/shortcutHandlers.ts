@@ -33,7 +33,7 @@ import { writeToClipboard } from '../services/clipboardService';
 import { getConfiguredClipboardAutoClearSeconds } from './settingsHandlers';
 import { logger } from '../../shared/logger';
 import { secureClearString } from '../../shared/secureMemory';
-import { showQuickPicker } from '../quickPicker/quickPickerManager';
+import { showQuickPicker, setQuickPickerVaultState } from '../quickPicker/quickPickerManager';
 
 // ---------------------------------------------------------------------------
 // Singleton repository
@@ -355,6 +355,10 @@ export function registerShortcutHandlers(): void {
   // Update vault lock state (called from auth handlers)
   ipcMain.handle(IPC_CHANNELS.SHORTCUT_ENABLED_STATE, (_event, { locked }: { locked: boolean }) => {
     setVaultLockState(locked);
+    // Keep the Quick Picker overlay's vault-locked gate in sync with the
+    // renderer's unlock/lock transitions (previously only the tray lock
+    // path updated it, leaving the overlay permanently "locked").
+    setQuickPickerVaultState(locked);
     if (locked) {
       unregisterShortcuts();
     } else {

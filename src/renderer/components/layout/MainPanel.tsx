@@ -35,8 +35,15 @@ const EMPTY_FILTER: FolderFilterState = {
 };
 
 export default function MainPanel(): React.ReactElement {
-  const { activeView, setActiveView, selectedTagId, toggleQuickFind, centerPanelVisible } =
-    useUIStore();
+  const {
+    activeView,
+    setActiveView,
+    selectedTagId,
+    toggleQuickFind,
+    centerPanelVisible,
+    pendingDeepLink,
+    clearPendingDeepLink,
+  } = useUIStore();
   const { lock } = useAuthStore();
   const { showSuccess, showError, showInfo } = useToast();
   const { t } = useTranslation();
@@ -107,6 +114,70 @@ export default function MainPanel(): React.ReactElement {
     },
     [setSelectedFolder, setSelectedItem, setActiveView, loadItems],
   );
+
+  // Fase 1 (FOCUS_APP): consume a deep-link pushed from the browser extension
+  // via app:navigate. Cleared immediately after consumption.
+  useEffect(() => {
+    if (!pendingDeepLink) return;
+    const deepLink = pendingDeepLink;
+    clearPendingDeepLink();
+
+    if (deepLink.route === 'settings') {
+      setActiveView('settings');
+      return;
+    }
+    if (deepLink.route === 'home') {
+      setActiveView('home');
+      return;
+    }
+    if (deepLink.route === 'newItem') {
+      void (async () => {
+        const flatten = (list: Folder[]): Folder[] =>
+          list.flatMap((folder) => [folder, ...(folder.children ? flatten(folder.children) : [])]);
+        const allFolders = flatten(folders);
+        const targetFolderId = currentFolderId ?? selectedFolderId ?? allFolders[0]?.id ?? null;
+        if (!targetFolderId) return;
+        if (selectedFolderId !== targetFolderId) {
+          setSelectedFolder(targetFolderId);
+        }
+        const title = deepLink.prefillTitle?.trim() ? deepLink.prefillTitle : 'Untitled';
+        let newItem = await createItem(targetFolderId, {
+          title,
+          ...(deepLink.prefillUrl ? { url: deepLink.prefillUrl } : {}),
+        });
+        if (!newItem) {
+          let counter = 2;
+          while (counter <= 100) {
+            newItem = await createItem(targetFolderId, {
+              title: `${title} (${counter})`,
+              ...(deepLink.prefillUrl ? { url: deepLink.prefillUrl } : {}),
+            });
+            if (newItem) break;
+            counter++;
+          }
+        }
+        if (newItem) {
+          setIsNewItem(true);
+          setSelectedItem(newItem.id);
+          setActiveView('item');
+          await loadItems(targetFolderId);
+        }
+      })();
+    }
+    // 'unlock' routes need no renderer action: focusing the window surfaces
+    // the Lock Screen because the renderer derives it from auth state.
+  }, [
+    pendingDeepLink,
+    clearPendingDeepLink,
+    setActiveView,
+    folders,
+    currentFolderId,
+    selectedFolderId,
+    setSelectedFolder,
+    createItem,
+    setSelectedItem,
+    loadItems,
+  ]);
 
   const handleNewItem = useCallback(async () => {
     if (!currentFolderId) return;

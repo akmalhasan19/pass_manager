@@ -48,12 +48,16 @@ import type {
   UpdateItemRequest,
   SearchItemsRequest,
   UpdateExtensionSettingsRequest,
+  FocusAppRequest,
+  FocusAppResponse,
   EncryptedCredentialItem,
   SearchItemMetadata,
 } from '../../shared/protocols/nativeMessaging';
 import { HostRequestType, ExtensionResponseType } from '../../shared/protocols/nativeMessaging';
 import { logger } from '../../shared/logger';
 import { writeToClipboard } from './clipboardService';
+import { focusMainWindow, getMainWindow } from '../quickPicker/quickPickerManager';
+import type { AppNavigateEvent } from '../../shared/types';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1250,6 +1254,55 @@ function handleLockVault(request: LockVaultRequest, _session: SessionState): Ext
   }
 }
 
+/**
+ * Handle FOCUS_APP (Fase 1 v0.10.0): bring the desktop window forward and,
+ * when the vault is unlocked, push an `app:navigate` deep-link event to the
+ * renderer. Deliberately allowed while the vault is locked (no VAULT_LOCKED
+ * rejection) so "Open App" can surface the Lock Screen — but the deep-link
+ * route is only pushed when unlocked, and the response carries no secrets.
+ */
+export function handleFocusApp(request: FocusAppRequest, _session: SessionState): FocusAppResponse {
+  const vaultLocked = !getActiveAuthVaultId() || !isDatabaseOpen();
+  const focused = focusMainWindow();
+
+  if (!vaultLocked && focused) {
+    const route = request.route ?? 'home';
+    if (route === 'newItem' || route === 'settings' || route === 'home') {
+      const event: AppNavigateEvent = { route };
+      if (request.prefillUrl !== undefined && isValidHttpUrl(request.prefillUrl)) {
+        event.prefillUrl = request.prefillUrl;
+      }
+      if (request.prefillTitle !== undefined) {
+        const sanitizedTitle = sanitizeField('itemTitle', request.prefillTitle).trim();
+        if (sanitizedTitle) {
+          event.prefillTitle = sanitizedTitle;
+        }
+      }
+      try {
+        getMainWindow()?.webContents.send(IPC_CHANNELS.APP_NAVIGATE, event);
+      } catch {
+        // Best-effort: headless mode has no window to notify.
+      }
+    }
+  }
+
+  logger.info('Desktop app focus requested via extension', {
+    requestId: request.requestId,
+    focused,
+    vaultLocked,
+    route: request.route ?? null,
+  });
+
+  return {
+    requestId: request.requestId,
+    timestamp: Date.now(),
+    protocolVersion: 1,
+    type: ExtensionResponseType.FOCUS_APP_RESPONSE,
+    focused,
+    vaultLocked,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -1299,6 +1352,13 @@ export function handleExtensionRequest(
     return handleUpdateExtensionSettings(request as UpdateExtensionSettingsRequest);
   }
 
+  // FOCUS_APP is intentionally exempt from the VAULT_LOCKED rejection (Fase 1):
+  // "Open App" must be able to raise the Lock Screen while the vault is locked.
+  // handleFocusApp only pushes deep-link routes when the vault is unlocked.
+  if (request.type === HostRequestType.FOCUS_APP) {
+    return handleFocusApp(request as FocusAppRequest, session);
+  }
+
   const vaultError = validateVaultContext(session);
   if (vaultError) {
     return { ...vaultError, requestId: request.requestId };
@@ -1328,6 +1388,9 @@ export function handleExtensionRequest(
 
     case HostRequestType.LOCK_VAULT:
       return handleLockVault(request, session);
+
+    case HostRequestType.FOCUS_APP:
+      return handleFocusApp(request, session);
 
     default: {
       const _exhaustive: never = request;

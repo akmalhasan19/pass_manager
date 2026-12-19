@@ -1,4 +1,5 @@
 import {
+  AppNavigateEvent,
   Folder,
   Item,
   ItemDecrypted,
@@ -12,6 +13,8 @@ import {
   SmartMergeCommitPayload,
   AuthenticatorItemSummary,
   BatchOtpCodeEntry,
+  BulkOtpImportRequest,
+  BulkOtpImportResult,
   AppSettings,
   SearchResultItem,
   HealthReport,
@@ -42,6 +45,9 @@ import {
   UnlockThrottleStatus,
   ItemDuplicateOptions,
   ExportScope,
+  AppUpdateInfo,
+  AppUpdateProgress,
+  QuickPickerCustomFieldMeta,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -225,6 +231,8 @@ export interface ElectronAppAPI {
   setLifecyclePrefs(
     prefs: Partial<AppLifecyclePreferences>,
   ): Promise<IpcResult<AppLifecyclePreferences>>;
+  onNavigate(callback: (event: AppNavigateEvent) => void): void;
+  removeNavigateListener(): void;
 }
 
 export interface ElectronTrashAPI {
@@ -320,13 +328,18 @@ export interface ElectronOtpAPI {
   >;
   listConfigured(): Promise<IpcResult<AuthenticatorItemSummary[]>>;
   generateBatch(itemIds: string[]): Promise<IpcResult<BatchOtpCodeEntry[]>>;
+  bulkImport(request: BulkOtpImportRequest): Promise<IpcResult<BulkOtpImportResult>>;
 }
 
 export interface ElectronQuickPickerAPI {
   search(query: string): Promise<{ success: boolean; data: unknown[] }>;
+  getCustomFields(
+    itemId: string,
+  ): Promise<{ success: boolean; data: QuickPickerCustomFieldMeta[] }>;
   action(
     itemId: string,
     action: string,
+    fieldId?: string,
   ): Promise<{
     success: boolean;
     data?: {
@@ -350,9 +363,9 @@ export interface ElectronUpdatesAPI {
   check(): Promise<boolean>;
   download(): Promise<void>;
   quitAndInstall(): void;
-  onAvailable(callback: (info: { version: string }) => void): void;
+  onAvailable(callback: (info: AppUpdateInfo) => void): void;
   onNotAvailable(callback: () => void): void;
-  onDownloadProgress(callback: (progress: { percent: number }) => void): void;
+  onDownloadProgress(callback: (progress: AppUpdateProgress) => void): void;
   onDownloaded(callback: () => void): void;
   onError(callback: (error: { message: string }) => void): void;
   // SECURITY: Remove all update-related IPC listeners to prevent lingering references

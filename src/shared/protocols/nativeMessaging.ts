@@ -38,6 +38,7 @@ export enum HostRequestType {
   UPDATE_ITEM = 'UPDATE_ITEM',
   SEARCH_ITEMS = 'SEARCH_ITEMS',
   UPDATE_EXTENSION_SETTINGS = 'UPDATE_EXTENSION_SETTINGS',
+  FOCUS_APP = 'FOCUS_APP',
 }
 
 /** Messages sent from the Electron host TO the browser extension. */
@@ -51,6 +52,7 @@ export enum ExtensionResponseType {
   UPDATE_ITEM_RESPONSE = 'UPDATE_ITEM_RESPONSE',
   SEARCH_ITEMS_RESPONSE = 'SEARCH_ITEMS_RESPONSE',
   EXTENSION_SETTINGS_RESPONSE = 'EXTENSION_SETTINGS_RESPONSE',
+  FOCUS_APP_RESPONSE = 'FOCUS_APP_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
 }
@@ -188,6 +190,22 @@ export interface SearchItemsRequest extends ProtocolMessage {
 /**
  * Request to persist browser extension preferences in the desktop app.
  */
+/**
+ * Request to bring the desktop app window to the foreground and optionally
+ * deep-link the renderer to a route (Fase 1 — FOCUS_APP).
+ * Deliberately allowed while the vault is locked so the extension's
+ * "Open App" button can surface the Lock Screen; deep-link routing
+ * (`newItem`/`settings`/`home`) is only pushed when unlocked.
+ */
+export interface FocusAppRequest extends ProtocolMessage {
+  type: HostRequestType.FOCUS_APP;
+  route?: 'unlock' | 'newItem' | 'settings' | 'home';
+  /** Optional URL from the active browser tab (http/https only, max 2048 chars). */
+  prefillUrl?: string;
+  /** Optional suggested title (max 200 chars, sanitized in the main process). */
+  prefillTitle?: string;
+}
+
 export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
   type: HostRequestType.UPDATE_EXTENSION_SETTINGS;
   settings: {
@@ -358,6 +376,14 @@ export interface ExtensionSettingsResponse extends ProtocolMessage {
   message: string;
 }
 
+/** Response confirming the desktop app window was focused (Fase 1 — FOCUS_APP). */
+export interface FocusAppResponse extends ProtocolMessage {
+  type: ExtensionResponseType.FOCUS_APP_RESPONSE;
+  focused: boolean;
+  /** True when the vault is locked (the app shows its Lock Screen). */
+  vaultLocked: boolean;
+}
+
 /**
  * Generic error response from the host.
  */
@@ -459,7 +485,8 @@ export type HostRequest =
   | CreateItemRequest
   | UpdateItemRequest
   | SearchItemsRequest
-  | UpdateExtensionSettingsRequest;
+  | UpdateExtensionSettingsRequest
+  | FocusAppRequest;
 
 /** All response message types that can be sent from the host to the extension. */
 export type ExtensionResponse =
@@ -472,6 +499,7 @@ export type ExtensionResponse =
   | UpdateItemResponse
   | SearchItemsResponse
   | ExtensionSettingsResponse
+  | FocusAppResponse
   | HostShutdownResponse
   | ErrorResponse;
 
@@ -520,6 +548,10 @@ export function isUpdateExtensionSettingsRequest(
   return msg.type === HostRequestType.UPDATE_EXTENSION_SETTINGS;
 }
 
+export function isFocusAppRequest(msg: HostRequest): msg is FocusAppRequest {
+  return msg.type === HostRequestType.FOCUS_APP;
+}
+
 export function isExtensionResponse(msg: ProtocolAnyMessage): msg is ExtensionResponse {
   return Object.values(ExtensionResponseType).includes(
     (msg as ExtensionResponse).type as ExtensionResponseType,
@@ -564,6 +596,10 @@ export function isExtensionSettingsResponse(
   msg: ExtensionResponse,
 ): msg is ExtensionSettingsResponse {
   return msg.type === ExtensionResponseType.EXTENSION_SETTINGS_RESPONSE;
+}
+
+export function isFocusAppResponse(msg: ExtensionResponse): msg is FocusAppResponse {
+  return msg.type === ExtensionResponseType.FOCUS_APP_RESPONSE;
 }
 
 export function isErrorResponse(msg: ExtensionResponse): msg is ErrorResponse {

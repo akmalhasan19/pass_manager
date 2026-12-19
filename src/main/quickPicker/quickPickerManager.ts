@@ -33,8 +33,11 @@ import { writeToClipboard } from '../services/clipboardService';
 import { getConfiguredClipboardAutoClearSeconds } from '../ipc/settingsHandlers';
 import { setVaultLockState } from '../shortcuts/shortcutManager';
 import type { ClipboardCopyResult } from '../services/clipboardService';
-import type { Item, SearchMatchSource } from '../../shared/types';
+import type { Item, QuickPickerCustomFieldMeta, SearchMatchSource } from '../../shared/types';
 import { querySearchIndex, readSearchSettingsFromDb } from '../services/searchIndexService';
+import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
+import { QUICK_PICKER_CUSTOM_FIELD_CONFIG } from '../../shared/constants';
+import { assertValidId } from '../../shared/sqlSafety';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -48,6 +51,14 @@ export interface QuickPickerItem {
   url: string;
   emoji: string | null;
   isFavorite: boolean;
+  /**
+   * Fase 3 (v0.10.0): presence flags so the overlay can hide irrelevant
+   * actions (e.g. Copy Password) for non-login items. These are booleans
+   * only — no secret material is ever sent to the overlay.
+   */
+  hasPassword: boolean;
+  hasOtp: boolean;
+  customFieldCount: number;
   /** Deep-search match source (notes / tag / custom field), when applicable. */
   matchedIn?: SearchMatchSource;
   /** Custom field label when `matchedIn === 'customField'`. */
@@ -57,7 +68,12 @@ export interface QuickPickerItem {
 }
 
 /** Action that can be performed on a quick picker item. */
-export type QuickPickerAction = 'copy_username' | 'copy_password' | 'copy_otp' | 'open_url';
+export type QuickPickerAction =
+  | 'copy_username'
+  | 'copy_password'
+  | 'copy_otp'
+  | 'open_url'
+  | 'copy_custom_field';
 
 export interface QuickPickerActionResult {
   action: QuickPickerAction;
@@ -96,6 +112,34 @@ const OVERLAY_MAX_HEIGHT = 500;
 // ---------------------------------------------------------------------------
 
 const itemRepo = new ItemRepository();
+const customFieldRepo = new CustomFieldRepository();
+
+/**
+ * Fase 3 (v0.10.0): per-item custom field counts from a single aggregation
+ * query (no N+1). Returns an empty map when the DB is closed so callers
+ * never crash while the vault is locked.
+ */
+function safeCustomFieldCounts(): Map<string, number> {
+  if (!isDatabaseOpen()) return new Map();
+  try {
+    return customFieldRepo.getCountsByItem();
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Fase 3 (v0.10.0): order items for the initial overlay list — favorites
+ * first, then most-recently-updated first. Caller slices as needed.
+ */
+export function sortQuickPickerItems<T extends { isFavorite: boolean; updatedAt: number }>(
+  items: T[],
+): T[] {
+  return [...items].sort((a, b) => {
+    if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Window Helpers
@@ -104,7 +148,7 @@ const itemRepo = new ItemRepository();
 /**
  * Return the main application window rather than the quick picker overlay.
  */
-function getMainWindow(): BrowserWindow | null {
+export function getMainWindow(): BrowserWindow | null {
   return (
     BrowserWindow.getAllWindows().find((window) => {
       if (window.isDestroyed()) return false;
@@ -117,10 +161,10 @@ function getMainWindow(): BrowserWindow | null {
  * Bring the main app forward. When locked, this shows the lock screen because
  * the renderer derives that view from auth state.
  */
-function focusMainWindow(): void {
+export function focusMainWindow(): boolean {
   const mainWindow = getMainWindow();
   if (!mainWindow) {
-    return;
+    return false;
   }
 
   if (mainWindow.isMinimized()) {
@@ -129,6 +173,7 @@ function focusMainWindow(): void {
   mainWindow.show();
   mainWindow.focus();
   updateTrayMenu();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,12 +188,17 @@ function focusMainWindow(): void {
  * @param items - All vault items to search.
  * @returns Filtered and sorted items matching the query.
  */
-function fuzzySearch(query: string, items: Item[]): QuickPickerItem[] {
+function fuzzySearch(
+  query: string,
+  items: Item[],
+  countsByItem: Map<string, number> = safeCustomFieldCounts(),
+): QuickPickerItem[] {
   if (!query || query.trim().length === 0) {
-    return items
-      .filter((item) => item.passwordEncrypted || item.username)
+    // Fase 3 (v0.10.0): non-login items (API keys, cards, recovery codes)
+    // are no longer discarded — favorites first, then newest.
+    return sortQuickPickerItems(items)
       .slice(0, 50)
-      .map(toQuickPickerItem);
+      .map((item) => toQuickPickerItem(item, countsByItem));
   }
 
   const normalizedQuery = query.toLowerCase().trim();
@@ -170,7 +220,7 @@ function fuzzySearch(query: string, items: Item[]): QuickPickerItem[] {
     if (!item) continue;
     seenIds.add(item.id);
     merged.push({
-      ...toQuickPickerItem(item),
+      ...toQuickPickerItem(item, countsByItem),
       matchedIn: result.matchedIn,
       matchedFieldLabel: result.matchedFieldLabel,
       matchSnippet: result.matchSnippet,
@@ -241,14 +291,21 @@ function fuzzySearch(query: string, items: Item[]): QuickPickerItem[] {
 
   return [
     ...merged,
-    ...scored.sort((a, b) => b.score - a.score).map(({ item }) => toQuickPickerItem(item)),
+    ...scored
+      .sort((a, b) => b.score - a.score)
+      .map(({ item }) => toQuickPickerItem(item, countsByItem)),
   ].slice(0, 50);
 }
 
 /**
  * Convert a vault Item to a QuickPickerItem (without sensitive data).
+ * `countsByItem` comes from one aggregation query; when omitted the item
+ * reports `customFieldCount: 0` rather than triggering an extra query.
  */
-function toQuickPickerItem(item: Item): QuickPickerItem {
+function toQuickPickerItem(
+  item: Item,
+  countsByItem: Map<string, number> = new Map(),
+): QuickPickerItem {
   return {
     id: item.id,
     title: item.title,
@@ -256,6 +313,9 @@ function toQuickPickerItem(item: Item): QuickPickerItem {
     url: item.url ?? '',
     emoji: item.emoji ?? null,
     isFavorite: item.isFavorite,
+    hasPassword: !!item.passwordEncrypted,
+    hasOtp: !!item.otpSecretEncrypted,
+    customFieldCount: countsByItem.get(item.id) ?? 0,
   };
 }
 
@@ -294,7 +354,12 @@ function createOverlay(): BrowserWindow {
     transparent: false,
     backgroundColor: '#1a1a2e',
     webPreferences: {
-      preload: join(__dirname, '../../preload/index.js'),
+      // NOTE: __dirname is dist-electron/main, so the preload bundle is one
+      // level up (same as the main window in src/main/index.ts). The previous
+      // '../../preload/index.js' resolved outside dist-electron and the
+      // preload silently failed to load (window.electron undefined in the
+      // overlay) — found by the v0.10.0 Fase 5 E2E suite.
+      preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,
@@ -348,12 +413,13 @@ export function showQuickPicker(): void {
 
   const overlay = createOverlay();
 
-  // Load fresh items
+  // Load fresh items (Fase 3: include non-login items, favorites first)
   try {
     const allItems = itemRepo.getAll();
-    state.items = allItems
-      .filter((item) => item.passwordEncrypted || item.username)
-      .map(toQuickPickerItem);
+    const countsByItem = safeCustomFieldCounts();
+    state.items = sortQuickPickerItems(allItems).map((item) =>
+      toQuickPickerItem(item, countsByItem),
+    );
   } catch (err) {
     logger.error('Quick picker: failed to load items', {
       error: err instanceof Error ? err.message : String(err),
@@ -465,11 +531,42 @@ function copyLastUsedPasswordFromTray(): void {
 }
 
 /**
+ * Fase 3 (v0.10.0): metadata-only custom field list for one item.
+ *
+ * SECURITY: returns ONLY `{ id, label, fieldType }`. The encrypted value
+ * is never decrypted here and never sent to the overlay window; the actual
+ * copy happens in `copy_custom_field` inside this main process.
+ */
+export function getQuickPickerCustomFields(itemId: string): QuickPickerCustomFieldMeta[] {
+  if (state.vaultLocked || !isDatabaseOpen()) {
+    return [];
+  }
+  try {
+    assertValidId(itemId, 'item');
+    return customFieldRepo
+      .getByItemId(itemId)
+      .slice(0, QUICK_PICKER_CUSTOM_FIELD_CONFIG.MAX_FIELDS_PER_ITEM)
+      .map((field) => ({
+        id: field.id,
+        label: field.label,
+        fieldType: field.fieldType,
+      }));
+  } catch (err) {
+    logger.error('Quick picker: failed to load custom field metadata', {
+      itemId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return [];
+  }
+}
+
+/**
  * Handle an action on a quick picker item.
  */
 export async function handleQuickPickerAction(
   itemId: string,
   action: QuickPickerAction,
+  fieldId?: string,
 ): Promise<QuickPickerActionResult | null> {
   if (state.vaultLocked || !isDatabaseOpen()) {
     logger.warn('Quick picker: vault is locked, ignoring action');
@@ -572,6 +669,45 @@ export async function handleQuickPickerAction(
         break;
       }
 
+      case 'copy_custom_field': {
+        // Fase 3 (v0.10.0): decrypt + copy entirely in the main process.
+        if (!fieldId) {
+          logger.warn('Quick picker: copy_custom_field requires a fieldId', { itemId });
+          return null;
+        }
+        assertValidId(fieldId, 'customField');
+        const field = customFieldRepo.getById(fieldId);
+        // Anti-IDOR: the field must belong to the requested item.
+        if (!field || field.itemId !== itemId) {
+          logger.warn('Quick picker: custom field does not belong to item', { itemId, fieldId });
+          return null;
+        }
+        const valueBuf = Buffer.from(field.valueEncrypted);
+        let plaintext: string | null = null;
+        try {
+          plaintext = decryptString(valueBuf, masterKey);
+          actionResult = {
+            action,
+            clipboard: writeToClipboard(plaintext, {
+              // Hidden fields are treated like passwords for clipboard typing.
+              type: field.fieldType === 'hidden' ? 'password' : 'other',
+              clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
+              showToast: true,
+            }),
+          };
+          logger.info('Quick picker: custom field copied', {
+            itemId,
+            fieldId,
+            label: field.label,
+          });
+        } finally {
+          // SECURITY: Wipe sensitive material before leaving scope
+          if (plaintext) secureClearString(plaintext);
+          secureClear(valueBuf);
+        }
+        break;
+      }
+
       case 'open_url': {
         if (item.url) {
           const { shell } = await import('electron');
@@ -631,9 +767,8 @@ export function getQuickPickerAllItems(): QuickPickerItem[] {
 
   try {
     const allItems = itemRepo.getAll();
-    return allItems
-      .filter((item) => item.passwordEncrypted || item.username)
-      .map(toQuickPickerItem);
+    const countsByItem = safeCustomFieldCounts();
+    return sortQuickPickerItems(allItems).map((item) => toQuickPickerItem(item, countsByItem));
   } catch (err) {
     logger.error('Quick picker: failed to get all items', {
       error: err instanceof Error ? err.message : String(err),
