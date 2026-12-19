@@ -9,6 +9,8 @@ export interface ExtensionPreferences {
   autoCopyTotpOnAutofill: boolean;
   /** Opt-in external favicon lookup via Google Favicon service (default: false). */
   enableExternalFavicons: boolean;
+  /** Show inline password generator suggestion on sign-up & password-change forms (default: true). */
+  offerInlinePasswordGenerator: boolean;
 }
 
 export const EXTENSION_PREFERENCES_KEY = 'extensionPreferences';
@@ -21,6 +23,7 @@ export const DEFAULT_EXTENSION_PREFERENCES: ExtensionPreferences = {
   defaultItemClickAction: 'autofill',
   autoCopyTotpOnAutofill: true,
   enableExternalFavicons: false,
+  offerInlinePasswordGenerator: true,
 };
 
 const VALID_CLICK_ACTIONS: DefaultItemClickAction[] = ['autofill', 'copy-password', 'copy-username'];
@@ -79,6 +82,10 @@ export function normalizeExtensionPreferences(value: unknown): ExtensionPreferen
     enableExternalFavicons: normalizeBoolean(
       raw.enableExternalFavicons,
       DEFAULT_EXTENSION_PREFERENCES.enableExternalFavicons,
+    ),
+    offerInlinePasswordGenerator: normalizeBoolean(
+      raw.offerInlinePasswordGenerator,
+      DEFAULT_EXTENSION_PREFERENCES.offerInlinePasswordGenerator,
     ),
   };
 }

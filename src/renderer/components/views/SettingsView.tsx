@@ -16,6 +16,7 @@ import ImportDialog from '../import-export/ImportDialog';
 import ExportDialog from '../import-export/ExportDialog';
 import ShortcutRecorder from '../settings/ShortcutRecorder';
 import RecoveryKitModal from '../security/RecoveryKitModal';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import type {
   GeneratedRecoveryKit,
   RecoveryKitInfo,
@@ -24,7 +25,64 @@ import type {
   AppLocale,
   GeneratorMode,
   PassphraseSeparator,
+  SecurityAuditEvent,
+  KeyfileStatus,
 } from '../../../shared/types';
+
+const AUDIT_PAGE_SIZE = 50;
+type AuditFilter = 'all' | 'critical' | 'warning' | 'extension';
+const AUDIT_FILTERS: readonly AuditFilter[] = ['all', 'critical', 'warning', 'extension'];
+
+function getAuditFilterParams(filter: AuditFilter): {
+  severity?: 'critical' | 'warning';
+  source?: 'extension';
+} {
+  if (filter === 'critical') return { severity: 'critical' };
+  if (filter === 'warning') return { severity: 'warning' };
+  if (filter === 'extension') return { source: 'extension' };
+  return {};
+}
+
+function getIntlLocale(locale: string): string {
+  return locale === 'id' ? 'id-ID' : 'en-US';
+}
+
+function formatAuditRelativeTime(createdAt: number, locale: string): string {
+  const diffSeconds = Math.round((createdAt - Date.now()) / 1000);
+  try {
+    const rtf = new Intl.RelativeTimeFormat(getIntlLocale(locale), { numeric: 'auto' });
+    const abs = Math.abs(diffSeconds);
+    if (abs < 60) return rtf.format(diffSeconds, 'second');
+    if (abs < 3600) return rtf.format(Math.round(diffSeconds / 60), 'minute');
+    if (abs < 86400) return rtf.format(Math.round(diffSeconds / 3600), 'hour');
+    if (abs < 2592000) return rtf.format(Math.round(diffSeconds / 86400), 'day');
+    if (abs < 31536000) return rtf.format(Math.round(diffSeconds / 2592000), 'month');
+    return rtf.format(Math.round(diffSeconds / 31536000), 'year');
+  } catch {
+    return new Date(createdAt).toLocaleString();
+  }
+}
+
+function formatAuditFullDate(createdAt: number, locale: string): string {
+  try {
+    return new Date(createdAt).toLocaleString(getIntlLocale(locale));
+  } catch {
+    return new Date(createdAt).toISOString();
+  }
+}
+
+const AUDIT_SEVERITY_BADGE_CLASSES: Record<SecurityAuditEvent['severity'], string> = {
+  info: 'bg-surface-100 text-surface-600 dark:bg-surface-800 dark:text-surface-300',
+  warning: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
+  critical: 'bg-danger-50 text-danger-500 dark:bg-danger-500/10 dark:text-danger-400',
+};
+
+const AUDIT_SOURCE_BADGE_CLASSES: Record<SecurityAuditEvent['source'], string> = {
+  desktop: 'bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-300',
+  extension: 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
+  quick_picker: 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300',
+  system: 'bg-surface-200 text-surface-700 dark:bg-surface-700 dark:text-surface-200',
+};
 
 const AUTO_LOCK_OPTIONS = [
   { value: 60000, labelKey: 'settings.autoLock.1min' },
@@ -83,7 +141,34 @@ export default function SettingsView(): React.ReactElement {
     contentProtection: true,
   });
   const [lifecycleError, setLifecycleError] = useState('');
+  const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditLoadingMore, setAuditLoadingMore] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [showClearAuditConfirm, setShowClearAuditConfirm] = useState(false);
   const passwordErrorId = useId();
+
+  // Optional Keyfile 2FA (v0.12.0): security card state.
+  const [keyfileStatus, setKeyfileStatus] = useState<KeyfileStatus>({
+    enabled: false,
+    fingerprint: null,
+  });
+  const [keyfileAction, setKeyfileAction] = useState<'none' | 'enable' | 'rotate' | 'remove'>(
+    'none',
+  );
+  const [keyfilePassword, setKeyfilePassword] = useState('');
+  const [keyfileCurrentPath, setKeyfileCurrentPath] = useState('');
+  const [keyfileCurrentName, setKeyfileCurrentName] = useState('');
+  const [keyfileNewPath, setKeyfileNewPath] = useState('');
+  const [keyfileNewName, setKeyfileNewName] = useState('');
+  const [keyfileNewFingerprint, setKeyfileNewFingerprint] = useState('');
+  const [keyfileError, setKeyfileError] = useState('');
+  const [keyfileSuccess, setKeyfileSuccess] = useState('');
+  const [keyfileBusy, setKeyfileBusy] = useState(false);
+  const keyfileErrorId = useId();
 
   useEffect(() => {
     loadSettings();
@@ -138,6 +223,12 @@ export default function SettingsView(): React.ReactElement {
       setNewPassword('');
       setConfirmPassword('');
       setRecoveryPassword('');
+      setKeyfilePassword('');
+      setKeyfileCurrentPath('');
+      setKeyfileCurrentName('');
+      setKeyfileNewPath('');
+      setKeyfileNewName('');
+      setKeyfileNewFingerprint('');
     };
   }, []);
 
@@ -234,6 +325,281 @@ export default function SettingsView(): React.ReactElement {
       void loadRecoveryStatus();
     }
   }, [activeSection, loadRecoveryStatus]);
+
+  const loadKeyfileStatus = useCallback(async () => {
+    try {
+      const result = await window.electron?.auth?.getKeyfileStatus?.();
+      if (result?.success && result.data) {
+        setKeyfileStatus(result.data);
+      }
+    } catch {
+      // Non-fatal: keep last known status.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'security') {
+      void loadKeyfileStatus();
+    }
+  }, [activeSection, loadKeyfileStatus]);
+
+  const resetKeyfileFields = useCallback(() => {
+    setKeyfilePassword('');
+    setKeyfileCurrentPath('');
+    setKeyfileCurrentName('');
+    setKeyfileNewPath('');
+    setKeyfileNewName('');
+    setKeyfileNewFingerprint('');
+    setKeyfileError('');
+  }, []);
+
+  const beginKeyfileAction = useCallback(
+    (action: 'enable' | 'rotate' | 'remove') => {
+      resetKeyfileFields();
+      setKeyfileSuccess('');
+      setKeyfileAction(action);
+    },
+    [resetKeyfileFields],
+  );
+
+  const cancelKeyfileAction = useCallback(() => {
+    resetKeyfileFields();
+    setKeyfileAction('none');
+  }, [resetKeyfileFields]);
+
+  const pickKeyfileFile = useCallback(
+    async (target: 'current' | 'new') => {
+      setKeyfileError('');
+      if (!window.electron?.auth?.selectKeyfileDialog) {
+        setKeyfileError(t('keyfile.error.unavailable'));
+        return;
+      }
+      try {
+        const result = await window.electron.auth.selectKeyfileDialog();
+        if (!result.success) {
+          setKeyfileError(result.error || t('keyfile.error.selectFailed'));
+          return;
+        }
+        if (!result.data) return; // Cancelled
+        if (target === 'current') {
+          setKeyfileCurrentPath(result.data.filePath);
+          setKeyfileCurrentName(result.data.fileName);
+        } else {
+          setKeyfileNewPath(result.data.filePath);
+          setKeyfileNewName(result.data.fileName);
+          setKeyfileNewFingerprint(result.data.fingerprint);
+        }
+      } catch (err) {
+        setKeyfileError(err instanceof Error ? err.message : t('keyfile.error.selectFailed'));
+      }
+    },
+    [t],
+  );
+
+  const generateNewKeyfile = useCallback(async () => {
+    setKeyfileError('');
+    if (!window.electron?.auth?.generateKeyfileDialog) {
+      setKeyfileError(t('keyfile.error.unavailable'));
+      return;
+    }
+    try {
+      const result = await window.electron.auth.generateKeyfileDialog();
+      if (!result.success) {
+        setKeyfileError(result.error || t('keyfile.error.generateFailed'));
+        return;
+      }
+      if (!result.data) return; // Cancelled
+      setKeyfileNewPath(result.data.filePath);
+      setKeyfileNewName(result.data.fileName);
+      setKeyfileNewFingerprint(result.data.fingerprint);
+    } catch (err) {
+      setKeyfileError(err instanceof Error ? err.message : t('keyfile.error.generateFailed'));
+    }
+  }, [t]);
+
+  const handleKeyfileSubmit = useCallback(async () => {
+    setKeyfileError('');
+    setKeyfileSuccess('');
+    if (!keyfilePassword) {
+      setKeyfileError(t('auth.error.currentPasswordRequired'));
+      return;
+    }
+    if ((keyfileAction === 'rotate' || keyfileAction === 'remove') && !keyfileCurrentPath) {
+      setKeyfileError(t('keyfile.error.currentRequired'));
+      return;
+    }
+    if ((keyfileAction === 'enable' || keyfileAction === 'rotate') && !keyfileNewPath) {
+      setKeyfileError(t('keyfile.error.newRequired'));
+      return;
+    }
+    setKeyfileBusy(true);
+    try {
+      let result;
+      if (keyfileAction === 'remove') {
+        result = await window.electron.auth.removeKeyfile({
+          currentMasterPassword: keyfilePassword,
+          currentKeyfilePath: keyfileCurrentPath,
+        });
+      } else {
+        result = await window.electron.auth.setKeyfile({
+          currentMasterPassword: keyfilePassword,
+          ...(keyfileAction === 'rotate' ? { currentKeyfilePath: keyfileCurrentPath } : {}),
+          newKeyfilePath: keyfileNewPath,
+        });
+      }
+      if (!result.success || !result.data) {
+        setKeyfileError(result.error || t('keyfile.error.saveFailed'));
+        return;
+      }
+      setKeyfileStatus(result.data);
+      setKeyfileSuccess(
+        keyfileAction === 'remove'
+          ? t('keyfile.settings.removeSuccess')
+          : keyfileAction === 'rotate'
+            ? t('keyfile.settings.rotateSuccess')
+            : t('keyfile.settings.enableSuccess'),
+      );
+      resetKeyfileFields();
+      setKeyfileAction('none');
+    } catch (err) {
+      setKeyfileError(err instanceof Error ? err.message : t('keyfile.error.saveFailed'));
+    } finally {
+      setKeyfileBusy(false);
+    }
+  }, [keyfilePassword, keyfileAction, keyfileCurrentPath, keyfileNewPath, resetKeyfileFields, t]);
+
+  const loadAuditEvents = useCallback(
+    async (filter: AuditFilter, offset: number, append: boolean, isCancelled?: () => boolean) => {
+      if (append) {
+        setAuditLoadingMore(true);
+      } else {
+        setAuditLoading(true);
+      }
+      setAuditError('');
+      try {
+        const auditApi = window.electron?.audit;
+        if (!auditApi) {
+          if (!append) {
+            setAuditEvents([]);
+            setAuditTotal(0);
+          }
+          return;
+        }
+        const result = await auditApi.getEvents({
+          ...getAuditFilterParams(filter),
+          limit: AUDIT_PAGE_SIZE,
+          offset,
+        });
+        if (isCancelled?.()) return;
+        if (!result.success || !result.data) {
+          setAuditError('settings.security.auditLog.loadError');
+          if (!append) {
+            setAuditEvents([]);
+            setAuditTotal(0);
+          }
+          return;
+        }
+        const incoming = result.data.events;
+        setAuditEvents((prev) => (append ? [...prev, ...incoming] : incoming));
+        setAuditTotal(result.data?.total ?? incoming.length);
+      } catch {
+        if (isCancelled?.()) return;
+        setAuditError('settings.security.auditLog.loadError');
+      } finally {
+        if (!isCancelled?.()) {
+          if (append) {
+            setAuditLoadingMore(false);
+          } else {
+            setAuditLoading(false);
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (activeSection !== 'security') return;
+    let cancelled = false;
+    setAuditEvents([]);
+    setAuditTotal(0);
+    void loadAuditEvents(auditFilter, 0, false, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, auditFilter, loadAuditEvents]);
+
+  const handleLoadMoreAudit = useCallback(() => {
+    void loadAuditEvents(auditFilter, auditEvents.length, true);
+  }, [auditFilter, auditEvents.length, loadAuditEvents]);
+
+  const handleClearAuditLog = useCallback(async () => {
+    setAuditError('');
+    try {
+      const result = await window.electron.audit.clear();
+      if (!result?.success) {
+        setAuditError('settings.security.auditLog.clearError');
+        return;
+      }
+      setAuditEvents([]);
+      setAuditTotal(0);
+      await loadAuditEvents(auditFilter, 0, false);
+    } catch {
+      setAuditError('settings.security.auditLog.clearError');
+    }
+  }, [auditFilter, loadAuditEvents]);
+
+  const normalizedAuditSearch = auditSearch.trim().toLowerCase();
+  const visibleAuditEvents =
+    normalizedAuditSearch.length > 0
+      ? auditEvents.filter((event) => {
+          const label = t(`settings.security.auditLog.events.${event.eventType}`);
+          const metaText = event.metadata ? Object.values(event.metadata).join(' ') : '';
+          return `${label} ${event.eventType} ${metaText} ${event.source} ${event.severity}`
+            .toLowerCase()
+            .includes(normalizedAuditSearch);
+        })
+      : auditEvents;
+  const hasMoreAudit = auditEvents.length < auditTotal;
+
+  const formatAuditMetadataParts = (event: SecurityAuditEvent): string[] => {
+    const meta = event.metadata;
+    if (!meta) return [];
+    const parts: string[] = [];
+    if (typeof meta.domain === 'string' && meta.domain.length > 0) {
+      parts.push(meta.domain);
+    }
+    if (typeof meta.itemCount === 'number') {
+      parts.push(t('settings.security.auditLog.meta.items', { count: meta.itemCount }));
+    }
+    if (typeof meta.skippedCount === 'number' && meta.skippedCount > 0) {
+      parts.push(t('settings.security.auditLog.meta.skipped', { count: meta.skippedCount }));
+    }
+    if (typeof meta.failedAttempts === 'number') {
+      parts.push(
+        t('settings.security.auditLog.meta.failedAttempts', { count: meta.failedAttempts }),
+      );
+    }
+    if (typeof meta.retryAfterMs === 'number' && meta.retryAfterMs > 0) {
+      parts.push(
+        t('settings.security.auditLog.meta.retryAfterSeconds', {
+          seconds: Math.ceil(meta.retryAfterMs / 1000),
+        }),
+      );
+    }
+    const handled = new Set([
+      'domain',
+      'itemCount',
+      'skippedCount',
+      'failedAttempts',
+      'retryAfterMs',
+    ]);
+    for (const [key, value] of Object.entries(meta)) {
+      if (handled.has(key)) continue;
+      parts.push(`${key}: ${String(value)}`);
+    }
+    return parts;
+  };
 
   const handleGenerateRecoveryKey = useCallback(async () => {
     setRecoveryError('');
@@ -850,6 +1216,180 @@ export default function SettingsView(): React.ReactElement {
                 </div>
               </div>
 
+              {/* Keyfile Protection (2FA at Rest) */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('keyfile.settings.heading')}
+                </label>
+                <p className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('keyfile.settings.description')}
+                </p>
+                <div className="space-y-1 text-xs text-surface-500 dark:text-surface-400">
+                  {keyfileStatus.enabled ? (
+                    <>
+                      <p className="font-medium text-success-600 dark:text-success-400">
+                        {t('keyfile.settings.enabled')}
+                      </p>
+                      {keyfileStatus.fingerprint && (
+                        <p className="font-mono">
+                          {t('keyfile.fingerprint', { fingerprint: keyfileStatus.fingerprint })}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p>{t('keyfile.settings.disabled')}</p>
+                  )}
+                  {keyfileSuccess && (
+                    <p aria-live="polite" className="text-success-500">
+                      {keyfileSuccess}
+                    </p>
+                  )}
+                </div>
+
+                {keyfileAction === 'none' ? (
+                  <div className="flex flex-wrap gap-2">
+                    {keyfileStatus.enabled ? (
+                      <>
+                        <button
+                          type="button"
+                          className="notion-button-ghost h-8 text-xs"
+                          onClick={() => beginKeyfileAction('rotate')}
+                        >
+                          {t('keyfile.settings.rotate')}
+                        </button>
+                        <button
+                          type="button"
+                          className="notion-button-ghost h-8 text-xs"
+                          onClick={() => beginKeyfileAction('remove')}
+                        >
+                          {t('keyfile.settings.remove')}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="notion-button-primary h-8 text-xs"
+                        onClick={() => beginKeyfileAction('enable')}
+                      >
+                        {t('keyfile.settings.enable')}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-lg border border-surface-200 bg-white p-4 dark:border-surface-700 dark:bg-surface-850">
+                    <p className="rounded-md border border-amber-400/40 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+                      {t('keyfile.settings.recoveryWarning')}
+                    </p>
+                    <input
+                      className="notion-input h-9"
+                      type="password"
+                      placeholder={t('settings.security.currentPassword')}
+                      value={keyfilePassword}
+                      onChange={(e) => setKeyfilePassword(e.target.value)}
+                      aria-invalid={!!keyfileError || undefined}
+                      aria-describedby={keyfileError ? keyfileErrorId : undefined}
+                      autoComplete="off"
+                    />
+
+                    {(keyfileAction === 'rotate' || keyfileAction === 'remove') && (
+                      <div className="space-y-1.5">
+                        <span className="block text-xs font-medium text-surface-600 dark:text-surface-300">
+                          {t('keyfile.settings.currentKeyfile')}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <p
+                            className="min-w-0 flex-1 truncate text-xs text-surface-600 dark:text-surface-300"
+                            title={keyfileCurrentPath || undefined}
+                          >
+                            {keyfileCurrentName || t('keyfile.settings.noFileSelected')}
+                          </p>
+                          <button
+                            type="button"
+                            className="notion-button-ghost h-8 shrink-0 text-xs"
+                            onClick={() => void pickKeyfileFile('current')}
+                            disabled={keyfileBusy}
+                          >
+                            {t('keyfile.settings.browse')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {(keyfileAction === 'enable' || keyfileAction === 'rotate') && (
+                      <div className="space-y-1.5">
+                        <span className="block text-xs font-medium text-surface-600 dark:text-surface-300">
+                          {t('keyfile.settings.newKeyfile')}
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="notion-button-ghost h-8 text-xs"
+                            onClick={() => void generateNewKeyfile()}
+                            disabled={keyfileBusy}
+                          >
+                            {t('keyfile.settings.generate')}
+                          </button>
+                          <button
+                            type="button"
+                            className="notion-button-ghost h-8 text-xs"
+                            onClick={() => void pickKeyfileFile('new')}
+                            disabled={keyfileBusy}
+                          >
+                            {t('keyfile.settings.chooseExisting')}
+                          </button>
+                        </div>
+                        {keyfileNewPath && (
+                          <div className="space-y-0.5">
+                            <p
+                              className="truncate text-xs text-surface-600 dark:text-surface-300"
+                              title={keyfileNewPath}
+                            >
+                              {keyfileNewName}
+                            </p>
+                            {keyfileNewFingerprint && (
+                              <p className="font-mono text-[11px] text-surface-500 dark:text-surface-400">
+                                {t('keyfile.fingerprint', { fingerprint: keyfileNewFingerprint })}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {keyfileError && (
+                      <p id={keyfileErrorId} role="alert" className="text-xs text-danger-500">
+                        {keyfileError}
+                      </p>
+                    )}
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className="notion-button-ghost h-9 flex-1 text-sm"
+                        onClick={cancelKeyfileAction}
+                        disabled={keyfileBusy}
+                      >
+                        {t('settings.security.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        className="notion-button-primary h-9 flex-1 text-sm"
+                        onClick={() => void handleKeyfileSubmit()}
+                        disabled={keyfileBusy || !keyfilePassword}
+                      >
+                        {keyfileBusy
+                          ? t('keyfile.settings.saving')
+                          : keyfileAction === 'remove'
+                            ? t('keyfile.settings.confirmRemove')
+                            : keyfileAction === 'rotate'
+                              ? t('keyfile.settings.confirmRotate')
+                              : t('keyfile.settings.confirmEnable')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Trash auto-purge */}
               <div className="mt-6 space-y-3">
                 <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
@@ -984,6 +1524,139 @@ export default function SettingsView(): React.ReactElement {
                   {t('settings.security.contentProtection.platformNote')}
                 </p>
                 {lifecycleError && <p className="text-xs text-danger-500">{lifecycleError}</p>}
+              </div>
+
+              {/* Security Activity Log */}
+              <div className="mt-8 rounded-lg border border-surface-200 p-4 dark:border-surface-700">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-50">
+                      {t('settings.security.auditLog.title')}
+                    </h3>
+                    <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
+                      {t('settings.security.auditLog.description')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="notion-button-ghost h-8 text-xs"
+                    onClick={() => setShowClearAuditConfirm(true)}
+                    disabled={auditLoading || auditTotal === 0}
+                  >
+                    {t('settings.security.auditLog.clearLog')}
+                  </button>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {AUDIT_FILTERS.map((filter) => (
+                    <button
+                      key={filter}
+                      type="button"
+                      onClick={() => setAuditFilter(filter)}
+                      aria-pressed={auditFilter === filter}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                        auditFilter === filter
+                          ? 'bg-accent-500 text-white'
+                          : 'bg-surface-100 text-surface-600 hover:bg-surface-200 dark:bg-surface-800 dark:text-surface-300 dark:hover:bg-surface-700'
+                      }`}
+                    >
+                      {t(`settings.security.auditLog.filter.${filter}`)}
+                    </button>
+                  ))}
+                  <input
+                    type="text"
+                    value={auditSearch}
+                    onChange={(e) => setAuditSearch(e.target.value)}
+                    placeholder={t('settings.security.auditLog.searchPlaceholder')}
+                    aria-label={t('settings.security.auditLog.searchPlaceholder')}
+                    className="notion-input h-8 max-w-xs flex-1 text-xs"
+                  />
+                </div>
+
+                {auditError && (
+                  <p role="alert" className="mt-3 text-xs text-danger-500">
+                    {t(auditError)}
+                  </p>
+                )}
+
+                <div className="mt-3 space-y-2">
+                  {auditLoading && auditEvents.length === 0 ? (
+                    <p className="text-xs text-surface-400 dark:text-surface-500">
+                      {t('settings.security.auditLog.loading')}
+                    </p>
+                  ) : visibleAuditEvents.length === 0 ? (
+                    <p className="text-xs text-surface-400 dark:text-surface-500">
+                      {auditEvents.length === 0
+                        ? t('settings.security.auditLog.empty')
+                        : t('settings.security.auditLog.noResults')}
+                    </p>
+                  ) : (
+                    visibleAuditEvents.map((event) => {
+                      const summaryKey = `settings.security.auditLog.events.${event.eventType}`;
+                      const translatedSummary = t(summaryKey);
+                      const summary =
+                        translatedSummary === event.eventType ? event.summary : translatedSummary;
+                      const metaParts = formatAuditMetadataParts(event);
+                      return (
+                        <div
+                          key={event.id}
+                          className="rounded-md bg-surface-50 p-3 dark:bg-surface-800/60"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${AUDIT_SEVERITY_BADGE_CLASSES[event.severity]}`}
+                            >
+                              {t(`settings.security.auditLog.severity.${event.severity}`)}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${AUDIT_SOURCE_BADGE_CLASSES[event.source]}`}
+                            >
+                              {t(`settings.security.auditLog.source.${event.source}`)}
+                            </span>
+                            <span className="text-sm font-medium text-surface-800 dark:text-surface-100">
+                              {summary}
+                            </span>
+                            <time
+                              className="ml-auto text-xs text-surface-400 dark:text-surface-500"
+                              dateTime={new Date(event.createdAt).toISOString()}
+                              title={formatAuditFullDate(event.createdAt, locale)}
+                            >
+                              {formatAuditRelativeTime(event.createdAt, locale)}
+                            </time>
+                          </div>
+                          {metaParts.length > 0 && (
+                            <p className="mt-1 text-xs text-surface-500 dark:text-surface-400">
+                              {metaParts.join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {auditEvents.length > 0 && (
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <span className="text-xs text-surface-400 dark:text-surface-500">
+                      {t('settings.security.auditLog.count', {
+                        shown: visibleAuditEvents.length,
+                        total: auditTotal,
+                      })}
+                    </span>
+                    {hasMoreAudit && (
+                      <button
+                        type="button"
+                        className="notion-button-ghost h-8 text-xs"
+                        onClick={handleLoadMoreAudit}
+                        disabled={auditLoadingMore}
+                      >
+                        {auditLoadingMore
+                          ? t('settings.security.auditLog.loading')
+                          : t('settings.security.auditLog.loadMore')}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -1730,6 +2403,18 @@ export default function SettingsView(): React.ReactElement {
         isOpen={showExportDialog}
         onClose={() => setShowExportDialog(false)}
         activeVaultName={activeVaultName}
+      />
+      <ConfirmDialog
+        isOpen={showClearAuditConfirm}
+        title={t('settings.security.auditLog.clearConfirmTitle')}
+        message={t('settings.security.auditLog.clearConfirmMessage')}
+        confirmLabel={t('settings.security.auditLog.clearConfirmButton')}
+        cancelLabel={t('settings.security.auditLog.cancel')}
+        variant="danger"
+        onConfirm={() => {
+          void handleClearAuditLog();
+        }}
+        onCancel={() => setShowClearAuditConfirm(false)}
       />
     </div>
   );

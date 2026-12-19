@@ -12,7 +12,7 @@ import {
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 6;
+const CURRENT_VERSION = 7;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -250,6 +250,27 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
       targetDb.run(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true')",
       );
+    }
+
+    if (currentVersion < 7) {
+      // v6 -> v7: encrypted, metadata-only security audit log ring buffer.
+      // Idempotent: CREATE TABLE/INDEX IF NOT EXISTS and INSERT OR REPLACE.
+      targetDb.run(`CREATE TABLE IF NOT EXISTS security_audit_log (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'critical')),
+        source TEXT NOT NULL DEFAULT 'desktop' CHECK (source IN ('desktop', 'extension', 'quick_picker', 'system')),
+        summary TEXT NOT NULL,
+        metadata_json TEXT,
+        created_at INTEGER NOT NULL
+      )`);
+      targetDb.run(
+        'CREATE INDEX IF NOT EXISTS idx_security_audit_log_created ON security_audit_log(created_at DESC)',
+      );
+      targetDb.run(
+        'CREATE INDEX IF NOT EXISTS idx_security_audit_log_type ON security_audit_log(event_type)',
+      );
+      targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '7')");
     }
 
     targetDb.run('UPDATE settings SET value = ? WHERE key = ?', [

@@ -11,6 +11,14 @@ import type {
   ItemDuplicateOptions,
   ExportScope,
   BulkOtpExportRequest,
+  AutoLockStatus,
+  KeyfileStatus,
+  KeyfileSelectionResult,
+  SetKeyfileRequest,
+  RemoveKeyfileRequest,
+  AuditLogQueryOptions,
+  AuditLogQueryResult,
+  VaultLockReason,
 } from '../shared/types';
 
 const api = {
@@ -51,10 +59,10 @@ const api = {
   },
 
   auth: {
-    init: (masterPassword: string, vaultId?: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.AUTH_INIT, { masterPassword, vaultId }),
-    unlock: (masterPassword: string, vaultId?: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.AUTH_UNLOCK, { masterPassword, vaultId }),
+    init: (masterPassword: string, vaultId?: string, keyfilePath?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_INIT, { masterPassword, vaultId, keyfilePath }),
+    unlock: (masterPassword: string, vaultId?: string, keyfilePath?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_UNLOCK, { masterPassword, vaultId, keyfilePath }),
     lock: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_LOCK),
     changePassword: (oldPassword: string, newPassword: string, vaultId?: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.AUTH_CHANGE_PASSWORD, { oldPassword, newPassword, vaultId }),
@@ -69,9 +77,57 @@ const api = {
       ipcRenderer.invoke(IPC_CHANNELS.AUTH_RECOVER_WITH_KEY, params),
     getThrottleStatus: (vaultId?: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_THROTTLE_STATUS, { vaultId }),
+    sendActivityHeartbeat: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_ACTIVITY_HEARTBEAT),
+    extendAutoLock: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_EXTEND_AUTO_LOCK),
+    getAutoLockStatus: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_AUTO_LOCK_STATUS) as Promise<{
+        success: boolean;
+        data?: AutoLockStatus;
+        error?: string;
+      }>,
+    onAutoLockStatus: (callback: (status: AutoLockStatus) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.AUTH_AUTO_LOCK_STATUS, (_event, status) => callback(status)),
+    removeAutoLockStatusListener: () =>
+      ipcRenderer.removeAllListeners(IPC_CHANNELS.AUTH_AUTO_LOCK_STATUS),
+    onAuthLocked: (
+      callback: (payload: { vaultId: string | null; reason: VaultLockReason }) => void,
+    ) => ipcRenderer.on(IPC_CHANNELS.AUTH_LOCKED, (_event, payload) => callback(payload)),
+    removeAuthLockedListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.AUTH_LOCKED),
+    getKeyfileStatus: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_KEYFILE_STATUS, { vaultId }) as Promise<{
+        success: boolean;
+        data?: KeyfileStatus;
+        error?: string;
+      }>,
+    selectKeyfileDialog: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_SELECT_KEYFILE_DIALOG) as Promise<{
+        success: boolean;
+        data?: KeyfileSelectionResult | null;
+        error?: string;
+      }>,
+    generateKeyfileDialog: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_GENERATE_KEYFILE_DIALOG) as Promise<{
+        success: boolean;
+        data?: KeyfileSelectionResult | null;
+        error?: string;
+      }>,
+    setKeyfile: (request: SetKeyfileRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_SET_KEYFILE, request),
+    removeKeyfile: (request: RemoveKeyfileRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUTH_REMOVE_KEYFILE, request),
     // SECURITY: Clean up all IPC listeners to prevent lingering references
     // after lock or when the renderer no longer needs them.
     cleanupListeners: () => removeAllSensitiveListeners(),
+  },
+
+  audit: {
+    getEvents: (options?: AuditLogQueryOptions) =>
+      ipcRenderer.invoke(IPC_CHANNELS.AUDIT_GET_EVENTS, options) as Promise<{
+        success: boolean;
+        data?: AuditLogQueryResult;
+        error?: string;
+      }>,
+    clear: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIT_CLEAR),
   },
 
   vaults: {
@@ -86,9 +142,10 @@ const api = {
       customDatabasePath?: string;
       storageMode?: 'managed' | 'portable';
       portableDirectory?: string;
+      keyfilePath?: string;
     }) => ipcRenderer.invoke(IPC_CHANNELS.VAULT_CREATE, params),
-    select: (vaultId: string, masterPassword: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT, { vaultId, masterPassword }),
+    select: (vaultId: string, masterPassword: string, keyfilePath?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_SELECT, { vaultId, masterPassword, keyfilePath }),
     rename: (vaultId: string, name: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.VAULT_RENAME, { vaultId, name }),
     delete: (vaultId: string, deleteDatabaseFile?: boolean, deleteAttachments?: boolean) =>
@@ -466,6 +523,10 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED);
   // Remove app deep-link navigate listener (Fase 1 FOCUS_APP)
   ipcRenderer.removeAllListeners(IPC_CHANNELS.APP_NAVIGATE);
+  // Remove auto-lock status push listener
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.AUTH_AUTO_LOCK_STATUS);
+  // Remove Main-Process forced lock notification listener
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.AUTH_LOCKED);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

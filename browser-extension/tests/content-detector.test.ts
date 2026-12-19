@@ -789,6 +789,125 @@ describe('detectUsernameOnlyForm', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Sign-up / password-change detection (v0.12.0 / Fase 4)
+// ---------------------------------------------------------------------------
+
+describe('signup & password-change form detection', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.title = '';
+  });
+
+  function buildForm(inner: string): HTMLFormElement {
+    const form = document.createElement('form');
+    form.innerHTML = inner;
+    document.body.appendChild(form);
+    return form;
+  }
+
+  it('classifies a 2 password-field form as signup with confirmPasswordField', () => {
+    const form = buildForm(`
+      <input type="email" name="email" autocomplete="email" />
+      <input type="password" name="password" autocomplete="new-password" />
+      <input type="password" name="confirm_password" autocomplete="new-password" />
+      <button type="submit">Create account</button>
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('signup');
+    expect(detected!.passwordField?.element.name).toBe('password');
+    expect(detected!.confirmPasswordField?.element.name).toBe('confirm_password');
+    expect(detected!.usernameField?.element.name).toBe('email');
+    form.remove();
+  });
+
+  it('classifies a 3 password-field form as password-change', () => {
+    const form = buildForm(`
+      <input type="password" name="current_password" autocomplete="current-password" />
+      <input type="password" name="new_password" autocomplete="new-password" />
+      <input type="password" name="confirm_password" autocomplete="new-password" />
+      <button type="submit">Change password</button>
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('password-change');
+    expect(detected!.currentPasswordField?.element.name).toBe('current_password');
+    expect(detected!.passwordField?.element.name).toBe('new_password');
+    expect(detected!.confirmPasswordField?.element.name).toBe('confirm_password');
+    form.remove();
+  });
+
+  it('classifies current + new 2-field form as password-change', () => {
+    const form = buildForm(`
+      <input type="password" name="old_password" autocomplete="current-password" />
+      <input type="password" name="new_password" autocomplete="new-password" />
+      <button type="submit">Update password</button>
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('password-change');
+    expect(detected!.currentPasswordField?.element.name).toBe('old_password');
+    expect(detected!.passwordField?.element.name).toBe('new_password');
+    expect(detected!.confirmPasswordField).toBeNull();
+    form.remove();
+  });
+
+  it('detects a single new-password field as signup', () => {
+    const form = buildForm(`
+      <input type="email" name="email" />
+      <label for="np">New Password</label>
+      <input type="password" id="np" name="password" autocomplete="new-password" />
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('signup');
+    expect(detected!.passwordField?.element.id).toBe('np');
+    form.remove();
+  });
+
+  it('detects a single password field with a Sign up button as signup', () => {
+    buildForm(`
+      <input type="email" name="email" />
+      <input type="password" name="password" />
+      <button type="submit">Sign up</button>
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('signup');
+  });
+
+  it('does not misclassify a standard login form as signup', () => {
+    buildForm(`
+      <input type="email" name="email" autocomplete="username" />
+      <input type="password" name="password" autocomplete="current-password" />
+      <button type="submit">Sign in</button>
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('login');
+    expect(detected!.confirmPasswordField).toBeUndefined();
+  });
+
+  it('keeps a current-password login form as login even with a signup-like button', () => {
+    buildForm(`
+      <input type="email" name="email" />
+      <input type="password" name="password" autocomplete="current-password" />
+      <button type="submit">Register</button>
+    `);
+
+    const detected = detectBestLoginForm(document.body);
+    expect(detected).not.toBeNull();
+    expect(detected!.mode).toBe('login');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // isElementVisible
 // ---------------------------------------------------------------------------
 

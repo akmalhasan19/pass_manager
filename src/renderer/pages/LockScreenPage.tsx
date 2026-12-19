@@ -81,6 +81,16 @@ export default function LockScreenPage(): React.ReactElement {
   const [showRecoveredKitModal, setShowRecoveredKitModal] = useState(false);
   const recoveryErrorId = useId();
 
+  // Optional Keyfile 2FA (v0.12.0): status for the selected vault plus the
+  // local file selection used for this unlock attempt. Only the path stays in
+  // renderer state for the current attempt; it is never persisted.
+  const [keyfileEnabled, setKeyfileEnabled] = useState(false);
+  const [keyfileExpectedFingerprint, setKeyfileExpectedFingerprint] = useState<string | null>(null);
+  const [keyfilePath, setKeyfilePath] = useState('');
+  const [keyfileName, setKeyfileName] = useState('');
+  const [keyfileFingerprint, setKeyfileFingerprint] = useState<string | null>(null);
+  const [keyfileError, setKeyfileError] = useState('');
+
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
@@ -126,7 +136,73 @@ export default function LockScreenPage(): React.ReactElement {
       setRecoveryKeyInput('');
       setNewPassword('');
       setConfirmNewPassword('');
+      setKeyfilePath('');
+      setKeyfileName('');
+      setKeyfileFingerprint(null);
+      setKeyfileError('');
     };
+  }, []);
+
+  // Ask the main process whether the selected vault requires a keyfile.
+  // Only non-sensitive metadata (enabled + expected fingerprint) is read.
+  useEffect(() => {
+    let cancelled = false;
+    setKeyfilePath('');
+    setKeyfileName('');
+    setKeyfileFingerprint(null);
+    setKeyfileError('');
+    if (isSetup || !selectedVaultId || !window.electron?.auth?.getKeyfileStatus) {
+      setKeyfileEnabled(false);
+      setKeyfileExpectedFingerprint(null);
+      return undefined;
+    }
+    void window.electron.auth
+      .getKeyfileStatus(selectedVaultId)
+      .then((result) => {
+        if (cancelled) return;
+        const enabled = Boolean(result.success && result.data?.enabled);
+        setKeyfileEnabled(enabled);
+        setKeyfileExpectedFingerprint(enabled ? (result.data?.fingerprint ?? null) : null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setKeyfileEnabled(false);
+          setKeyfileExpectedFingerprint(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSetup, selectedVaultId]);
+
+  const keyfileMismatch =
+    keyfileEnabled &&
+    !!keyfileFingerprint &&
+    !!keyfileExpectedFingerprint &&
+    keyfileFingerprint.toLowerCase() !== keyfileExpectedFingerprint.toLowerCase();
+
+  const handleSelectKeyfile = useCallback(async () => {
+    setKeyfileError('');
+    try {
+      const result = await window.electron?.auth?.selectKeyfileDialog();
+      if (!result || !result.success) {
+        setKeyfileError(result?.error || t('keyfile.error.selectFailed'));
+        return;
+      }
+      if (!result.data) return; // Cancelled
+      setKeyfilePath(result.data.filePath);
+      setKeyfileName(result.data.fileName);
+      setKeyfileFingerprint(result.data.fingerprint);
+    } catch (err) {
+      setKeyfileError(err instanceof Error ? err.message : t('keyfile.error.selectFailed'));
+    }
+  }, [t]);
+
+  const clearKeyfileSelection = useCallback(() => {
+    setKeyfilePath('');
+    setKeyfileName('');
+    setKeyfileFingerprint(null);
+    setKeyfileError('');
   }, []);
 
   useEffect(() => {
@@ -168,6 +244,10 @@ export default function LockScreenPage(): React.ReactElement {
     setNewPassword('');
     setConfirmNewPassword('');
     setRecoveryError('');
+    setKeyfilePath('');
+    setKeyfileName('');
+    setKeyfileFingerprint(null);
+    setKeyfileError('');
     clearError();
     clearVaultError();
   }, [clearError, clearVaultError]);
@@ -215,17 +295,32 @@ export default function LockScreenPage(): React.ReactElement {
           setLocalError(t('auth.error.passwordMismatch'));
           return;
         }
-        await initApp(password);
+        await initApp(password, keyfilePath || undefined);
       } else {
-        await unlock(password);
+        if (keyfileEnabled && !keyfilePath) {
+          setLocalError(t('keyfile.error.required'));
+          return;
+        }
+        await unlock(password, keyfilePath || undefined);
       }
 
       // SECURITY: Clear password fields from React state after submission
       // to minimize the window where plaintext password is held in memory.
       setPassword('');
       setConfirmPassword('');
+      clearKeyfileSelection();
     },
-    [password, confirmPassword, isSetup, initApp, unlock, t],
+    [
+      password,
+      confirmPassword,
+      isSetup,
+      initApp,
+      unlock,
+      t,
+      keyfileEnabled,
+      keyfilePath,
+      clearKeyfileSelection,
+    ],
   );
 
   const handleKeyDown = useCallback(
@@ -249,7 +344,11 @@ export default function LockScreenPage(): React.ReactElement {
     async (
       name: string,
       masterPassword: string,
-      options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+      options?: {
+        storageMode?: 'managed' | 'portable';
+        portableDirectory?: string;
+        keyfilePath?: string;
+      },
     ): Promise<boolean> => {
       return createVault(name, masterPassword, options);
     },
@@ -658,6 +757,76 @@ export default function LockScreenPage(): React.ReactElement {
                 </button>
               </div>
             </div>
+
+            {/* Keyfile (unlock when the selected vault requires one) */}
+            {!isSetup && keyfileEnabled && (
+              <div className="animate-slide-up space-y-2">
+                <label
+                  htmlFor="keyfile-path"
+                  className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-surface-500 dark:text-surface-400"
+                >
+                  {t('keyfile.lockScreen.label')}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="keyfile-path"
+                    type="text"
+                    readOnly
+                    value={keyfileName || keyfilePath}
+                    placeholder={t('keyfile.lockScreen.placeholder')}
+                    disabled={isLoading}
+                    className="notion-input min-w-0 flex-1 rounded-lg border border-surface-200 text-xs dark:border-surface-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectKeyfile()}
+                    disabled={isLoading}
+                    className="notion-button-ghost h-9 shrink-0 text-xs"
+                  >
+                    {t('keyfile.lockScreen.browse')}
+                  </button>
+                </div>
+                {keyfileExpectedFingerprint && (
+                  <p className="text-xs text-surface-500 dark:text-surface-400">
+                    {t('keyfile.lockScreen.expectedId', {
+                      fingerprint: keyfileExpectedFingerprint,
+                    })}
+                  </p>
+                )}
+                {keyfileFingerprint && !keyfileMismatch && (
+                  <p className="text-xs text-success-500">
+                    {t('keyfile.lockScreen.selectedFingerprint', {
+                      fingerprint: keyfileFingerprint,
+                    })}
+                  </p>
+                )}
+                {keyfileMismatch && (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-amber-400/40 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
+                  >
+                    {t('keyfile.lockScreen.mismatch', {
+                      fingerprint: keyfileFingerprint ?? '',
+                    })}
+                  </p>
+                )}
+                {keyfileError && (
+                  <p role="alert" className="text-xs text-danger-500">
+                    {keyfileError}
+                  </p>
+                )}
+                {keyfilePath && (
+                  <button
+                    type="button"
+                    onClick={clearKeyfileSelection}
+                    disabled={isLoading}
+                    className="text-xs text-surface-500 underline-offset-2 hover:underline dark:text-surface-400"
+                  >
+                    {t('keyfile.lockScreen.clear')}
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Confirm Password (Setup only) */}
             {isSetup && (

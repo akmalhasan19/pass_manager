@@ -1,9 +1,17 @@
-import { ipcMain } from 'electron';
+import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { existsSync, unlinkSync, copyFileSync, readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
-import type { AuthMetadata, RecoveryKeySlot, WrappedKeySlot } from '../../shared/types';
-import { KDF_VERSION } from '../../shared/constants';
+import type {
+  AuthMetadata,
+  RecoveryKeySlot,
+  RemoveKeyfileRequest,
+  SetKeyfileRequest,
+  VaultLockReason,
+  WrappedKeySlot,
+} from '../../shared/types';
+import { DEFAULT_AUTO_LOCK_TIME, KDF_VERSION, KEYFILE_CONFIG } from '../../shared/constants';
 import {
   generateSalt,
   deriveMasterKey,
@@ -20,13 +28,21 @@ import {
   generateFormattedRecoveryKey,
   parseFormattedRecoveryKey,
   deriveDbSubkey,
+  combineKekWithKeyfile,
 } from '../crypto/envelopeCrypto';
+import {
+  generateKeyfile,
+  KeyfileError,
+  keyfileFingerprintFromDigest,
+  readAndDigestKeyfile,
+} from '../crypto/keyfile';
 import {
   initializeSqlJs,
   openDatabaseForVault,
   closeDatabase,
   saveDatabase,
   isDatabaseOpen,
+  getDatabase,
   atomicWriteFile,
   encryptDatabaseBlob,
   decryptDatabaseBlob,
@@ -53,8 +69,47 @@ import {
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
 import { checkThrottle, recordFailure, resetThrottle } from '../services/unlockThrottleService';
+import {
+  extendAutoLock,
+  getAutoLockStatus,
+  recordVaultActivity,
+  startAutoLockWatchdog,
+  stopAutoLockWatchdog,
+} from '../services/autoLockService';
 import { runAutoPurgeFromSettings } from './trashHandlers';
 import { purgeTempDirectorySecurely } from './fileHandlers';
+import {
+  flushPreUnlockAuditEvents,
+  recordAuditEvent,
+  recordPreUnlockAuditEvent,
+} from '../services/auditLogService';
+
+/**
+ * Buffers pre-unlock failure audit events in RAM (best-effort, never throws).
+ */
+function bufferUnlockFailureAudit(
+  vaultId: string,
+  failure: { failedAttempts: number; retryAfterMs: number },
+  reason: string = 'invalid_password',
+): void {
+  recordPreUnlockAuditEvent(vaultId, {
+    eventType: 'unlock_failed',
+    severity: 'warning',
+    source: 'desktop',
+    metadata: { failedAttempts: failure.failedAttempts, reason },
+  });
+  if (failure.retryAfterMs > 0) {
+    recordPreUnlockAuditEvent(vaultId, {
+      eventType: 'unlock_throttled',
+      severity: 'critical',
+      source: 'desktop',
+      metadata: {
+        failedAttempts: failure.failedAttempts,
+        retryAfterMs: failure.retryAfterMs,
+      },
+    });
+  }
+}
 
 /**
  * Kicks off the in-memory search index build after a successful unlock.
@@ -104,6 +159,13 @@ let currentSalt: Buffer | null = null;
 let sessionMasterPassword: string | null = null;
 let currentKdfAlgorithm: 'pbkdf2' | 'argon2id' = 'pbkdf2';
 let currentKdfIterations: number = DEFAULT_PBKDF2_ITERATIONS;
+/**
+ * SHA-256 digest of the active vault's keyfile while unlocked (never the path
+ * or raw bytes). Used for re-authentication flows such as password change or
+ * Recovery Kit generation without prompting for the keyfile again. Wiped on
+ * lock, keyfile removal, and recovery reset.
+ */
+let sessionKeyfileDigest: Buffer | null = null;
 
 /**
  * Suffix used to identify the pre-migration backup file. The same
@@ -168,6 +230,46 @@ function masterSlotAad(vaultId: string): string {
 
 function recoverySlotAad(vaultId: string): string {
   return `dek:v1:${vaultId}:recovery`;
+}
+
+/**
+ * Reads a keyfile and verifies its fingerprint against the slot before
+ * returning the digest. Caller owns and must wipe the returned buffer.
+ */
+function readVerifiedKeyfileDigest(slot: WrappedKeySlot, keyfilePath?: string): Buffer {
+  if (typeof keyfilePath !== 'string' || keyfilePath.trim().length === 0) {
+    throw new KeyfileError('Keyfile is required for this vault.', 'MISSING_PATH');
+  }
+  const keyfile = readAndDigestKeyfile(keyfilePath);
+  const expected = slot.keyfileFingerprint?.toLowerCase();
+  if (!expected || keyfile.fingerprint !== expected) {
+    secureClear(keyfile.digest);
+    throw new KeyfileError('Selected keyfile does not match this vault.', 'MISMATCH');
+  }
+  return keyfile.digest;
+}
+
+/**
+ * Returns the cached session keyfile digest when it matches the given slot.
+ * The returned buffer is owned by module state and must NOT be wiped by callers.
+ */
+function getActiveKeyfileDigestForSlot(slot: WrappedKeySlot): Buffer | null {
+  if (!slot.keyfileRequired || !sessionKeyfileDigest || !slot.keyfileFingerprint) {
+    return null;
+  }
+  if (
+    keyfileFingerprintFromDigest(sessionKeyfileDigest) !== slot.keyfileFingerprint?.toLowerCase()
+  ) {
+    return null;
+  }
+  return sessionKeyfileDigest;
+}
+
+function keyfileFailureReason(error: unknown): string {
+  if (error instanceof KeyfileError) {
+    return error.code === 'MISMATCH' ? 'keyfile_mismatch' : 'keyfile_invalid';
+  }
+  return 'invalid_password';
 }
 
 /**
@@ -260,37 +362,122 @@ function effectiveKdfParamsFromMetadata(
   return { algorithm: 'pbkdf2', iterations: authMetadata.kdfIterations };
 }
 
-export async function createMasterKeySlot(
+/**
+ * Wraps the vault DEK into a fresh master key slot. When `keyfileDigest` is
+ * provided, the password KEK is combined with it via HKDF and the resulting
+ * slot records `keyfileRequired` + `keyfileFingerprint` (never the path).
+ */
+async function buildMasterKeySlot(
   dek: Buffer,
   masterPassword: string,
   vaultId: string,
+  keyfileDigest: Buffer | null,
 ): Promise<WrappedKeySlot> {
   const salt = generateSalt();
   const derived = await deriveMasterKeyWithFallback(masterPassword, salt, DEFAULT_ARGON2ID_PARAMS);
-  let kek: Buffer | null = derived.key;
+  let passwordKek: Buffer | null = derived.key;
+  let combinedKek: Buffer | null = null;
   try {
+    let slotKek = passwordKek;
+    if (keyfileDigest) {
+      combinedKek = combineKekWithKeyfile(passwordKek, keyfileDigest);
+      secureClear(passwordKek);
+      passwordKek = null;
+      slotKek = combinedKek;
+    }
     const effectiveParams = derived.fallbackOccurred
       ? { algorithm: 'pbkdf2' as const, iterations: DEFAULT_PBKDF2_ITERATIONS }
       : DEFAULT_ARGON2ID_PARAMS;
-    return {
-      wrappedDek: wrapDek(dek, kek, masterSlotAad(vaultId)),
+    const slot: WrappedKeySlot = {
+      wrappedDek: wrapDek(dek, slotKek, masterSlotAad(vaultId)),
       salt: salt.toString('base64'),
       kdfAlgorithm: effectiveParams.algorithm,
       kdfParams: effectiveParams,
       createdAt: Date.now(),
     };
+    if (keyfileDigest) {
+      slot.keyfileRequired = true;
+      slot.keyfileFingerprint = keyfileFingerprintFromDigest(keyfileDigest);
+    }
+    return slot;
   } finally {
-    secureClear(kek);
-    kek = null;
+    secureClear(passwordKek);
+    secureClear(combinedKek);
+    passwordKek = null;
+    combinedKek = null;
   }
 }
 
-async function deriveKekFromMasterSlot(
+export async function createMasterKeySlot(
+  dek: Buffer,
+  masterPassword: string,
+  vaultId: string,
+  keyfilePath?: string,
+): Promise<WrappedKeySlot> {
+  let keyfileDigest: Buffer | null = null;
+  try {
+    if (typeof keyfilePath === 'string' && keyfilePath.trim().length > 0) {
+      keyfileDigest = readAndDigestKeyfile(keyfilePath).digest;
+    }
+    return await buildMasterKeySlot(dek, masterPassword, vaultId, keyfileDigest);
+  } finally {
+    secureClear(keyfileDigest);
+    keyfileDigest = null;
+  }
+}
+
+async function deriveMasterSlotKekWithDigest(
   masterPassword: string,
   slot: WrappedKeySlot,
+  keyfileDigest: Buffer | null,
 ): Promise<Buffer> {
   const salt = Buffer.from(slot.salt, 'base64');
-  return deriveMasterKey(masterPassword, salt, slot.kdfParams);
+  let passwordKek: Buffer | null = null;
+  let combinedKek: Buffer | null = null;
+  try {
+    passwordKek = await deriveMasterKey(masterPassword, salt, slot.kdfParams);
+    if (slot.keyfileRequired === true) {
+      if (!keyfileDigest) {
+        throw new KeyfileError('Keyfile is required for this vault.', 'MISSING_PATH');
+      }
+      combinedKek = combineKekWithKeyfile(passwordKek, keyfileDigest);
+      secureClear(passwordKek);
+      passwordKek = null;
+      const result = combinedKek;
+      combinedKek = null;
+      return result;
+    }
+    const result = passwordKek;
+    passwordKek = null;
+    return result;
+  } finally {
+    secureClear(passwordKek);
+    secureClear(combinedKek);
+    passwordKek = null;
+    combinedKek = null;
+  }
+}
+
+/**
+ * Derives the KEK for a master key slot. When the slot requires a keyfile,
+ * the password KEK is combined with the keyfile digest via HKDF-SHA256.
+ * All intermediate buffers are wiped before returning.
+ */
+async function deriveMasterSlotKek(
+  masterPassword: string,
+  slot: WrappedKeySlot,
+  keyfilePath?: string,
+): Promise<Buffer> {
+  let keyfileDigest: Buffer | null = null;
+  try {
+    if (slot.keyfileRequired === true) {
+      keyfileDigest = readVerifiedKeyfileDigest(slot, keyfilePath);
+    }
+    return await deriveMasterSlotKekWithDigest(masterPassword, slot, keyfileDigest);
+  } finally {
+    secureClear(keyfileDigest);
+    keyfileDigest = null;
+  }
 }
 
 /**
@@ -306,6 +493,7 @@ async function deriveKekFromMasterSlot(
  */
 export async function verifyActiveVaultMasterPassword(
   masterPassword: string,
+  keyfilePath?: string,
 ): Promise<{ valid: boolean; error?: string; retryAfterMs?: number }> {
   let password = typeof masterPassword === 'string' ? masterPassword : '';
   try {
@@ -338,22 +526,44 @@ export async function verifyActiveVaultMasterPassword(
     }
 
     let valid = false;
+    let failureReason = 'verification_failed';
+    let failureMessage = 'Invalid current master password.';
     let kek: Buffer | null = null;
     let verifiedDek: Buffer | null = null;
     try {
       if (authMetadata.masterKeySlot) {
+        const slot = authMetadata.masterKeySlot;
+        let keyfileDigest: Buffer | null = null;
         try {
-          kek = await deriveKekFromMasterSlot(password, authMetadata.masterKeySlot);
-          verifiedDek = unwrapDek(
-            authMetadata.masterKeySlot.wrappedDek,
-            kek,
-            masterSlotAad(vaultId),
-          );
+          if (
+            slot.keyfileRequired === true &&
+            typeof keyfilePath === 'string' &&
+            keyfilePath.trim().length > 0
+          ) {
+            kek = await deriveMasterSlotKek(password, slot, keyfilePath);
+          } else {
+            if (slot.keyfileRequired === true) {
+              keyfileDigest = getActiveKeyfileDigestForSlot(slot);
+              if (!keyfileDigest) {
+                throw new KeyfileError(
+                  'Keyfile is required to verify the current master password.',
+                  'MISSING_PATH',
+                );
+              }
+            }
+            kek = await deriveMasterSlotKekWithDigest(password, slot, keyfileDigest);
+          }
+          verifiedDek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(vaultId));
           valid = verifiedDek.equals(dek);
-        } catch {
+        } catch (error) {
           valid = false;
+          if (error instanceof KeyfileError) {
+            failureReason = keyfileFailureReason(error);
+            failureMessage = error.message;
+          }
         } finally {
           // SECURITY: Wipe sensitive material before leaving scope
+          keyfileDigest = null;
           secureClear(kek);
           secureClear(verifiedDek);
           kek = null;
@@ -393,9 +603,26 @@ export async function verifyActiveVaultMasterPassword(
 
     if (!valid) {
       const failure = recordFailure(vaultId);
+      recordAuditEvent({
+        eventType: 'unlock_failed',
+        severity: 'warning',
+        source: 'desktop',
+        metadata: { failedAttempts: failure.failedAttempts, reason: failureReason },
+      });
+      if (failure.retryAfterMs > 0) {
+        recordAuditEvent({
+          eventType: 'unlock_throttled',
+          severity: 'critical',
+          source: 'desktop',
+          metadata: {
+            failedAttempts: failure.failedAttempts,
+            retryAfterMs: failure.retryAfterMs,
+          },
+        });
+      }
       return {
         valid: false,
-        error: 'Invalid current master password.',
+        error: failureMessage,
         ...(failure.retryAfterMs > 0 ? { retryAfterMs: failure.retryAfterMs } : {}),
       };
     }
@@ -415,22 +642,105 @@ export async function verifyActiveVaultMasterPassword(
 export function clearKeys(): void {
   secureClear(activeDek);
   secureClear(currentSalt);
+  secureClear(sessionKeyfileDigest);
   activeDek = null;
   currentSalt = null;
   sessionMasterPassword = null;
   activeVaultId = null;
   currentKdfAlgorithm = 'pbkdf2';
   currentKdfIterations = DEFAULT_PBKDF2_ITERATIONS;
+  sessionKeyfileDigest = null;
 }
 
 /**
- * Locks the currently active vault: saves and closes the database,
- * wipes key material, and resets session state.
+ * Reads the configured auto-lock duration (ms) from the vault settings table.
+ * Falls back to `DEFAULT_AUTO_LOCK_TIME` when the database is closed or the
+ * stored value is missing/invalid. Both the legacy snake_case key created by
+ * the schema and the camelCase key written by the renderer settings store are
+ * honoured.
+ */
+function readAutoLockTimeSettingMs(): number {
+  if (!isDatabaseOpen()) {
+    return DEFAULT_AUTO_LOCK_TIME;
+  }
+  try {
+    const db = getDatabase();
+    if (!db) {
+      return DEFAULT_AUTO_LOCK_TIME;
+    }
+    const stmt = db.prepare('SELECT key, value FROM settings WHERE key IN (?, ?)');
+    try {
+      stmt.bind(['autoLockTime', 'auto_lock_time']);
+      const values: Record<string, string> = {};
+      while (stmt.step()) {
+        const row = stmt.getAsObject() as { key: string; value: string };
+        values[row.key] = row.value;
+      }
+      const raw = values.autoLockTime ?? values.auto_lock_time;
+      if (raw === undefined) {
+        return DEFAULT_AUTO_LOCK_TIME;
+      }
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return DEFAULT_AUTO_LOCK_TIME;
+      }
+      return parsed;
+    } finally {
+      stmt.free();
+    }
+  } catch {
+    return DEFAULT_AUTO_LOCK_TIME;
+  }
+}
+
+/**
+ * Notify renderer windows that the vault was locked by the Main Process
+ * (auto-lock watchdog or direct OS lock/suspend). The renderer only resets
+ * its local session state; the vault is already locked here.
+ */
+export function notifyRendererVaultLocked(vaultId: string | null, reason: VaultLockReason): void {
+  try {
+    const windows = BrowserWindow?.getAllWindows?.() ?? [];
+    for (const win of windows) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.AUTH_LOCKED, { vaultId, reason });
+      }
+    }
+  } catch (error) {
+    logger.warn('Failed to notify renderer of vault lock', {
+      reason,
+      cause: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Main-Process lock callback used by the auto-lock watchdog and OS events.
+ * Locks the vault first, then informs the renderer.
+ */
+function lockVaultForReason(reason: VaultLockReason): void {
+  const lockedVaultId = lockCurrentVault(reason);
+  notifyRendererVaultLocked(lockedVaultId, reason);
+}
+
+/**
+ * Start (or restart) the Main-Process auto-lock watchdog using the auto-lock
+ * duration stored in the currently open vault database.
+ */
+function startWatchdogForActiveVault(): void {
+  startAutoLockWatchdog(readAutoLockTimeSettingMs(), { onLock: lockVaultForReason });
+}
+
+/**
+ * Locks the currently active vault: stops the auto-lock watchdog, saves and
+ * closes the database, wipes key material, and resets session state.
  *
  * Returns the vault ID that was locked, or null if no vault was active.
  */
-export function lockCurrentVault(): string | null {
+export function lockCurrentVault(reason: VaultLockReason = 'manual'): string | null {
   const lockedVaultId = activeVaultId;
+
+  stopAutoLockWatchdog();
 
   // Wipe the decrypted in-memory search index first, so no notes or
   // custom-field plaintext survives even if the save below aborts on a
@@ -444,6 +754,12 @@ export function lockCurrentVault(): string | null {
   purgeTempDirectorySecurely();
 
   if (isDatabaseOpen()) {
+    recordAuditEvent({
+      eventType: 'vault_locked',
+      severity: 'info',
+      source: reason === 'os_lock_screen' || reason === 'os_suspend' ? 'system' : 'desktop',
+      metadata: { reason },
+    });
     saveDatabase();
     // Scheduled auto-backup (on_lock / daily / weekly) runs against the
     // just-saved encrypted bytes before the database is closed.
@@ -461,6 +777,10 @@ export function lockCurrentVault(): string | null {
   }
 
   clearKeys();
+
+  if (lockedVaultId) {
+    logger.info('Vault locked', { vaultId: lockedVaultId, reason });
+  }
 
   return lockedVaultId;
 }
@@ -487,6 +807,7 @@ async function rebindRestoredVaultAad(
   dek: Buffer,
   passwordForSlot: string,
   currentMetadata: AuthMetadata,
+  keyfileDigest: Buffer | null = null,
 ): Promise<AuthMetadata> {
   const dbPath = resolveVaultDatabasePath(vaultId);
   if (existsSync(dbPath)) {
@@ -514,7 +835,7 @@ async function rebindRestoredVaultAad(
     }
   }
 
-  const masterKeySlot = await createMasterKeySlot(dek, passwordForSlot, vaultId);
+  const masterKeySlot = await buildMasterKeySlot(dek, passwordForSlot, vaultId, keyfileDigest);
   const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
   const rebound: AuthMetadata = {
     ...currentMetadata,
@@ -564,12 +885,14 @@ export interface UnlockVaultResult {
 export async function unlockVault(
   vaultId: string,
   masterPassword: string,
+  keyfilePath?: string,
 ): Promise<UnlockVaultResult> {
   let dek: Buffer | null = null;
   let sessionSalt: Buffer | null = null;
   let sessionKdfAlgorithm: 'pbkdf2' | 'argon2id' = 'pbkdf2';
   let sessionKdfIterations = DEFAULT_PBKDF2_ITERATIONS;
   let needsMigration = false;
+  let pendingKeyfileDigest: Buffer | null = null;
 
   try {
     await initializeSqlJs();
@@ -583,6 +906,15 @@ export async function unlockVault(
         vaultId,
         failedAttempts: throttleStatus.failedAttempts,
         retryAfterMs: throttleStatus.retryAfterMs,
+      });
+      recordPreUnlockAuditEvent(vaultId, {
+        eventType: 'unlock_throttled',
+        severity: 'critical',
+        source: 'desktop',
+        metadata: {
+          failedAttempts: throttleStatus.failedAttempts,
+          retryAfterMs: throttleStatus.retryAfterMs,
+        },
       });
       return {
         success: false,
@@ -613,51 +945,69 @@ export async function unlockVault(
     if (authMetadata.masterKeySlot) {
       const slot = authMetadata.masterKeySlot;
       let kek: Buffer | null = null;
+      let keyfileDigest: Buffer | null = null;
       let rebindSourceVaultId: string | null = null;
       try {
-        kek = await deriveKekFromMasterSlot(masterPassword, slot);
-        dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(vaultId));
-      } catch {
-        // Restored vault: the slot is AAD-bound to the SOURCE vaultId.
-        // Retry once with that AAD; success triggers a re-bind below.
-        const sourceVaultId = authMetadata.restoredFromVaultId;
-        if (!sourceVaultId || sourceVaultId === vaultId || !kek) {
-          secureClear(kek);
-          const failure = recordFailure(vaultId);
-          logger.warn('Vault unlock failed', {
-            vaultId,
-            failedAttempts: failure.failedAttempts,
-            retryAfterMs: failure.retryAfterMs,
-          });
-          return {
-            success: false,
-            throttled: failure.retryAfterMs > 0,
-            retryAfterMs: failure.retryAfterMs,
-            failedAttempts: failure.failedAttempts,
-            error: 'Invalid master password.',
-          };
-        }
+        let firstUnwrapError: unknown = null;
         try {
-          dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(sourceVaultId));
-          rebindSourceVaultId = sourceVaultId;
-        } catch {
-          secureClear(kek);
-          const failure = recordFailure(vaultId);
-          logger.warn('Vault unlock failed', {
-            vaultId,
-            failedAttempts: failure.failedAttempts,
-            retryAfterMs: failure.retryAfterMs,
-          });
-          return {
-            success: false,
-            throttled: failure.retryAfterMs > 0,
-            retryAfterMs: failure.retryAfterMs,
-            failedAttempts: failure.failedAttempts,
-            error: 'Invalid master password.',
-          };
+          if (slot.keyfileRequired === true) {
+            keyfileDigest = readVerifiedKeyfileDigest(slot, keyfilePath);
+          }
+          kek = await deriveMasterSlotKekWithDigest(masterPassword, slot, keyfileDigest);
+          dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(vaultId));
+        } catch (error) {
+          if (error instanceof KeyfileError) {
+            throw error;
+          }
+          firstUnwrapError = error;
         }
+
+        if (!dek) {
+          // Restored vault: the slot is AAD-bound to the SOURCE vaultId.
+          // Retry once with that AAD; success triggers a re-bind below.
+          const sourceVaultId = authMetadata.restoredFromVaultId;
+          if (!sourceVaultId || sourceVaultId === vaultId || !kek) {
+            throw firstUnwrapError instanceof Error
+              ? firstUnwrapError
+              : new Error('Invalid master password.');
+          }
+          try {
+            dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(sourceVaultId));
+            rebindSourceVaultId = sourceVaultId;
+          } catch {
+            throw firstUnwrapError instanceof Error
+              ? firstUnwrapError
+              : new Error('Invalid master password.');
+          }
+        }
+
+        pendingKeyfileDigest = keyfileDigest;
+        keyfileDigest = null;
+      } catch (error) {
+        const keyfileError = error instanceof KeyfileError ? error : null;
+        const reason = keyfileFailureReason(error);
+        secureClear(keyfileDigest);
+        keyfileDigest = null;
+        const failure = recordFailure(vaultId);
+        bufferUnlockFailureAudit(vaultId, failure, reason);
+        logger.warn('Vault unlock failed', {
+          vaultId,
+          failedAttempts: failure.failedAttempts,
+          retryAfterMs: failure.retryAfterMs,
+          reason,
+        });
+        return {
+          success: false,
+          throttled: failure.retryAfterMs > 0,
+          retryAfterMs: failure.retryAfterMs,
+          failedAttempts: failure.failedAttempts,
+          error: keyfileError ? keyfileError.message : 'Invalid master password.',
+        };
       } finally {
         secureClear(kek);
+        secureClear(keyfileDigest);
+        kek = null;
+        keyfileDigest = null;
       }
       sessionSalt = Buffer.from(slot.salt, 'base64');
       sessionKdfAlgorithm = slot.kdfAlgorithm;
@@ -673,6 +1023,7 @@ export async function unlockVault(
             dek,
             masterPassword,
             authMetadata,
+            pendingKeyfileDigest,
           );
           sessionSalt = rebound.salt;
           sessionKdfAlgorithm = rebound.kdfAlgorithm;
@@ -707,6 +1058,7 @@ export async function unlockVault(
       if (!verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash)) {
         secureClear(legacyKey);
         const failure = recordFailure(vaultId);
+        bufferUnlockFailureAudit(vaultId, failure);
         logger.warn('Vault unlock failed', {
           vaultId,
           failedAttempts: failure.failedAttempts,
@@ -747,6 +1099,7 @@ export async function unlockVault(
 
     if (!dek) {
       const failure = recordFailure(vaultId);
+      bufferUnlockFailureAudit(vaultId, failure);
       logger.warn('Vault unlock failed', {
         vaultId,
         failedAttempts: failure.failedAttempts,
@@ -781,11 +1134,18 @@ export async function unlockVault(
     sessionMasterPassword = masterPassword;
     currentKdfAlgorithm = sessionKdfAlgorithm;
     currentKdfIterations = sessionKdfIterations;
+    secureClear(sessionKeyfileDigest);
+    sessionKeyfileDigest = pendingKeyfileDigest;
+    pendingKeyfileDigest = null;
 
     resetThrottle(vaultId);
 
+    // Flushes buffered pre-unlock events, records vault_unlocked, and persists.
+    flushPreUnlockAuditEvents(vaultId);
+
     scheduleSearchIndexBuild();
     scheduleTrashAutoPurge();
+    startWatchdogForActiveVault();
 
     const argon2idAvailable = isArgon2idAvailable();
     return {
@@ -800,6 +1160,9 @@ export async function unlockVault(
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error during unlock',
     };
+  } finally {
+    secureClear(pendingKeyfileDigest);
+    pendingKeyfileDigest = null;
   }
 }
 
@@ -873,7 +1236,11 @@ export function registerAuthHandlers(): void {
     IPC_CHANNELS.AUTH_INIT,
     async (
       _event,
-      { masterPassword, vaultId: _requestedVaultId }: { masterPassword: string; vaultId?: string },
+      {
+        masterPassword,
+        vaultId: _requestedVaultId,
+        keyfilePath,
+      }: { masterPassword: string; vaultId?: string; keyfilePath?: string },
     ) => {
       try {
         const strength = evaluateStrength(masterPassword);
@@ -909,11 +1276,17 @@ export function registerAuthHandlers(): void {
 
         // Envelope Encryption: random DEK wrapped by an Argon2id KEK.
         const dek = generateVaultDek();
+        let keyfileDigest: Buffer | null = null;
         let masterKeySlot: WrappedKeySlot;
         try {
-          masterKeySlot = await createMasterKeySlot(dek, masterPassword, vault.id);
+          if (typeof keyfilePath === 'string' && keyfilePath.trim().length > 0) {
+            keyfileDigest = readAndDigestKeyfile(keyfilePath).digest;
+          }
+          masterKeySlot = await buildMasterKeySlot(dek, masterPassword, vault.id, keyfileDigest);
         } catch (error) {
           secureClear(dek);
+          secureClear(keyfileDigest);
+          keyfileDigest = null;
           return {
             success: false,
             error: `Failed to derive encryption key: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`,
@@ -926,6 +1299,8 @@ export function registerAuthHandlers(): void {
           migrateVaultDatabase(vault.id, dek);
         } catch (migrationError) {
           secureClear(dek);
+          secureClear(keyfileDigest);
+          keyfileDigest = null;
           return {
             success: false,
             error: `Database migration failed for vault "${vault.name}": ${migrationError instanceof Error ? migrationError.message : String(migrationError)}`,
@@ -956,12 +1331,18 @@ export function registerAuthHandlers(): void {
           sessionMasterPassword = masterPassword;
           currentKdfAlgorithm = flat.kdfAlgorithm;
           currentKdfIterations = flat.kdfIterations;
+          secureClear(sessionKeyfileDigest);
+          sessionKeyfileDigest = keyfileDigest;
+          keyfileDigest = null;
 
           scheduleSearchIndexBuild();
+          startWatchdogForActiveVault();
 
           return { success: true, vaultId: vault.id };
         } catch (innerError) {
           secureClear(dek);
+          secureClear(keyfileDigest);
+          keyfileDigest = null;
           throw innerError;
         }
       } catch (error) {
@@ -976,7 +1357,11 @@ export function registerAuthHandlers(): void {
     IPC_CHANNELS.AUTH_UNLOCK,
     async (
       _event,
-      { masterPassword, vaultId: requestedVaultId }: { masterPassword: string; vaultId?: string },
+      {
+        masterPassword,
+        vaultId: requestedVaultId,
+        keyfilePath,
+      }: { masterPassword: string; vaultId?: string; keyfilePath?: string },
     ) => {
       try {
         await initializeSqlJs();
@@ -1013,7 +1398,7 @@ export function registerAuthHandlers(): void {
           }
         }
 
-        return await unlockVault(vaultId, masterPassword);
+        return await unlockVault(vaultId, masterPassword, keyfilePath);
       } catch (error) {
         return {
           success: false,
@@ -1034,6 +1419,330 @@ export function registerAuthHandlers(): void {
       };
     }
   });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_ACTIVITY_HEARTBEAT, () => {
+    try {
+      recordVaultActivity('renderer');
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error during activity heartbeat',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_EXTEND_AUTO_LOCK, () => {
+    try {
+      const status = extendAutoLock();
+      return { success: true, data: status };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error extending auto-lock',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_GET_AUTO_LOCK_STATUS, () => {
+    try {
+      return { success: true, data: getAutoLockStatus() };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error reading auto-lock status',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_GET_KEYFILE_STATUS, (_event, params?: { vaultId?: string }) => {
+    try {
+      const vaultId = params?.vaultId ?? activeVaultId;
+      if (!vaultId || !vaultAuthFileExists(vaultId)) {
+        return { success: true, data: { enabled: false, fingerprint: null } };
+      }
+      const authMetadata = readVaultAuthMetadata(vaultId);
+      const slot = authMetadata.masterKeySlot;
+      const enabled = slot?.keyfileRequired === true;
+      return {
+        success: true,
+        data: {
+          enabled,
+          fingerprint: enabled ? (slot?.keyfileFingerprint ?? null) : null,
+        },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error:
+          error instanceof Error ? error.message : 'Unknown error while reading keyfile status',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_SELECT_KEYFILE_DIALOG, async () => {
+    try {
+      const result = await dialog.showOpenDialog({
+        title: 'Select Keyfile',
+        properties: ['openFile'],
+      });
+      if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+        return { success: true, data: null };
+      }
+      const filePath = result.filePaths[0];
+      const keyfile = readAndDigestKeyfile(filePath);
+      try {
+        return {
+          success: true,
+          data: {
+            filePath,
+            fileName: basename(filePath),
+            fingerprint: keyfile.fingerprint,
+          },
+        };
+      } finally {
+        secureClear(keyfile.digest);
+      }
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unable to select keyfile.',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_GENERATE_KEYFILE_DIALOG, async () => {
+    try {
+      const result = await dialog.showSaveDialog({
+        title: 'Generate Keyfile',
+        defaultPath: `securepass-keyfile${KEYFILE_CONFIG.GENERATED_FILE_EXTENSION}`,
+        filters: [{ name: 'SecurePass Keyfile', extensions: ['spkey'] }],
+      });
+      if (result.canceled || !result.filePath) {
+        return { success: true, data: null };
+      }
+      let targetPath = result.filePath;
+      if (!targetPath.toLowerCase().endsWith(KEYFILE_CONFIG.GENERATED_FILE_EXTENSION)) {
+        targetPath += KEYFILE_CONFIG.GENERATED_FILE_EXTENSION;
+      }
+      const generated = generateKeyfile(targetPath);
+      return { success: true, data: generated };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unable to generate keyfile.',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_SET_KEYFILE, async (_event, request: SetKeyfileRequest) => {
+    let currentMasterPassword =
+      typeof request?.currentMasterPassword === 'string' ? request.currentMasterPassword : '';
+    let newKeyfileDigest: Buffer | null = null;
+    try {
+      const vaultId = activeVaultId;
+      const dek = activeDek;
+      if (!vaultId || !dek) {
+        return { success: false, error: 'No vault is currently unlocked.' };
+      }
+      if (!currentMasterPassword) {
+        return { success: false, error: 'Current master password is required.' };
+      }
+      const newKeyfilePath =
+        typeof request?.newKeyfilePath === 'string' ? request.newKeyfilePath.trim() : '';
+      if (!newKeyfilePath) {
+        return { success: false, error: 'A new keyfile path is required.' };
+      }
+
+      let authMetadata: AuthMetadata;
+      try {
+        authMetadata = readVaultAuthMetadata(vaultId);
+      } catch (error) {
+        return {
+          success: false,
+          error: `Failed to read vault authentication data: ${error instanceof Error ? error.message : 'Unknown error'}. The vault may be corrupt.`,
+        };
+      }
+      const currentSlot = authMetadata.masterKeySlot;
+      if (!currentSlot) {
+        return {
+          success: false,
+          error: 'This vault does not use envelope encryption and cannot use keyfile protection.',
+        };
+      }
+
+      const wasEnabled = currentSlot.keyfileRequired === true;
+      const currentKeyfilePath =
+        typeof request?.currentKeyfilePath === 'string' ? request.currentKeyfilePath.trim() : '';
+      if (wasEnabled && !currentKeyfilePath) {
+        return {
+          success: false,
+          error: 'Current keyfile is required to rotate keyfile protection.',
+        };
+      }
+
+      const verification = await verifyActiveVaultMasterPassword(
+        currentMasterPassword,
+        wasEnabled ? currentKeyfilePath : undefined,
+      );
+      if (!verification.valid) {
+        return {
+          success: false,
+          error: verification.error ?? 'Invalid current master password.',
+          ...(verification.retryAfterMs !== undefined
+            ? { throttled: true, retryAfterMs: verification.retryAfterMs }
+            : {}),
+        };
+      }
+
+      const keyfile = readAndDigestKeyfile(newKeyfilePath);
+      newKeyfileDigest = keyfile.digest;
+      const newFingerprint = keyfile.fingerprint;
+
+      const masterKeySlot = await buildMasterKeySlot(
+        dek,
+        currentMasterPassword,
+        vaultId,
+        newKeyfileDigest,
+      );
+      const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+      const newAuthMetadata: AuthMetadata = {
+        ...authMetadata,
+        salt: Buffer.from(masterKeySlot.salt, 'base64'),
+        ...flat,
+        kdfParams: masterKeySlot.kdfParams,
+        kdfVersion: KDF_VERSION,
+        masterKeySlot,
+      };
+      writeVaultAuthMetadata(vaultId, newAuthMetadata);
+
+      secureClear(sessionKeyfileDigest);
+      sessionKeyfileDigest = newKeyfileDigest;
+      newKeyfileDigest = null;
+      currentSalt = newAuthMetadata.salt;
+      sessionMasterPassword = currentMasterPassword;
+      currentKdfAlgorithm = flat.kdfAlgorithm;
+      currentKdfIterations = flat.kdfIterations;
+
+      recordAuditEvent({
+        eventType: wasEnabled ? 'keyfile_rotated' : 'keyfile_enabled',
+        severity: 'critical',
+        source: 'desktop',
+        metadata: { keyfileFingerprint: newFingerprint },
+      });
+
+      return {
+        success: true,
+        data: { enabled: true, fingerprint: newFingerprint },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unable to configure keyfile protection.',
+      };
+    } finally {
+      secureClear(newKeyfileDigest);
+      newKeyfileDigest = null;
+      currentMasterPassword = secureClearString(currentMasterPassword);
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.AUTH_REMOVE_KEYFILE,
+    async (_event, request: RemoveKeyfileRequest) => {
+      let currentMasterPassword =
+        typeof request?.currentMasterPassword === 'string' ? request.currentMasterPassword : '';
+      let currentKeyfilePath =
+        typeof request?.currentKeyfilePath === 'string' ? request.currentKeyfilePath.trim() : '';
+      try {
+        const vaultId = activeVaultId;
+        const dek = activeDek;
+        if (!vaultId || !dek) {
+          return { success: false, error: 'No vault is currently unlocked.' };
+        }
+        if (!currentMasterPassword) {
+          return { success: false, error: 'Current master password is required.' };
+        }
+        if (!currentKeyfilePath) {
+          return {
+            success: false,
+            error: 'Current keyfile is required to remove keyfile protection.',
+          };
+        }
+
+        let authMetadata: AuthMetadata;
+        try {
+          authMetadata = readVaultAuthMetadata(vaultId);
+        } catch (error) {
+          return {
+            success: false,
+            error: `Failed to read vault authentication data: ${error instanceof Error ? error.message : 'Unknown error'}. The vault may be corrupt.`,
+          };
+        }
+        const currentSlot = authMetadata.masterKeySlot;
+        if (!currentSlot) {
+          return {
+            success: false,
+            error: 'This vault does not use envelope encryption and cannot use keyfile protection.',
+          };
+        }
+        if (currentSlot.keyfileRequired !== true) {
+          return { success: false, error: 'Keyfile protection is not enabled for this vault.' };
+        }
+        const previousFingerprint = currentSlot.keyfileFingerprint ?? null;
+
+        const verification = await verifyActiveVaultMasterPassword(
+          currentMasterPassword,
+          currentKeyfilePath,
+        );
+        if (!verification.valid) {
+          return {
+            success: false,
+            error: verification.error ?? 'Invalid current master password.',
+            ...(verification.retryAfterMs !== undefined
+              ? { throttled: true, retryAfterMs: verification.retryAfterMs }
+              : {}),
+          };
+        }
+
+        const masterKeySlot = await buildMasterKeySlot(dek, currentMasterPassword, vaultId, null);
+        const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
+        const newAuthMetadata: AuthMetadata = {
+          ...authMetadata,
+          salt: Buffer.from(masterKeySlot.salt, 'base64'),
+          ...flat,
+          kdfParams: masterKeySlot.kdfParams,
+          kdfVersion: KDF_VERSION,
+          masterKeySlot,
+        };
+        writeVaultAuthMetadata(vaultId, newAuthMetadata);
+
+        secureClear(sessionKeyfileDigest);
+        sessionKeyfileDigest = null;
+        currentSalt = newAuthMetadata.salt;
+        sessionMasterPassword = currentMasterPassword;
+        currentKdfAlgorithm = flat.kdfAlgorithm;
+        currentKdfIterations = flat.kdfIterations;
+
+        recordAuditEvent({
+          eventType: 'keyfile_removed',
+          severity: 'critical',
+          source: 'desktop',
+          metadata: previousFingerprint ? { keyfileFingerprint: previousFingerprint } : undefined,
+        });
+
+        return { success: true, data: { enabled: false, fingerprint: null } };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unable to remove keyfile protection.',
+        };
+      } finally {
+        currentMasterPassword = secureClearString(currentMasterPassword);
+        currentKeyfilePath = secureClearString(currentKeyfilePath);
+      }
+    },
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.AUTH_CHANGE_PASSWORD,
@@ -1087,15 +1796,23 @@ export function registerAuthHandlers(): void {
         }
 
         let dekToWrap: Buffer;
+        let changeKeyfileDigest: Buffer | null = null;
         if (authMetadata.masterKeySlot) {
+          const slot = authMetadata.masterKeySlot;
+          if (slot.keyfileRequired === true) {
+            changeKeyfileDigest = getActiveKeyfileDigestForSlot(slot);
+            if (!changeKeyfileDigest) {
+              return {
+                success: false,
+                error:
+                  'Keyfile is required to change the master password. Unlock with your keyfile first.',
+              };
+            }
+          }
           let oldKek: Buffer | null = null;
           try {
-            oldKek = await deriveKekFromMasterSlot(oldPassword, authMetadata.masterKeySlot);
-            dekToWrap = unwrapDek(
-              authMetadata.masterKeySlot.wrappedDek,
-              oldKek,
-              masterSlotAad(vaultId),
-            );
+            oldKek = await deriveMasterSlotKekWithDigest(oldPassword, slot, changeKeyfileDigest);
+            dekToWrap = unwrapDek(slot.wrappedDek, oldKek, masterSlotAad(vaultId));
           } catch {
             return { success: false, error: 'Invalid current master password.' };
           } finally {
@@ -1144,7 +1861,12 @@ export function registerAuthHandlers(): void {
           };
         }
 
-        const masterKeySlot = await createMasterKeySlot(dekToWrap, newPassword, vaultId);
+        const masterKeySlot = await buildMasterKeySlot(
+          dekToWrap,
+          newPassword,
+          vaultId,
+          changeKeyfileDigest,
+        );
         const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
         const newAuthMetadata: AuthMetadata = {
           ...authMetadata,
@@ -1162,6 +1884,11 @@ export function registerAuthHandlers(): void {
         };
 
         writeVaultAuthMetadata(vaultId, newAuthMetadata);
+        recordAuditEvent({
+          eventType: 'master_password_changed',
+          severity: 'critical',
+          source: 'desktop',
+        });
         saveDatabase();
 
         currentSalt = newAuthMetadata.salt;
@@ -1404,6 +2131,22 @@ export function registerAuthHandlers(): void {
         );
       }
 
+      let migrationKeyfileDigest: Buffer | null = null;
+      let migrationKeyfileFingerprint: string | null = null;
+      if (existingMetadata.masterKeySlot?.keyfileRequired === true) {
+        migrationKeyfileDigest = getActiveKeyfileDigestForSlot(existingMetadata.masterKeySlot);
+        if (!migrationKeyfileDigest) {
+          return buildFailureResult(
+            'Keyfile is required to migrate this vault.',
+            undefined,
+            'preflight',
+          );
+        }
+        migrationKeyfileFingerprint =
+          existingMetadata.masterKeySlot.keyfileFingerprint ??
+          keyfileFingerprintFromDigest(migrationKeyfileDigest);
+      }
+
       let masterKeySlot: WrappedKeySlot;
       let fallbackOccurred = false;
       let newSalt: Buffer;
@@ -1438,17 +2181,27 @@ export function registerAuthHandlers(): void {
         );
       }
 
+      let combinedKek: Buffer | null = null;
       try {
         const effectiveParams = fallbackOccurred
           ? { algorithm: 'pbkdf2' as const, iterations: DEFAULT_PBKDF2_ITERATIONS }
           : DEFAULT_ARGON2ID_PARAMS;
+        let slotKek = derivedKey;
+        if (migrationKeyfileDigest) {
+          combinedKek = combineKekWithKeyfile(derivedKey, migrationKeyfileDigest);
+          slotKek = combinedKek;
+        }
         masterKeySlot = {
-          wrappedDek: wrapDek(dek, derivedKey, masterSlotAad(vaultId)),
+          wrappedDek: wrapDek(dek, slotKek, masterSlotAad(vaultId)),
           salt: newSalt.toString('base64'),
           kdfAlgorithm: effectiveParams.algorithm,
           kdfParams: effectiveParams,
           createdAt: Date.now(),
         };
+        if (migrationKeyfileDigest && migrationKeyfileFingerprint) {
+          masterKeySlot.keyfileRequired = true;
+          masterKeySlot.keyfileFingerprint = migrationKeyfileFingerprint;
+        }
       } catch (error) {
         logger.error('re-encryption failed during migration (DEK re-wrap)', {
           vaultId,
@@ -1464,6 +2217,8 @@ export function registerAuthHandlers(): void {
         );
       } finally {
         secureClear(derivedKey);
+        secureClear(combinedKek);
+        combinedKek = null;
       }
 
       const flat = flatFieldsFromParams(masterKeySlot.kdfParams);
@@ -1643,6 +2398,12 @@ export function registerAuthHandlers(): void {
         const recoverySlot = await createRecoveryKeySlot(dek, rawBytes, keyHint, vaultId);
         const newAuthMetadata: AuthMetadata = { ...authMetadata, recoveryKeySlot: recoverySlot };
         writeVaultAuthMetadata(vaultId, newAuthMetadata);
+        recordAuditEvent({
+          eventType: 'recovery_key_generated',
+          severity: 'warning',
+          source: 'desktop',
+          metadata: { keyHint: recoverySlot.keyHint },
+        });
         return {
           success: true,
           data: {
@@ -1703,6 +2464,15 @@ export function registerAuthHandlers(): void {
             vaultId,
             failedAttempts: throttleStatus.failedAttempts,
             retryAfterMs: throttleStatus.retryAfterMs,
+          });
+          recordPreUnlockAuditEvent(vaultId, {
+            eventType: 'unlock_throttled',
+            severity: 'critical',
+            source: 'desktop',
+            metadata: {
+              failedAttempts: throttleStatus.failedAttempts,
+              retryAfterMs: throttleStatus.retryAfterMs,
+            },
           });
           return {
             success: false,
@@ -1768,6 +2538,7 @@ export function registerAuthHandlers(): void {
             dek = null;
           }
           const failure = recordFailure(vaultId);
+          bufferUnlockFailureAudit(vaultId, failure, 'invalid_recovery_key');
           logger.warn('Vault recovery failed', {
             vaultId,
             failedAttempts: failure.failedAttempts,
@@ -1787,6 +2558,7 @@ export function registerAuthHandlers(): void {
 
         if (!dek) {
           const failure = recordFailure(vaultId);
+          bufferUnlockFailureAudit(vaultId, failure, 'invalid_recovery_key');
           logger.warn('Vault recovery failed', {
             vaultId,
             failedAttempts: failure.failedAttempts,
@@ -1807,6 +2579,7 @@ export function registerAuthHandlers(): void {
         ) {
           secureClear(dek);
           const failure = recordFailure(vaultId);
+          bufferUnlockFailureAudit(vaultId, failure, 'invalid_recovery_key');
           logger.warn('Vault recovery failed', {
             vaultId,
             failedAttempts: failure.failedAttempts,
@@ -1864,8 +2637,20 @@ export function registerAuthHandlers(): void {
           sessionMasterPassword = newMasterPassword;
           currentKdfAlgorithm = flat.kdfAlgorithm;
           currentKdfIterations = flat.kdfIterations;
+          // Recovery resets keyfile protection: the new masterKeySlot is
+          // password-only by design (recovery slot stays independent).
+          secureClear(sessionKeyfileDigest);
+          sessionKeyfileDigest = null;
 
           resetThrottle(vaultId);
+          recordAuditEvent({
+            eventType: 'recovery_key_used',
+            severity: 'critical',
+            source: 'desktop',
+            metadata: { keyHint: recoverySlot.keyHint },
+          });
+          flushPreUnlockAuditEvents(vaultId);
+          startWatchdogForActiveVault();
 
           return {
             success: true,

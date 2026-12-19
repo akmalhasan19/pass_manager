@@ -296,6 +296,103 @@ Native Messaging Protocol v1 unchanged.
 
 ---
 
+## Auto-Lock Watchdog, Keyfile 2FA & Audit Log Security (v0.12.0)
+
+Detailed design and invariants: [DESIGN-AUTOLOCK-WATCHDOG-INLINE-GEN-KEYFILE-AUDIT-LOG.md](DESIGN-AUTOLOCK-WATCHDOG-INLINE-GEN-KEYFILE-AUDIT-LOG.md).
+
+### Main-Process Auto-Lock (Defense Against Background Throttling)
+
+- Idle locking is enforced in the Main Process by `autoLockService`
+  (`powerMonitor.getSystemIdleTime()` combined with explicit activity
+  timestamps), so a vault closes on schedule even when the main window is
+  hidden in the tray, minified, or Chromium throttles renderer timers.
+- OS `lock-screen` and `suspend` events invoke `lockCurrentVault()` directly
+  in Main (`os_lock_screen` / `os_suspend`) **before** notifying the
+  renderer: active DEK, open DB, clipboard, and `temp/` are wiped
+  deterministically. Authenticated Quick Picker and Browser Extension
+  requests plus throttled renderer heartbeats refresh the idle clock so
+  active external use does not trigger false locks.
+
+### Threat Model: Optional Keyfile 2FA at Rest
+
+- **Threat addressed:** cloud-account compromise of a Portable Vault folder
+  yields `vault.db` + `vault.auth.json` and enables offline brute-force of
+  the master password. A keyfile stored outside the synced folder adds a
+  second factor (*something you have*) without server trust.
+- **Cryptography:** `keyfileDigest = SHA-256(keyfileBytes)`; the slot KEK is
+  `HKDF-SHA256(ikm = passwordKek, salt = keyfileDigest, info =
+  'securepass-keyfile-kek-v1')`. Only `keyfileRequired` and the
+  double-hashed 8-hex `keyfileFingerprint = SHA-256(keyfileDigest).slice(0, 8)`
+  are stored in `auth.json` — never the keyfile path, contents, or raw
+  digest. Keyfile bytes are read exclusively in Main (1 B – 10 MB regular
+  file), never cross IPC, and are wiped with `secureClear()` in `finally`
+  along with digest/KEK/combined-KEK buffers.
+- **Envelope synergy:** enabling, rotating, or removing a keyfile only
+  re-wraps the existing DEK in `masterKeySlot`; the database is not
+  re-encrypted. Unlock failures — including wrong/missing keyfiles — remain
+  subject to the per-vault exponential backoff throttle.
+- **Anti-lockout:** `recoveryKeySlot` is independent of the keyfile. Losing
+  the keyfile is recoverable with the Emergency Recovery Kit
+  (`auth:recoverWithKey`), which creates a fresh password-only master slot
+  that a new keyfile can be attached to later. The Settings UI warns users
+  to store the keyfile outside the cloud vault folder and to keep a Recovery
+  Kit.
+
+### Metadata-Only Encrypted Audit Log
+
+- `security_audit_log` lives solely inside the SPDB-encrypted vault DB
+  (schema v7, 500-entry ring buffer pruned on insert). It records login/lock
+  lifecycle, throttle events, recovery-key/keyfile changes, exports, sync
+  conflict resolutions, backup restores, portable conversion, extension
+  reads/creates/updates, and log clears.
+- **Zero secret persistence:** `sanitizeAuditMetadata()` enforces an explicit
+  whitelist (`domain`, `format`, `scope`, `itemCount`, `trigger`,
+  `failedAttempts`, `reason`, `strategy`, `keyHint`, `keyfileFingerprint`,
+  `retryAfterMs`, `skippedCount`); any other key (password, secret, DEK,
+  keyfilePath, notes, OTP secret) is structurally dropped. Strings are
+  stripped of control characters and truncated to 128 chars, metadata JSON
+  is capped at 1 KB, and summaries at 200 chars. Extension hooks log only
+  normalized domain metadata.
+- **Pre-unlock RAM buffer:** `unlock_failed` and `unlock_throttled` events
+  cannot be written to the closed DB and are never spilled to disk in
+  plaintext; they are held in a RAM-only per-vault buffer (max 50 entries)
+  and flushed transactionally with `vault_unlocked` on the next successful
+  unlock. The buffer is cleared on `before-quit`. All audit writes are
+  best-effort and never block primary operations; failures log only
+  non-sensitive context.
+
+### Browser Extension Inline Generator (Zero Host-Page Leakage)
+
+- `offerInlinePasswordGenerator` (default `true`) gates a Shadow DOM
+  overlay rendered through `dom-isolation.ts` (`#securepass-generator-overlay`)
+  only when a new-password field in a `signup` or `password-change` form is
+  empty and focused. Isolated Shadow CSS/DOM prevents host-page scripts from
+  reading or altering candidates before the user explicitly clicks **Use
+  Password**.
+- Candidates are generated in content-script memory via the shared unbiased
+  `@app-shared/passwordGenerator`, wiped with `secureClearString()` on
+  close/blur/use, and only written to the page via the native input value
+  setter plus `input`/`change` events (React/Vue/Angular compatible).
+  Normal login forms stay classified as `'login'` to preserve existing
+  autofill behavior.
+
+### v0.12.0 Invariant Verification
+
+Security invariants verified by
+`tests/unit/security/vaultHardeningSecurity.test.ts` (zero secrets in
+`security_audit_log` including rejected metadata keys, zero `keyfilePath` in
+`vault.auth.json`, `secureClear()` coverage on keyfile create/unlock),
+`tests/unit/i18n/localeParity.test.ts` (100% EN/ID key + placeholder
+parity), and `tests/e2e/v12-autolock-keyfile-audit-log.spec.ts`.
+Full quality gates green: desktop `typecheck`/`lint`/`format:check` (0
+errors), unit/integration/security/performance suites (148 files, 2459
+tests), Playwright E2E (76 passed, 1 skipped), and the browser-extension
+`test`/Chrome-Firefox-Edge build pipeline (12 files, 251 tests). Zero new
+dependencies; Native Messaging Protocol v1 unchanged; schema migrates
+idempotently `v6 -> v7`.
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**

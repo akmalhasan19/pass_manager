@@ -189,16 +189,26 @@ Custom fields have no dedicated channels: they are carried in the
 
 ## Database Schema
 
-Current schema version: **v6** (tracked in `settings.schema_version`).
+Current schema version: **v7** (tracked in `settings.schema_version`).
 v5 added auto-backup/deep-search setting defaults; v6 adds eight setting
 defaults for background lifecycle and the generator (no table structure
-changes):
+changes); v7 adds the encrypted metadata-only `security_audit_log` table
+and its two indexes:
 
 ```
 closeToTray=true, startMinimized=false, launchAtStartup=false,
 defaultGeneratorMode='password', defaultPassphraseWords=5,
 defaultPassphraseSeparator='-', defaultPassphraseCapitalize=true,
 defaultPassphraseIncludeNumber=true
+```
+
+```sql
+security_audit_log (v7) ── bounded ring buffer (500 rows, pruned on insert)
+  id (PK), event_type, severity ('info' | 'warning' | 'critical'),
+  source ('desktop' | 'extension' | 'quick_picker' | 'system'),
+  summary, metadata_json, created_at
+  + idx_security_audit_log_created(created_at DESC)
+  + idx_security_audit_log_type(event_type)
 ```
 
 ```
@@ -587,6 +597,96 @@ Detailed design: [DESIGN-EXTENSION-DEEPLINK-UPDATER-QUICKPICKER-2FA-IMPORT.md](D
   on close, unmount, or vault lock. Opened from the **Export 2FA** button in
   the Authenticator Hub header. Zero schema migration (v6), zero new
   dependencies, 100% EN/ID parity.
+
+## OS-Aware Auto-Lock Watchdog, Optional Keyfile, Audit Log & Inline Generator (v0.12.0)
+
+Detailed design and rationale: [DESIGN-AUTOLOCK-WATCHDOG-INLINE-GEN-KEYFILE-AUDIT-LOG.md](DESIGN-AUTOLOCK-WATCHDOG-INLINE-GEN-KEYFILE-AUDIT-LOG.md).
+
+### Main-Process Auto-Lock Watchdog (`src/main/services/autoLockService.ts`)
+
+- The Main Process is the single source of truth for idle auto-lock:
+  `computeEffectiveIdleMs()` combines `powerMonitor.getSystemIdleTime()`
+  with the timestamp of the last explicit activity
+  (`Math.min(osIdleMs, sinceExplicitActivityMs)`, guarded non-negative).
+  An empty `try/catch` fallback falls back to `sinceExplicitActivityMs` on
+  environments where `getSystemIdleTime()` is unavailable.
+- Adaptive polling runs every 5 s (`AUTO_LOCK_WATCHDOG_CONFIG.POLL_INTERVAL_MS`)
+  and switches to 1 s once the remaining time enters the 30 s warning window;
+  status is pushed to the main window via `auth:autoLockStatus` with an
+  `isDestroyed()` guard. When `effectiveIdleMs >= autoLockTimeMs` the
+  watchdog calls `lockCurrentVault('auto_lock_idle')` directly in Main.
+- `powerMonitor.on('lock-screen' | 'suspend')` in `src/main/index.ts` call
+  `lockCurrentVault('os_lock_screen' | 'os_suspend')` directly before
+  notifying renderer listeners. Heartbeats from the Quick Picker
+  (`recordVaultActivity('quick_picker')`), the Browser Extension
+  (`recordVaultActivity('extension')`), and the renderer
+  (`auth:activityHeartbeat`, throttled to 10 s) keep the vault unlocked
+  while the user is interacting outside the main window.
+- `settingsHandlers.ts` calls `updateAutoLockDuration()` when
+  `auto_lock_time` changes. `useAutoLock.ts` in the renderer is a thin
+  subscriber: it listens to `auth:autoLockStatus`, sends throttled
+  heartbeats, and forwards "Stay Unlocked" to `auth:extendAutoLock` —
+  no local `setTimeout` lock authority remains.
+
+### Keyfile 2FA (`src/main/crypto/keyfile.ts`, `envelopeCrypto.ts`)
+
+- Optional second factor for portable vaults: `readAndDigestKeyfile()` reads
+  a regular file (1 B – 10 MB) only in Main, computes
+  `keyfileDigest = SHA-256(bytes)` and an 8-hex `keyfileFingerprint =
+  SHA-256(digest).slice(0, 8)`, and wipes raw bytes with `secureClear()`
+  in `finally`. `generateKeyfile()` writes a 64-byte CSPRNG `.spkey` file
+  atomically (mode `0o600` on POSIX).
+- `combineKekWithKeyfile(passwordKek, keyfileDigest)` derives the slot KEK
+  with HKDF-SHA256 (`info = 'securepass-keyfile-kek-v1'`). The optional
+  additive fields `keyfileRequired` and `keyfileFingerprint` live in
+  `WrappedKeySlot` (`auth.json`); the keyfile path is **never** persisted.
+  Enabling, rotating, or removing a keyfile only re-wraps the existing DEK
+  in `masterKeySlot` (<50 ms, no DB re-encryption). `recoveryKeySlot`
+  remains independent so an Emergency Recovery Kit can recover a vault even
+  when the keyfile is lost.
+- Auth IPC: `auth:getKeyfileStatus`, `auth:selectKeyfileDialog`,
+  `auth:generateKeyfileDialog`, `auth:setKeyfile`, `auth:removeKeyfile`;
+  `auth:init`, `auth:unlock`, `vault:create`, and `vault:select` accept an
+  optional `keyfilePath`.
+
+### Vault Security & Activity Audit Log (`auditLogService.ts`, `AuditLogRepository.ts`)
+
+- Every vault keeps a metadata-only `security_audit_log` inside the
+  SPDB-encrypted database (schema v7, ring buffer of 500 entries, pruned on
+  every insert with parameterized SQL). `audit:getEvents` supports
+  severity/source/event-type filters, substring search, and limit/offset
+  pagination; `audit:clear` wipes the table and records one
+  `audit_log_cleared` event.
+- `sanitizeAuditMetadata()` whitelists only `domain`, `format`, `scope`,
+  `itemCount`, `trigger`, `failedAttempts`, `reason`, `strategy`, `keyHint`,
+  `keyfileFingerprint`, `retryAfterMs`, and `skippedCount`; all other keys
+  are dropped silently. Unlock failures that occur before the DB opens stay
+  in a RAM-only buffer (max 50 per vault) and are flushed inside a single
+  transaction with `vault_unlocked` on the next successful unlock; the
+  buffer is cleared on `before-quit`. All audit writes are best-effort.
+- `SettingsView.tsx` renders the **Security Activity Log** card with
+  severity/source badges, All/Critical/Warning/Extension filter chips,
+  local search, Load More pagination, and Clear Log behind a
+  `ConfirmDialog`, using symmetric EN/ID keys
+  `settings.security.auditLog.*`.
+
+### Inline Password Generator in Browser Extension
+
+- `browser-extension/src/content/form-detector.ts` extends `LoginFormMode`
+  to `'login' | 'otp-only' | 'username-only' | 'signup' | 'password-change'`
+  and exposes `currentPasswordField` / `confirmPasswordField` using
+  conservative heuristics (multi-password forms, `autocomplete="new-password"`,
+  signup/reset submit labels) with guards against false positives on normal
+  login forms.
+- `content/index.ts` renders an isolated Shadow DOM overlay
+  (`#securepass-generator-overlay`) on focus of an empty `new-password`
+  field when the new `offerInlinePasswordGenerator` preference (default
+  `true`, toggle in `popup/settings.*`) is enabled. Candidates come from the
+  shared `@app-shared/passwordGenerator` (`generatePassword()` /
+  `generatePassphrase()`); "Use Password" fills the new and confirm fields
+  with the native `HTMLInputElement.prototype` value setter + `input`/`change`
+  events, then wipes the candidate with `secureClearString()`. Existing
+  Save/Update credential prompt bars activate normally on submit.
 
 ## Build Pipeline
 

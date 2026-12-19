@@ -51,6 +51,7 @@ import {
   type DomainMatchResult,
 } from '../shared/anti-phishing';
 import { secureClearString } from '../shared/secureMemory';
+import { generatePassphrase, generatePassword } from '@app-shared/passwordGenerator';
 import {
   NEVER_SAVE_DOMAINS_KEY,
   addNeverSaveDomain,
@@ -71,9 +72,13 @@ const PROMPT_BAR_ID = 'securepass-prompt-bar';
 /** Toast ID for transient content-script messages. */
 const TOAST_ID = 'securepass-toast';
 
+/** Inline password generator overlay ID (Fase 4). */
+const INLINE_GEN_ID = 'securepass-generator-overlay';
+
 /** Shadow DOM container IDs. */
 const OVERLAY_CONTAINER = 'overlay';
 const PROMPT_CONTAINER = 'prompt';
+const INLINE_GEN_CONTAINER = 'generator';
 
 /** Debounce delay for MutationObserver scans (ms). */
 const SCAN_DEBOUNCE_MS = 300;
@@ -120,7 +125,17 @@ let extensionPreferences: ExtensionPreferences = {
   defaultItemClickAction: 'autofill',
   autoCopyTotpOnAutofill: true,
   enableExternalFavicons: false,
+  offerInlinePasswordGenerator: true,
 };
+
+type InlineGeneratorMode = 'password' | 'passphrase';
+
+let currentInlineGenerator: HTMLElement | null = null;
+let inlineGeneratorField: HTMLInputElement | null = null;
+let inlineGeneratorForm: DetectedLoginForm | null = null;
+let inlineGeneratorMode: InlineGeneratorMode = 'password';
+let inlineGeneratorCandidate = '';
+let inlineClipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 type PromptLanguage = 'en' | 'id';
 
@@ -362,6 +377,147 @@ const OVERLAY_STYLES = `
     }
     #${OVERLAY_ID} .sp-phishing-warning .sp-warning-title {
       color: #fecaca;
+    }
+  }
+`;
+
+const INLINE_GENERATOR_STYLES = `
+  #${INLINE_GEN_ID} {
+    position: fixed;
+    z-index: 2147483647;
+    background: #ffffff;
+    color: #1f2937;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(15,23,42,0.18);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    width: 320px;
+    padding: 10px 12px;
+    box-sizing: border-box;
+  }
+  #${INLINE_GEN_ID} * {
+    box-sizing: border-box;
+  }
+  #${INLINE_GEN_ID} .sp-gen-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: #374151;
+    margin-bottom: 8px;
+  }
+  #${INLINE_GEN_ID} .sp-gen-logo {
+    width: 18px;
+    height: 18px;
+    background: #6366f1;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  #${INLINE_GEN_ID} .sp-gen-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    color: #9ca3af;
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 4px;
+  }
+  #${INLINE_GEN_ID} .sp-gen-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  #${INLINE_GEN_ID} .sp-gen-tab {
+    flex: 1;
+    padding: 5px 8px;
+    font-size: 12px;
+    border: 1px solid #d1d5db;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #374151;
+    cursor: pointer;
+  }
+  #${INLINE_GEN_ID} .sp-gen-tab.active {
+    background: #eef2ff;
+    border-color: #6366f1;
+    color: #4338ca;
+    font-weight: 600;
+  }
+  #${INLINE_GEN_ID} .sp-gen-output {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    background: #f9fafb;
+    color: #111827;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    margin-bottom: 8px;
+  }
+  #${INLINE_GEN_ID} .sp-gen-actions {
+    display: flex;
+    gap: 6px;
+  }
+  #${INLINE_GEN_ID} .sp-gen-btn {
+    flex: 1;
+    min-height: 30px;
+    padding: 5px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 5px;
+    border: 1px solid #d1d5db;
+    background: #ffffff;
+    color: #374151;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  #${INLINE_GEN_ID} .sp-gen-btn:hover {
+    background: #f3f4f6;
+  }
+  #${INLINE_GEN_ID} .sp-gen-btn-primary {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+  }
+  #${INLINE_GEN_ID} .sp-gen-btn-primary:hover {
+    background: #1d4ed8;
+  }
+  @media (prefers-color-scheme: dark) {
+    #${INLINE_GEN_ID} {
+      background: #161b22;
+      border-color: #30363d;
+      color: #c9d1d9;
+    }
+    #${INLINE_GEN_ID} .sp-gen-header {
+      color: #f0f6fc;
+    }
+    #${INLINE_GEN_ID} .sp-gen-tab,
+    #${INLINE_GEN_ID} .sp-gen-btn {
+      background: #21262d;
+      border-color: #30363d;
+      color: #c9d1d9;
+    }
+    #${INLINE_GEN_ID} .sp-gen-tab.active {
+      background: #1e1b4b;
+      border-color: #818cf8;
+      color: #c7d2fe;
+    }
+    #${INLINE_GEN_ID} .sp-gen-output {
+      background: #0d1117;
+      border-color: #30363d;
+      color: #f0f6fc;
+    }
+    #${INLINE_GEN_ID} .sp-gen-btn-primary {
+      background: #238636;
+      border-color: #238636;
+      color: #ffffff;
     }
   }
 `;
@@ -723,6 +879,180 @@ function removeOverlay(): void {
   removeIsolatedContainer(OVERLAY_CONTAINER);
 
   domainMatchResults = new Map();
+}
+
+// ---------------------------------------------------------------------------
+// Inline password generator overlay (Fase 4)
+// ---------------------------------------------------------------------------
+
+function generateInlineCandidate(mode: InlineGeneratorMode): string {
+  if (mode === 'passphrase') {
+    return generatePassphrase().value;
+  }
+  return generatePassword();
+}
+
+function wipeInlineCandidate(): void {
+  inlineGeneratorCandidate = secureClearString(inlineGeneratorCandidate);
+}
+
+function handleInlineGeneratorOutsideClick(event: MouseEvent): void {
+  if (!currentInlineGenerator) return;
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (!path.includes(currentInlineGenerator)) {
+    removeInlineGenerator();
+  }
+}
+
+function removeInlineGenerator(): void {
+  wipeInlineCandidate();
+  document.removeEventListener('mousedown', handleInlineGeneratorOutsideClick, true);
+  if (currentInlineGenerator) {
+    currentInlineGenerator.remove();
+    currentInlineGenerator = null;
+  }
+  removeIsolatedContainer(INLINE_GEN_CONTAINER);
+  inlineGeneratorField = null;
+  inlineGeneratorForm = null;
+}
+
+function showInlineGenerator(field: HTMLInputElement, form: DetectedLoginForm): void {
+  if (currentInlineGenerator && inlineGeneratorField === field) return;
+  removeInlineGenerator();
+
+  inlineGeneratorField = field;
+  inlineGeneratorForm = form;
+  inlineGeneratorMode = 'password';
+
+  const shadowRoot = getOrCreateIsolatedContainer(INLINE_GEN_CONTAINER);
+  injectShadowStyles(shadowRoot, INLINE_GENERATOR_STYLES);
+
+  const overlay = document.createElement('div');
+  overlay.id = INLINE_GEN_ID;
+  overlay.innerHTML = `
+    <div class="sp-gen-header">
+      <span class="sp-gen-logo">SP</span>
+      <span>SecurePass Generator</span>
+      <button class="sp-gen-close" type="button" data-action="close" title="Dismiss">&times;</button>
+    </div>
+    <div class="sp-gen-tabs">
+      <button class="sp-gen-tab active" type="button" data-mode="password">Password</button>
+      <button class="sp-gen-tab" type="button" data-mode="passphrase">Passphrase</button>
+    </div>
+    <input class="sp-gen-output" type="text" readonly aria-label="Generated password" />
+    <div class="sp-gen-actions">
+      <button class="sp-gen-btn" type="button" data-action="regenerate">Regenerate</button>
+      <button class="sp-gen-btn" type="button" data-action="copy">Copy</button>
+      <button class="sp-gen-btn sp-gen-btn-primary" type="button" data-action="use">Use Password</button>
+    </div>
+  `;
+
+  const output = overlay.querySelector('.sp-gen-output') as HTMLInputElement;
+  const useBtn = overlay.querySelector('[data-action="use"]') as HTMLButtonElement;
+
+  const renderCandidate = (): void => {
+    const next = generateInlineCandidate(inlineGeneratorMode);
+    wipeInlineCandidate();
+    inlineGeneratorCandidate = next;
+    output.value = inlineGeneratorCandidate;
+    useBtn.textContent = inlineGeneratorMode === 'passphrase' ? 'Use Passphrase' : 'Use Password';
+  };
+
+  overlay.querySelector('[data-action="close"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    removeInlineGenerator();
+  });
+
+  overlay.querySelectorAll('.sp-gen-tab').forEach((tab) => {
+    tab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mode = (tab as HTMLElement).dataset.mode;
+      if (mode !== 'password' && mode !== 'passphrase') return;
+      if (mode === inlineGeneratorMode) return;
+      inlineGeneratorMode = mode;
+      overlay.querySelectorAll('.sp-gen-tab').forEach((t) => t.classList.remove('active'));
+      tab.classList.add('active');
+      renderCandidate();
+    });
+  });
+
+  overlay.querySelector('[data-action="regenerate"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    renderCandidate();
+  });
+
+  overlay.querySelector('[data-action="copy"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const value = inlineGeneratorCandidate;
+    if (!value) return;
+    navigator.clipboard
+      .writeText(value)
+      .then(() => {
+        showTemporaryToast('Password copied to clipboard');
+        if (extensionPreferences.clearClipboardAfterCopy) {
+          if (inlineClipboardClearTimer) clearTimeout(inlineClipboardClearTimer);
+          const delayMs = Math.max(5, extensionPreferences.clipboardClearAfterSeconds) * 1000;
+          inlineClipboardClearTimer = setTimeout(() => {
+            navigator.clipboard?.writeText('').catch(() => {});
+          }, delayMs);
+        }
+      })
+      .catch(() => {
+        showTemporaryToast('Failed to copy password');
+      });
+  });
+
+  useBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const candidate = inlineGeneratorCandidate;
+    const targetForm = inlineGeneratorForm;
+    const newField = targetForm?.passwordField?.element ?? inlineGeneratorField;
+    if (candidate && newField) {
+      setFieldValue(newField, candidate);
+      const confirmField = targetForm?.confirmPasswordField?.element;
+      if (confirmField && confirmField !== newField) {
+        setFieldValue(confirmField, candidate);
+      }
+    }
+    removeInlineGenerator();
+    showTemporaryToast('Password filled');
+  });
+
+  // Position the overlay below the active field, clamped to the viewport.
+  const rect = field.getBoundingClientRect();
+  const overlayWidth = 320;
+  let left = rect.left;
+  if (left + overlayWidth > window.innerWidth) {
+    left = Math.max(8, window.innerWidth - overlayWidth - 16);
+  }
+  let top = rect.bottom + 6;
+  if (top + 180 > window.innerHeight) {
+    top = Math.max(8, rect.top - 190);
+  }
+  overlay.style.top = `${top}px`;
+  overlay.style.left = `${Math.max(8, left)}px`;
+
+  shadowRoot.appendChild(overlay);
+  currentInlineGenerator = overlay;
+  renderCandidate();
+
+  setTimeout(() => {
+    document.addEventListener('mousedown', handleInlineGeneratorOutsideClick, true);
+  }, 100);
+}
+
+function maybeShowInlineGenerator(target: HTMLInputElement): void {
+  if (!extensionPreferences.offerInlinePasswordGenerator) return;
+  if (target.type !== 'password' || target.value.length > 0) return;
+
+  const form = detectBestLoginForm(document);
+  if (!form) return;
+  if (form.mode !== 'signup' && form.mode !== 'password-change') return;
+
+  const newField = form.passwordField?.element;
+  if (!newField || target !== newField) return;
+
+  showInlineGenerator(newField, form);
 }
 
 // ---------------------------------------------------------------------------
@@ -1655,11 +1985,15 @@ function setupEventListeners(): void {
   document.addEventListener('focusin', (event) => {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.type === 'password') {
+      maybeShowInlineGenerator(target);
       setTimeout(scanForForms, 50);
     }
   });
 
   document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && currentInlineGenerator) {
+      removeInlineGenerator();
+    }
     if (
       event.target instanceof HTMLInputElement &&
       event.target.type === 'password' &&
@@ -1734,12 +2068,44 @@ function capturePendingSaveCandidate(passwordInput: HTMLInputElement): void {
   };
 }
 
+function pickPrimaryPasswordInput(form: HTMLFormElement): HTMLInputElement | null {
+  const passwordInputs = Array.from(form.querySelectorAll('input[type="password"]')).filter(
+    (input): input is HTMLInputElement =>
+      input instanceof HTMLInputElement && !input.disabled && !input.hidden,
+  );
+  if (passwordInputs.length === 0) return null;
+
+  const newPassword = passwordInputs.find(
+    (input) =>
+      (input.autocomplete || input.getAttribute('autocomplete') || '').toLowerCase() ===
+      'new-password',
+  );
+  if (newPassword) return newPassword;
+
+  if (passwordInputs.length >= 3) return passwordInputs[1];
+
+  if (passwordInputs.length === 2) {
+    const first = passwordInputs[0];
+    const autocomplete = (
+      first.autocomplete ||
+      first.getAttribute('autocomplete') ||
+      ''
+    ).toLowerCase();
+    const descriptor = [first.name, first.id, first.placeholder].join(' ').toLowerCase();
+    const firstLooksCurrent =
+      autocomplete === 'current-password' || /current|old|lama/.test(descriptor);
+    return firstLooksCurrent ? passwordInputs[1] : first;
+  }
+
+  return passwordInputs[0];
+}
+
 function handleFormSubmit(event: Event): void {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
 
-  const passwordInput = form.querySelector('input[type="password"]');
-  if (!passwordInput || !(passwordInput instanceof HTMLInputElement)) return;
+  const passwordInput = pickPrimaryPasswordInput(form);
+  if (!passwordInput) return;
 
   const usernameInput = findUsernameInForm(form, passwordInput);
 

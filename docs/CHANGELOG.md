@@ -10,6 +10,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### OS-Aware Auto-Lock Watchdog, Optional Keyfile 2FA, Encrypted Audit Log & Inline Generator (v0.12.0)
+
+- **Main-Process OS-Aware Auto-Lock Watchdog (`autoLockService.ts`)**:
+  - `powerMonitor.getSystemIdleTime()` combined with explicit activity timestamps (`Math.min(osIdleMs, sinceExplicitActivityMs)`) moves idle-lock authority to the Main Process, eliminating renderer background-throttling gaps when the window is minimized to tray. Adaptive polling (5 s normal, 1 s during the 30 s warning window) pushes `auth:autoLockStatus` to the renderer and calls `lockCurrentVault('auto_lock_idle')` directly.
+  - OS `lock-screen` and `suspend` events now call `lockCurrentVault('os_lock_screen' | 'os_suspend')` directly in Main before notifying the renderer. Quick Picker and Browser Extension requests (`recordVaultActivity`) plus a 10 s-throttled renderer heartbeat keep the vault open during active external use.
+  - `useAutoLock.ts` is now a thin subscriber (status push + throttled heartbeat + `auth:extendAutoLock`); local `setTimeout` lock authority and `visibilitychange` lock triggers were removed. `settingsHandlers.ts` reconfigures the watchdog live when `auto_lock_time` changes.
+- **Optional Keyfile Support (2-Factor Encryption at Rest for Portable Vaults)**:
+  - New `src/main/crypto/keyfile.ts` (`readAndDigestKeyfile`, `generateKeyfile` 64-byte CSPRNG `.spkey`, strict 1 B – 10 MB regular-file validation, double-hashed 8-hex fingerprint) and `combineKekWithKeyfile()` HKDF-SHA256 in `envelopeCrypto.ts`. Keyfile bytes are read only in Main and wiped with `secureClear()` in `finally`.
+  - Additive optional fields `keyfileRequired` + `keyfileFingerprint` on `WrappedKeySlot`; the keyfile path is never written to `auth.json`. Enable/rotate/remove re-wraps the DEK via `masterKeySlot` without re-encrypting the database; `recoveryKeySlot` stays independent of the keyfile.
+  - New IPC channels `auth:getKeyfileStatus`, `auth:selectKeyfileDialog`, `auth:generateKeyfileDialog`, `auth:setKeyfile`, `auth:removeKeyfile`; optional `keyfilePath` added to `auth:init`, `auth:unlock`, `vault:create`, and `vault:select`. UI in `LockScreenPage`, `CreateVaultDialog`, `SettingsView` (Keyfile Protection card), and `authStore`, with symmetric `keyfile.*` EN/ID keys.
+- **Vault Security & Activity Audit Log (Encrypted, Metadata-Only, Schema v7)**:
+  - Idempotent schema migration `v6 -> v7` adds `security_audit_log` + `idx_security_audit_log_created` / `idx_security_audit_log_type` inside the SPDB-encrypted database. New `AuditLogRepository` (parameterized SQL, 500-entry ring-buffer pruning) and `auditLogService` (strict metadata key whitelist, string/length limits, RAM-only pre-unlock buffer max 50 per vault flushed transactionally with `vault_unlocked`, best-effort writes).
+  - New IPC `audit:getEvents` / `audit:clear` (`auditHandlers.ts`) and audit hooks across auth, export, OTP bulk, vault lifecycle, sync conflict, and extension credential handlers. Settings → Security gains the **Security Activity Log** card (severity/source badges, All/Critical/Warning/Extension filters, search, Load More, Clear Log behind `ConfirmDialog`) with symmetric `settings.security.auditLog.*` EN/ID keys.
+- **Inline Password Generator in Browser Extension**:
+  - `form-detector.ts` adds `signup` and `password-change` modes plus `currentPasswordField` / `confirmPasswordField` with anti-false-positive guards. New `offerInlinePasswordGenerator` preference (default `true`) and Settings toggle.
+  - Isolated Shadow DOM overlay (`#securepass-generator-overlay`) appears on focus of empty new-password fields, offers Password/Passphrase toggle, Regenerate, Use Password, and Copy, fills new + confirm fields via the native value setter with `input`/`change` events, and wipes candidates with `secureClearString()`. Existing Save/Update prompt bars work unchanged.
+- **Invariants & verification**: schema migrates `v6 -> v7`, zero new dependencies, Native Messaging Protocol v1 unchanged, 100% EN/ID i18n parity, zero sensitive logging, deterministic `secureClear()` on keyfile buffers. Verified by unit/integration/security suites (`autoLockService`, `auditLogRepository`, `auditLogService`, `keyfile`, `keyfileAuthFlow`, `auditLogLifecycleFlow`, `vaultHardeningSecurity`, `localeParity`), the new Playwright suite `v12-autolock-keyfile-audit-log.spec.ts`, full desktop quality gate (`typecheck`/`lint`/`format:check` 0 errors; 2459 tests; E2E 76 passed / 1 skipped), and browser-extension tests/build for Chrome/Firefox/Edge (251 tests). Design document marked `Implemented`.
+
 #### Anti-Screen-Capture Protection, Extension UX & Privacy Parity, and Bulk 2FA Export (v0.11.0)
 
 - **Anti-Screen-Capture & Shoulder-Surfing Protection (`setContentProtection`)**:

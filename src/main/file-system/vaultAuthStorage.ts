@@ -15,7 +15,6 @@
 
 import {
   readFileSync,
-  writeFileSync,
   existsSync,
   mkdirSync,
   unlinkSync,
@@ -77,11 +76,36 @@ function isValidBase64(value: unknown): boolean {
   return decoded.length > 0 && decoded.toString('base64') === value;
 }
 
+const FORBIDDEN_KEYFILE_FIELDS = ['keyfilePath', 'keyfile_path', 'keyfileContent', 'keyfileBytes'];
+
+function hasForbiddenKeyfileField(record: Record<string, unknown>): boolean {
+  return FORBIDDEN_KEYFILE_FIELDS.some((field) =>
+    Object.prototype.hasOwnProperty.call(record, field),
+  );
+}
+
 function validateWrappedKeySlot(slot: unknown, fieldName: string): string | null {
   if (typeof slot !== 'object' || slot === null) {
     return `Auth metadata is corrupt: ${fieldName} is not an object.`;
   }
   const record = slot as Record<string, unknown>;
+  if (hasForbiddenKeyfileField(record)) {
+    return `Auth metadata is corrupt: ${fieldName} must not contain keyfile path or content fields.`;
+  }
+  if (record.keyfileRequired !== undefined && typeof record.keyfileRequired !== 'boolean') {
+    return `Auth metadata is corrupt: ${fieldName}.keyfileRequired must be a boolean.`;
+  }
+  if (record.keyfileFingerprint !== undefined) {
+    if (
+      typeof record.keyfileFingerprint !== 'string' ||
+      !/^[a-f0-9]{8}$/i.test(record.keyfileFingerprint)
+    ) {
+      return `Auth metadata is corrupt: ${fieldName}.keyfileFingerprint must be 8 hex characters.`;
+    }
+  }
+  if (record.keyfileRequired === true && record.keyfileFingerprint === undefined) {
+    return `Auth metadata is corrupt: ${fieldName}.keyfileFingerprint is required when keyfileRequired is true.`;
+  }
   if (!isValidBase64(record.wrappedDek)) {
     return `Auth metadata is corrupt: ${fieldName}.wrappedDek is missing or invalid base64.`;
   }
@@ -121,6 +145,10 @@ function validateWrappedKeySlot(slot: unknown, fieldName: string): string | null
  * Returns an error message if validation fails, null if valid.
  */
 export function validateAuthMetadata(metadata: Record<string, unknown>): string | null {
+  if (hasForbiddenKeyfileField(metadata)) {
+    return 'Auth metadata is corrupt: keyfile path or content fields are not allowed.';
+  }
+
   // Validate salt exists and is valid base64
   if (!metadata.salt || typeof metadata.salt !== 'string') {
     return 'Auth metadata is corrupt: missing or invalid salt.';

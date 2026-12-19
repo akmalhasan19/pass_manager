@@ -91,6 +91,7 @@ import {
   createMasterKeySlot,
 } from './authHandlers';
 import { recordVaultOpened } from '../file-system/vaultRegistry';
+import { recordAuditEvent, recordPreUnlockAuditEvent } from '../services/auditLogService';
 import { KDF_VERSION, APP_VERSION, DB_ENVELOPE, PORTABLE_VAULT } from '../../shared/constants';
 import { logger } from '../../shared/logger';
 
@@ -532,6 +533,7 @@ export function registerVaultHandlers(): void {
         customDatabasePath,
         storageMode,
         portableDirectory,
+        keyfilePath,
       }: {
         name: string;
         masterPassword: string;
@@ -542,6 +544,7 @@ export function registerVaultHandlers(): void {
         customDatabasePath?: string;
         storageMode?: 'managed' | 'portable';
         portableDirectory?: string;
+        keyfilePath?: string;
       },
     ) => {
       try {
@@ -623,7 +626,12 @@ export function registerVaultHandlers(): void {
           }
           let authMetadata;
           try {
-            const masterKeySlot = await createMasterKeySlot(dek, masterPassword, vault.id);
+            const masterKeySlot = await createMasterKeySlot(
+              dek,
+              masterPassword,
+              vault.id,
+              keyfilePath,
+            );
             const flat =
               masterKeySlot.kdfParams.algorithm === 'argon2id'
                 ? {
@@ -655,7 +663,7 @@ export function registerVaultHandlers(): void {
 
           writeVaultAuthMetadata(vault.id, authMetadata);
 
-          const unlockResult = await unlockVault(vault.id, masterPassword);
+          const unlockResult = await unlockVault(vault.id, masterPassword, keyfilePath);
           if (!unlockResult.success) {
             // Clean up the vault entry if auth setup fails
             cleanupFailedVaultCreation(vault);
@@ -733,6 +741,19 @@ export function registerVaultHandlers(): void {
     (_event, input: ConvertToPortableInput) => {
       try {
         const result = convertVaultToPortable(input);
+        if (isDatabaseOpen() && getActiveAuthVaultId() === input?.vaultId) {
+          recordAuditEvent({
+            eventType: 'vault_converted_portable',
+            severity: 'warning',
+            source: 'desktop',
+          });
+        } else if (typeof input?.vaultId === 'string' && input.vaultId.length > 0) {
+          recordPreUnlockAuditEvent(input.vaultId, {
+            eventType: 'vault_converted_portable',
+            severity: 'warning',
+            source: 'desktop',
+          });
+        }
         return { success: true, data: result };
       } catch (error) {
         const msg =
@@ -824,7 +845,14 @@ export function registerVaultHandlers(): void {
    */
   ipcMain.handle(
     IPC_CHANNELS.VAULT_SELECT,
-    async (_event, { vaultId, masterPassword }: { vaultId: string; masterPassword: string }) => {
+    async (
+      _event,
+      {
+        vaultId,
+        masterPassword,
+        keyfilePath,
+      }: { vaultId: string; masterPassword: string; keyfilePath?: string },
+    ) => {
       try {
         const targetVaultId = requireVaultId(vaultId);
 
@@ -853,7 +881,7 @@ export function registerVaultHandlers(): void {
         }
 
         // Unlock the target vault
-        const unlockResult = await unlockVault(targetVaultId, masterPassword);
+        const unlockResult = await unlockVault(targetVaultId, masterPassword, keyfilePath);
         if (!unlockResult.success) {
           return unlockResult;
         }
@@ -1693,6 +1721,14 @@ export function registerVaultHandlers(): void {
             }
           }
 
+          // The restored vault is not open yet, so buffer the audit event in
+          // RAM; it is flushed into the restored vault on its first unlock.
+          recordPreUnlockAuditEvent(vault.id, {
+            eventType: 'vault_restored',
+            severity: 'warning',
+            source: 'desktop',
+          });
+
           logger.info('Vault restored from backup', {
             vaultId: vault.id,
             name: sanitizedName,
@@ -1823,6 +1859,12 @@ export function registerVaultHandlers(): void {
           closeDatabaseWithoutSave();
           openDatabaseForVault(targetVaultId, dek);
           void buildSearchIndex(dek).catch(() => undefined);
+          recordAuditEvent({
+            eventType: 'sync_conflict_resolved',
+            severity: 'warning',
+            source: 'desktop',
+            metadata: { strategy: resolution },
+          });
           logger.info('Vault conflict resolved by reloading disk version', {
             vaultId: targetVaultId,
           });
@@ -1837,6 +1879,12 @@ export function registerVaultHandlers(): void {
           closeDatabaseWithoutSave();
           openDatabaseForVault(targetVaultId, dek);
           void buildSearchIndex(dek).catch(() => undefined);
+          recordAuditEvent({
+            eventType: 'sync_conflict_resolved',
+            severity: 'warning',
+            source: 'desktop',
+            metadata: { strategy: resolution },
+          });
           logger.info('Vault conflict resolved by saving local copy', {
             vaultId: targetVaultId,
             copyPath,
@@ -1856,6 +1904,12 @@ export function registerVaultHandlers(): void {
           );
           saveDatabase({ forceOverwrite: true });
           await buildSearchIndex(dek);
+          recordAuditEvent({
+            eventType: 'sync_conflict_resolved',
+            severity: 'warning',
+            source: 'desktop',
+            metadata: { strategy: resolution },
+          });
           logger.info('Vault conflict resolved by smart item-level merge', {
             vaultId: targetVaultId,
             conflictsResolved: mergedSummary.conflicts.length,
@@ -1866,6 +1920,12 @@ export function registerVaultHandlers(): void {
         // overwrite_disk: preserve the external disk version first.
         createVaultSnapshot(targetVaultId, 'pre_conflict');
         saveDatabase({ forceOverwrite: true });
+        recordAuditEvent({
+          eventType: 'sync_conflict_resolved',
+          severity: 'warning',
+          source: 'desktop',
+          metadata: { strategy: resolution },
+        });
         logger.info('Vault conflict resolved by overwriting disk version', {
           vaultId: targetVaultId,
         });

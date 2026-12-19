@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, act } from '@testing-library/react';
+import { render, act, cleanup } from '@testing-library/react';
 import { useAutoLock } from '@renderer/hooks/useAutoLock';
+import type { AutoLockStatus } from '@shared/types';
 
 // Mock stores
 const mockLock = vi.fn();
-const mockLoadSettings = vi.fn();
 
 let mockIsAuthenticated = true;
 let mockIsLoaded = true;
@@ -47,6 +47,49 @@ vi.mock('@renderer/stores/settingsStore', () => ({
   },
 }));
 
+const mockLoadSettings = vi.fn();
+
+// Captured Main → Renderer callbacks
+let autoLockStatusCallback: ((status: AutoLockStatus) => void) | null = null;
+let authLockedCallback: ((payload: { vaultId: string | null; reason: string }) => void) | null =
+  null;
+
+const initialStatus: AutoLockStatus = {
+  isEnabled: true,
+  remainingMs: 42000,
+  showWarning: false,
+  autoLockTimeMs: 60000,
+};
+
+const mockGetAutoLockStatus = vi.fn();
+const mockExtendAutoLock = vi.fn();
+const mockSendActivityHeartbeat = vi.fn();
+const mockOnAutoLockStatus = vi.fn((cb: (status: AutoLockStatus) => void) => {
+  autoLockStatusCallback = cb;
+});
+const mockRemoveAutoLockStatusListener = vi.fn();
+const mockOnAuthLocked = vi.fn(
+  (cb: (payload: { vaultId: string | null; reason: string }) => void) => {
+    authLockedCallback = cb;
+  },
+);
+const mockRemoveAuthLockedListener = vi.fn();
+
+function installElectronMock(): void {
+  (window as unknown as { electron: unknown }).electron = {
+    auth: {
+      lock: mockLock,
+      getAutoLockStatus: mockGetAutoLockStatus,
+      extendAutoLock: mockExtendAutoLock,
+      sendActivityHeartbeat: mockSendActivityHeartbeat,
+      onAutoLockStatus: mockOnAutoLockStatus,
+      removeAutoLockStatusListener: mockRemoveAutoLockStatusListener,
+      onAuthLocked: mockOnAuthLocked,
+      removeAuthLockedListener: mockRemoveAuthLockedListener,
+    },
+  };
+}
+
 // Minimal test component
 function TestComp({ onResult }: { onResult: (r: ReturnType<typeof useAutoLock>) => void }) {
   const r = useAutoLock();
@@ -56,7 +99,14 @@ function TestComp({ onResult }: { onResult: (r: ReturnType<typeof useAutoLock>) 
   return React.createElement('div');
 }
 
-describe('Auto-Lock Timer Integration', () => {
+async function flushPromises(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('Auto-Lock Thin Subscriber Integration', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mockIsAuthenticated = true;
@@ -65,13 +115,34 @@ describe('Auto-Lock Timer Integration', () => {
     mockActiveVaultId = 'vault-1';
     mockLock.mockClear();
     mockLoadSettings.mockClear();
+    autoLockStatusCallback = null;
+    authLockedCallback = null;
+
+    mockGetAutoLockStatus.mockReset().mockResolvedValue({ success: true, data: initialStatus });
+    mockExtendAutoLock.mockReset().mockResolvedValue({
+      success: true,
+      data: {
+        isEnabled: true,
+        remainingMs: 60000,
+        showWarning: false,
+        autoLockTimeMs: 60000,
+      },
+    });
+    mockSendActivityHeartbeat.mockReset().mockResolvedValue({ success: true });
+    mockOnAutoLockStatus.mockClear();
+    mockRemoveAutoLockStatusListener.mockClear();
+    mockOnAuthLocked.mockClear();
+    mockRemoveAuthLockedListener.mockClear();
+    installElectronMock();
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
+    delete (window as unknown as { electron?: unknown }).electron;
   });
 
-  it('should enable timer when authenticated', () => {
+  it('fetches the initial Main-Process status when authenticated', async () => {
     let result: ReturnType<typeof useAutoLock> | null = null;
     render(
       React.createElement(TestComp, {
@@ -80,12 +151,19 @@ describe('Auto-Lock Timer Integration', () => {
         },
       }),
     );
+    await flushPromises();
+
+    expect(mockGetAutoLockStatus).toHaveBeenCalledTimes(1);
+    expect(mockOnAutoLockStatus).toHaveBeenCalledTimes(1);
+    expect(mockOnAuthLocked).toHaveBeenCalledTimes(1);
     expect(result!.isEnabled).toBe(true);
     expect(result!.showWarning).toBe(false);
+    expect(result!.timeRemaining).toBe(42000);
   });
 
-  it('should disable timer when autoLockTime is 0', () => {
+  it('disables the timer when autoLockTime is 0 and does not fetch when locked', () => {
     mockSettings = { autoLockTime: 0 };
+    mockIsAuthenticated = false;
     let result: ReturnType<typeof useAutoLock> | null = null;
     render(
       React.createElement(TestComp, {
@@ -95,251 +173,128 @@ describe('Auto-Lock Timer Integration', () => {
       }),
     );
     expect(result!.isEnabled).toBe(false);
+    expect(mockGetAutoLockStatus).not.toHaveBeenCalled();
   });
 
-  it('should call lock after autoLockTime expires', () => {
-    mockSettings = { autoLockTime: 5000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
+  it('shows the 30s warning banner when Main pushes showWarning status', async () => {
+    let result: ReturnType<typeof useAutoLock> | null = null;
+    render(
+      React.createElement(TestComp, {
+        onResult: (r) => {
+          result = r;
+        },
+      }),
+    );
+    await flushPromises();
 
-    expect(mockLock).not.toHaveBeenCalled();
     act(() => {
-      vi.advanceTimersByTime(6000);
+      autoLockStatusCallback?.({
+        isEnabled: true,
+        remainingMs: 15000,
+        showWarning: true,
+        autoLockTimeMs: 60000,
+      });
     });
-    expect(mockLock).toHaveBeenCalledTimes(1);
+
+    expect(result!.showWarning).toBe(true);
+    expect(result!.timeRemaining).toBe(15000);
   });
 
-  it('should reset timer on mouse activity', () => {
-    mockSettings = { autoLockTime: 10000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
+  it('extendTimer forwards to auth.extendAutoLock and applies the returned status', async () => {
+    let result: ReturnType<typeof useAutoLock> | null = null;
+    render(
+      React.createElement(TestComp, {
+        onResult: (r) => {
+          result = r;
+        },
+      }),
+    );
+    await flushPromises();
 
     act(() => {
-      vi.advanceTimersByTime(9000);
+      autoLockStatusCallback?.({
+        isEnabled: true,
+        remainingMs: 10000,
+        showWarning: true,
+        autoLockTimeMs: 60000,
+      });
     });
-    expect(mockLock).not.toHaveBeenCalled();
+    expect(result!.showWarning).toBe(true);
+
+    act(() => {
+      result!.extendTimer();
+    });
+    await flushPromises();
+
+    expect(mockExtendAutoLock).toHaveBeenCalledTimes(1);
+    expect(result!.showWarning).toBe(false);
+    expect(result!.timeRemaining).toBe(60000);
+  });
+
+  it('sends throttled activity heartbeats on DOM interaction', async () => {
+    render(React.createElement(TestComp, { onResult: () => {} }));
+    await flushPromises();
 
     act(() => {
       window.dispatchEvent(new MouseEvent('mousemove'));
     });
-    act(() => {
-      vi.advanceTimersByTime(9000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
+    expect(mockSendActivityHeartbeat).toHaveBeenCalledTimes(1);
 
-    // Now past the full 10s from reset
-    act(() => {
-      vi.advanceTimersByTime(2000);
-    });
-    expect(mockLock).toHaveBeenCalledTimes(1);
-  });
-
-  it('should reset timer on keyboard activity', () => {
-    mockSettings = { autoLockTime: 10000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(8000);
-    });
+    // Inside the 10s throttle window: ignored.
+    vi.advanceTimersByTime(4000);
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
     });
+    expect(mockSendActivityHeartbeat).toHaveBeenCalledTimes(1);
+
+    // After the 10s throttle window: sent again.
+    vi.advanceTimersByTime(6000);
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mousemove'));
+    });
+    expect(mockSendActivityHeartbeat).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not run a local lock timer (Main Process is the single source of truth)', async () => {
+    render(React.createElement(TestComp, { onResult: () => {} }));
+    await flushPromises();
 
     act(() => {
-      vi.advanceTimersByTime(8000);
+      vi.advanceTimersByTime(10 * 60 * 1000);
     });
+
     expect(mockLock).not.toHaveBeenCalled();
+  });
+
+  it('resets local auth state when Main pushes auth:locked', async () => {
+    render(React.createElement(TestComp, { onResult: () => {} }));
+    await flushPromises();
 
     act(() => {
-      vi.advanceTimersByTime(3000);
+      authLockedCallback?.({ vaultId: 'vault-1', reason: 'auto_lock_idle' });
     });
+
     expect(mockLock).toHaveBeenCalledTimes(1);
   });
 
-  it('should not lock before time elapses', () => {
-    mockSettings = { autoLockTime: 30000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
+  it('removes status and lock listeners on unmount', async () => {
+    const { unmount } = render(React.createElement(TestComp, { onResult: () => {} }));
+    await flushPromises();
+    unmount();
 
-    act(() => {
-      vi.advanceTimersByTime(29000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
+    expect(mockRemoveAutoLockStatusListener).toHaveBeenCalled();
+    expect(mockRemoveAuthLockedListener).toHaveBeenCalled();
   });
 
-  it('should lock only once even with excess time', () => {
-    mockSettings = { autoLockTime: 5000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(20000);
-    });
-    expect(mockLock).toHaveBeenCalledTimes(1);
-  });
-
-  it('should not lock when not authenticated', () => {
+  it('does not subscribe or heartbeat when not authenticated', async () => {
     mockIsAuthenticated = false;
-    mockSettings = { autoLockTime: 5000 };
     render(React.createElement(TestComp, { onResult: () => {} }));
+    await flushPromises();
 
+    expect(mockOnAutoLockStatus).not.toHaveBeenCalled();
     act(() => {
-      vi.advanceTimersByTime(10000);
+      window.dispatchEvent(new MouseEvent('mousemove'));
     });
-    expect(mockLock).not.toHaveBeenCalled();
-  });
-
-  it('should reset on scroll activity', () => {
-    mockSettings = { autoLockTime: 10000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(8000);
-    });
-    act(() => {
-      window.dispatchEvent(new Event('scroll'));
-    });
-
-    act(() => {
-      vi.advanceTimersByTime(9000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
-
-    act(() => {
-      vi.advanceTimersByTime(2000);
-    });
-    expect(mockLock).toHaveBeenCalled();
-  });
-
-  // --- Vault-aware auto-lock tests ---
-
-  it('should not lock when activeVaultId is null (no vault open)', () => {
-    mockActiveVaultId = null;
-    mockIsAuthenticated = false; // No vault open means not authenticated
-    mockSettings = { autoLockTime: 5000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(10000);
-    });
-    // When no vault is open and not authenticated, the hook should not lock
-    expect(mockLock).not.toHaveBeenCalled();
-  });
-
-  it('should reset timer when activeVaultId changes (vault switch)', () => {
-    mockSettings = { autoLockTime: 10000 };
-
-    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Advance 8 seconds (near lock threshold)
-    act(() => {
-      vi.advanceTimersByTime(8000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
-
-    // Simulate vault switch: change activeVaultId
-    mockActiveVaultId = 'vault-2';
-    rerender(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Advance 8 seconds after switch — should NOT lock because timer was reset
-    act(() => {
-      vi.advanceTimersByTime(8000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
-
-    // Advance remaining 2 seconds — should lock now (full 10s from vault switch)
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(mockLock).toHaveBeenCalledTimes(1);
-  });
-
-  it('should not carry idle state from old vault to new vault', () => {
-    mockSettings = { autoLockTime: 5000 };
-
-    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Advance 4 seconds (close to lock)
-    act(() => {
-      vi.advanceTimersByTime(4000);
-    });
-
-    // Switch vault — this should reset the timer
-    mockActiveVaultId = 'vault-new';
-    rerender(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Advance only 3 seconds after switch — should NOT lock
-    // (old 4s idle should not carry over)
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
-
-    // Advance to full 5s from switch — should lock
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(mockLock).toHaveBeenCalledTimes(1);
-  });
-
-  it('should lock the active vault (not assume single global vault)', () => {
-    mockActiveVaultId = 'vault-specific';
-    mockSettings = { autoLockTime: 5000 };
-    render(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(6000);
-    });
-
-    // lock() is called — the authStore.lock() handles locking the active vault
-    expect(mockLock).toHaveBeenCalledTimes(1);
-  });
-
-  it('should not reset timer on vault change when not authenticated', () => {
-    mockSettings = { autoLockTime: 5000 };
-    mockIsAuthenticated = true;
-
-    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Switch vault while authenticated
-    mockActiveVaultId = 'vault-2';
-    rerender(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Now become unauthenticated
-    mockIsAuthenticated = false;
-    mockActiveVaultId = null;
-    rerender(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(10000);
-    });
-
-    // Should not lock when not authenticated
-    expect(mockLock).not.toHaveBeenCalled();
-  });
-
-  it('should reset the lock-in-progress flag when the active vault changes after a lock', () => {
-    mockSettings = { autoLockTime: 5000 };
-
-    const { rerender } = render(React.createElement(TestComp, { onResult: () => {} }));
-
-    // Let the timer lock the old vault.
-    act(() => {
-      vi.advanceTimersByTime(6000);
-    });
-    expect(mockLock).toHaveBeenCalledTimes(1);
-
-    // Simulate a vault switch/unlock after the lock. The hook must reset its
-    // internal locking flag so the new vault gets a fresh timer instead of
-    // staying disabled or firing a stale lock callback.
-    mockLock.mockClear();
-    mockActiveVaultId = 'vault-after-lock';
-    rerender(React.createElement(TestComp, { onResult: () => {} }));
-
-    act(() => {
-      vi.advanceTimersByTime(4000);
-    });
-    expect(mockLock).not.toHaveBeenCalled();
-
-    act(() => {
-      vi.advanceTimersByTime(2000);
-    });
-    expect(mockLock).toHaveBeenCalledTimes(1);
+    expect(mockSendActivityHeartbeat).not.toHaveBeenCalled();
   });
 });

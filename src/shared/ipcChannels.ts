@@ -11,6 +11,18 @@ export const IPC_CHANNELS = {
   AUTH_RECOVER_WITH_KEY: 'auth:recoverWithKey',
   AUTH_GET_THROTTLE_STATUS: 'auth:getThrottleStatus',
   AUTH_LOCKED: 'auth:locked',
+  AUTH_ACTIVITY_HEARTBEAT: 'auth:activityHeartbeat',
+  AUTH_EXTEND_AUTO_LOCK: 'auth:extendAutoLock',
+  AUTH_GET_AUTO_LOCK_STATUS: 'auth:getAutoLockStatus',
+  AUTH_AUTO_LOCK_STATUS: 'auth:autoLockStatus',
+  AUTH_GET_KEYFILE_STATUS: 'auth:getKeyfileStatus',
+  AUTH_SELECT_KEYFILE_DIALOG: 'auth:selectKeyfileDialog',
+  AUTH_GENERATE_KEYFILE_DIALOG: 'auth:generateKeyfileDialog',
+  AUTH_SET_KEYFILE: 'auth:setKeyfile',
+  AUTH_REMOVE_KEYFILE: 'auth:removeKeyfile',
+
+  AUDIT_GET_EVENTS: 'audit:getEvents',
+  AUDIT_CLEAR: 'audit:clear',
 
   VAULT_LIST: 'vault:list',
   VAULT_CREATE: 'vault:create',

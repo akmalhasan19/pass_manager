@@ -56,6 +56,8 @@ import type {
 import { HostRequestType, ExtensionResponseType } from '../../shared/protocols/nativeMessaging';
 import { logger } from '../../shared/logger';
 import { writeToClipboard } from './clipboardService';
+import { recordVaultActivity } from './autoLockService';
+import { recordAuditEvent } from './auditLogService';
 import { focusMainWindow, getMainWindow } from '../quickPicker/quickPickerManager';
 import type { AppNavigateEvent } from '../../shared/types';
 
@@ -233,6 +235,13 @@ function matchesDomain(itemUrl: string, targetDomain: string): boolean {
   if (normalizedTarget.endsWith(`.${normalizedItem}`)) return true;
 
   return false;
+}
+
+/** Returns the normalized hostname for metadata-only audit entries. */
+function getNormalizedAuditDomain(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const extracted = extractDomain(url);
+  return extracted ? normalizeDomain(extracted) : null;
 }
 
 function isValidHttpUrl(url: string): boolean {
@@ -593,6 +602,14 @@ function handleGetCredentials(
       request.includeOtp ?? false,
       { additionalUrls },
     );
+
+    const auditDomain = getNormalizedAuditDomain(item.url);
+    recordAuditEvent({
+      eventType: 'extension_credential_read',
+      severity: 'info',
+      source: 'extension',
+      metadata: auditDomain ? { domain: auditDomain } : null,
+    });
 
     return {
       requestId: request.requestId,
@@ -997,6 +1014,13 @@ function handleCreateItem(request: CreateItemRequest, _session: SessionState): E
       coverImage: null,
     });
 
+    const auditDomain = getNormalizedAuditDomain(validation.url);
+    recordAuditEvent({
+      eventType: 'extension_item_created',
+      severity: 'info',
+      source: 'extension',
+      metadata: auditDomain ? { domain: auditDomain } : null,
+    });
     saveDatabase();
     upsertIndexedItem(item.id, masterKey);
     broadcastVaultItemsChanged('extension_create', item.id);
@@ -1116,6 +1140,13 @@ function handleUpdateItem(request: UpdateItemRequest, _session: SessionState): E
       passwordUpdatedAt: Date.now(),
     });
 
+    const auditDomain = getNormalizedAuditDomain(item.url);
+    recordAuditEvent({
+      eventType: 'extension_item_updated',
+      severity: 'info',
+      source: 'extension',
+      metadata: auditDomain ? { domain: auditDomain } : null,
+    });
     saveDatabase();
     upsertIndexedItem(item.id, masterKey);
     broadcastVaultItemsChanged('extension_update', item.id);
@@ -1363,6 +1394,10 @@ export function handleExtensionRequest(
   if (vaultError) {
     return { ...vaultError, requestId: request.requestId };
   }
+
+  // Authenticated extension request: keep the Main-Process auto-lock watchdog
+  // alive while the user is actively working in the browser.
+  recordVaultActivity('extension');
 
   switch (request.type) {
     case HostRequestType.GET_CREDENTIALS:

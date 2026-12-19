@@ -13,7 +13,11 @@ interface CreateVaultDialogProps {
   onCreateVault: (
     name: string,
     masterPassword: string,
-    options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+    options?: {
+      storageMode?: 'managed' | 'portable';
+      portableDirectory?: string;
+      keyfilePath?: string;
+    },
   ) => Promise<boolean>;
   isCreating: boolean;
 }
@@ -40,6 +44,11 @@ export default function CreateVaultDialog({
   const [localError, setLocalError] = useState('');
   const [storageMode, setStorageMode] = useState<'managed' | 'portable'>('managed');
   const [portableDirectory, setPortableDirectory] = useState('');
+  const [showKeyfileOptions, setShowKeyfileOptions] = useState(false);
+  const [keyfilePath, setKeyfilePath] = useState('');
+  const [keyfileName, setKeyfileName] = useState('');
+  const [keyfileFingerprint, setKeyfileFingerprint] = useState('');
+  const [keyfileError, setKeyfileError] = useState('');
   const [strength, setStrength] = useState<StrengthResult>({
     score: 0,
     label: 'Very Weak',
@@ -112,6 +121,11 @@ export default function CreateVaultDialog({
       setLocalError('');
       setStorageMode('managed');
       setPortableDirectory('');
+      setShowKeyfileOptions(false);
+      setKeyfilePath('');
+      setKeyfileName('');
+      setKeyfileFingerprint('');
+      setKeyfileError('');
     }
   }, [isOpen]);
 
@@ -120,6 +134,10 @@ export default function CreateVaultDialog({
     return () => {
       setPassword('');
       setConfirmPassword('');
+      setKeyfilePath('');
+      setKeyfileName('');
+      setKeyfileFingerprint('');
+      setKeyfileError('');
     };
   }, []);
 
@@ -166,8 +184,12 @@ export default function CreateVaultDialog({
         vaultName.trim(),
         password,
         storageMode === 'portable'
-          ? { storageMode, portableDirectory: portableDirectory.trim() }
-          : { storageMode: 'managed' },
+          ? {
+              storageMode,
+              portableDirectory: portableDirectory.trim(),
+              ...(keyfilePath ? { keyfilePath } : {}),
+            }
+          : { storageMode: 'managed', ...(keyfilePath ? { keyfilePath } : {}) },
       );
 
       // SECURITY: Clear password fields after submission
@@ -184,11 +206,61 @@ export default function CreateVaultDialog({
       confirmPassword,
       storageMode,
       portableDirectory,
+      keyfilePath,
       onCreateVault,
       onClose,
       t,
     ],
   );
+
+  const handleGenerateKeyfile = useCallback(async () => {
+    setKeyfileError('');
+    if (!window.electron?.auth?.generateKeyfileDialog) {
+      setKeyfileError(t('keyfile.error.unavailable'));
+      return;
+    }
+    try {
+      const result = await window.electron.auth.generateKeyfileDialog();
+      if (!result.success) {
+        setKeyfileError(result.error || t('keyfile.error.generateFailed'));
+        return;
+      }
+      if (!result.data) return; // Cancelled
+      setKeyfilePath(result.data.filePath);
+      setKeyfileName(result.data.fileName);
+      setKeyfileFingerprint(result.data.fingerprint);
+    } catch (err) {
+      setKeyfileError(err instanceof Error ? err.message : t('keyfile.error.generateFailed'));
+    }
+  }, [t]);
+
+  const handleSelectKeyfile = useCallback(async () => {
+    setKeyfileError('');
+    if (!window.electron?.auth?.selectKeyfileDialog) {
+      setKeyfileError(t('keyfile.error.unavailable'));
+      return;
+    }
+    try {
+      const result = await window.electron.auth.selectKeyfileDialog();
+      if (!result.success) {
+        setKeyfileError(result.error || t('keyfile.error.selectFailed'));
+        return;
+      }
+      if (!result.data) return; // Cancelled
+      setKeyfilePath(result.data.filePath);
+      setKeyfileName(result.data.fileName);
+      setKeyfileFingerprint(result.data.fingerprint);
+    } catch (err) {
+      setKeyfileError(err instanceof Error ? err.message : t('keyfile.error.selectFailed'));
+    }
+  }, [t]);
+
+  const clearKeyfile = useCallback(() => {
+    setKeyfilePath('');
+    setKeyfileName('');
+    setKeyfileFingerprint('');
+    setKeyfileError('');
+  }, []);
 
   const handleChoosePortableFolder = useCallback(async () => {
     if (!window.electron?.vaults?.selectPortableDirDialog) return;
@@ -230,7 +302,7 @@ export default function CreateVaultDialog({
         role="dialog"
         aria-modal="true"
         aria-label={t('vault.create.dialog.title')}
-        className="relative z-10 w-full max-w-sm animate-fade-in rounded-xl border border-surface-200 bg-white p-6 shadow-xl dark:border-surface-700 dark:bg-surface-800"
+        className="relative z-10 max-h-[90vh] w-full max-w-sm animate-fade-in overflow-y-auto rounded-xl border border-surface-200 bg-white p-6 shadow-xl dark:border-surface-700 dark:bg-surface-800"
         onKeyDown={handleKeyDown}
       >
         <h2 className="mb-1 text-base font-semibold text-surface-900 dark:text-surface-50">
@@ -337,6 +409,74 @@ export default function CreateVaultDialog({
                 <p className="text-[11px] text-surface-400 dark:text-surface-500">
                   {t('portableVault.folderHint')}
                 </p>
+              </div>
+            )}
+          </div>
+
+          {/* Optional Keyfile (2FA at rest) */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setShowKeyfileOptions((prev) => !prev)}
+              aria-expanded={showKeyfileOptions}
+              disabled={isCreating}
+              className="flex w-full items-center justify-between text-xs font-medium text-surface-500 transition-colors hover:text-surface-700 dark:text-surface-400 dark:hover:text-surface-200"
+            >
+              <span>{t('keyfile.create.toggle')}</span>
+              <span aria-hidden="true">{showKeyfileOptions ? '−' : '+'}</span>
+            </button>
+            {showKeyfileOptions && (
+              <div className="space-y-2 rounded-lg border border-surface-200 p-2.5 dark:border-surface-700">
+                <p className="text-[11px] text-surface-400 dark:text-surface-500">
+                  {t('keyfile.create.description')}
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateKeyfile()}
+                    disabled={isCreating}
+                    className="notion-button-ghost h-8 flex-1 text-xs"
+                  >
+                    {t('keyfile.create.generate')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectKeyfile()}
+                    disabled={isCreating}
+                    className="notion-button-ghost h-8 flex-1 text-xs"
+                  >
+                    {t('keyfile.create.choose')}
+                  </button>
+                </div>
+                {keyfilePath && (
+                  <div className="space-y-1 rounded-md bg-surface-50 p-2 dark:bg-surface-800/60">
+                    <p
+                      className="truncate text-xs text-surface-700 dark:text-surface-200"
+                      title={keyfilePath}
+                    >
+                      {keyfileName}
+                    </p>
+                    <p className="text-[11px] text-surface-500 dark:text-surface-400">
+                      {t('keyfile.fingerprint', { fingerprint: keyfileFingerprint })}
+                    </p>
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      {t('keyfile.create.storageWarning')}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={clearKeyfile}
+                      disabled={isCreating}
+                      className="text-[11px] text-surface-500 underline-offset-2 hover:underline dark:text-surface-400"
+                    >
+                      {t('keyfile.create.clear')}
+                    </button>
+                  </div>
+                )}
+                {keyfileError && (
+                  <p role="alert" className="text-xs text-danger-500">
+                    {keyfileError}
+                  </p>
+                )}
               </div>
             )}
           </div>

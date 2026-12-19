@@ -39,6 +39,7 @@ import { CustomFieldRepository } from '../database/repositories/CustomFieldRepos
 import { QUICK_PICKER_CUSTOM_FIELD_CONFIG } from '../../shared/constants';
 import { assertValidId } from '../../shared/sqlSafety';
 import { applyContentProtection, readLifecyclePreferences } from '../services/appLifecycleService';
+import { recordVaultActivity } from '../services/autoLockService';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -590,6 +591,7 @@ export async function handleQuickPickerAction(
       return null;
     }
     state.lastUsedItemId = item.id;
+    recordVaultActivity('quick_picker');
 
     let actionResult: QuickPickerActionResult | null = { action };
 
@@ -750,6 +752,7 @@ export function handleQuickPickerSearch(query: string): QuickPickerItem[] {
   }
 
   try {
+    recordVaultActivity('quick_picker');
     const allItems = itemRepo.getAll();
     return fuzzySearch(query, allItems);
   } catch (err) {

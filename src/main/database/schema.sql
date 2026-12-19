@@ -108,6 +108,20 @@ CREATE TABLE IF NOT EXISTS trash (
     deleted_at INTEGER NOT NULL
 );
 
+-- Vault Security & Activity Audit Log (Schema v7, metadata-only, capped ring buffer)
+CREATE TABLE IF NOT EXISTS security_audit_log (
+    id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'critical')),
+    source TEXT NOT NULL DEFAULT 'desktop' CHECK (source IN ('desktop', 'extension', 'quick_picker', 'system')),
+    summary TEXT NOT NULL,
+    metadata_json TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_security_audit_log_created ON security_audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_audit_log_type ON security_audit_log(event_type);
+
 -- App Settings
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -146,6 +160,6 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseWords', '5
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseSeparator', '-');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseCapitalize', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '6');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '7');
 
 

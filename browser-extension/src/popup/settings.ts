@@ -30,6 +30,7 @@ export interface ExtensionSettings {
   syncWithDesktopApp: boolean;
   autoCopyTotpOnAutofill: boolean;
   enableExternalFavicons: boolean;
+  offerInlinePasswordGenerator: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -41,6 +42,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   syncWithDesktopApp: true,
   autoCopyTotpOnAutofill: true,
   enableExternalFavicons: false,
+  offerInlinePasswordGenerator: true,
 };
 
 const STORAGE_KEY = 'extension_settings';
@@ -61,6 +63,7 @@ const clipboardDelayInput = document.getElementById('clipboardDelayInput') as HT
 const defaultActionSelect = document.getElementById('defaultActionSelect') as HTMLSelectElement;
 const syncToggle = document.getElementById('syncToggle')!;
 const externalFaviconsToggle = document.getElementById('externalFaviconsToggle')!;
+const offerInlineGeneratorToggle = document.getElementById('offerInlineGeneratorToggle')!;
 
 const neverSaveCount = document.getElementById('neverSaveCount')!;
 const neverSaveList = document.getElementById('neverSaveList')!;
@@ -135,6 +138,7 @@ function bindSettingsToUI(settings: ExtensionSettings): void {
   setToggleState(clearClipboardToggle, settings.clearClipboardAfterCopy);
   setToggleState(syncToggle, settings.syncWithDesktopApp);
   setToggleState(externalFaviconsToggle, settings.enableExternalFavicons);
+  setToggleState(offerInlineGeneratorToggle, settings.offerInlinePasswordGenerator);
 
   clipboardDelayInput.value = String(settings.clipboardClearDelaySeconds);
   defaultActionSelect.value = settings.defaultClickAction;
@@ -156,6 +160,7 @@ function readSettingsFromUI(): ExtensionSettings {
     syncWithDesktopApp: getToggleState(syncToggle),
     autoCopyTotpOnAutofill: getToggleState(autoCopyTotpToggle),
     enableExternalFavicons: getToggleState(externalFaviconsToggle),
+    offerInlinePasswordGenerator: getToggleState(offerInlineGeneratorToggle),
   };
 }
 
@@ -285,6 +290,7 @@ async function handleSave(): Promise<void> {
     await updateExtensionPreferences({
       autoCopyTotpOnAutofill: settings.autoCopyTotpOnAutofill,
       enableExternalFavicons: settings.enableExternalFavicons,
+      offerInlinePasswordGenerator: settings.offerInlinePasswordGenerator,
     });
     await syncSettingsWithDesktop(settings);
     
@@ -324,12 +330,14 @@ async function init(): Promise<void> {
   setupToggle(clearClipboardToggle);
   setupToggle(syncToggle);
   setupToggle(externalFaviconsToggle);
+  setupToggle(offerInlineGeneratorToggle);
 
   // Load and bind settings
   const settings = await loadSettings();
   try {
     const prefs = await getExtensionPreferences();
     settings.enableExternalFavicons = prefs.enableExternalFavicons;
+    settings.offerInlinePasswordGenerator = prefs.offerInlinePasswordGenerator;
   } catch {
     // Keep local setting value.
   }

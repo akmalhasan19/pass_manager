@@ -3,8 +3,10 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import {
   AUTO_BACKUP_DEFAULTS,
   CLIPBOARD_DEFAULTS,
+  DEFAULT_AUTO_LOCK_TIME,
   PASSPHRASE_DEFAULTS,
 } from '../../shared/constants';
+import { updateAutoLockDuration } from '../services/autoLockService';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
 import {
   applyContentProtectionToAllWindows,
@@ -226,6 +228,13 @@ export function registerSettingsHandlers(): void {
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
           [normalizedKey, normalizedValue],
         );
+
+        if (normalizedKey === 'autoLockTime' || normalizedKey === 'auto_lock_time') {
+          const parsed = Number.parseInt(normalizedValue, 10);
+          updateAutoLockDuration(
+            Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_AUTO_LOCK_TIME,
+          );
+        }
 
         return { success: true };
       } catch (error) {

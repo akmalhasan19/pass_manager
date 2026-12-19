@@ -32,6 +32,7 @@ import { getMasterKey, verifyActiveVaultMasterPassword } from './authHandlers';
 import { decryptString, encryptString } from '../crypto/encryption';
 import { sanitizeField, sanitizeTotpConfig } from '../../shared/validation';
 import { upsertIndexedItem } from '../services/searchIndexService';
+import { recordAuditEvent } from '../services/auditLogService';
 
 const itemRepo = new ItemRepository();
 const folderRepo = new FolderRepository();
@@ -545,6 +546,15 @@ export function registerOtpHandlers(): void {
         throw error;
       }
 
+      recordAuditEvent({
+        eventType: 'bulk_otp_imported',
+        severity: 'info',
+        source: 'desktop',
+        metadata: {
+          itemCount: result.createdCount + result.attachedCount,
+          skippedCount: result.skippedCount,
+        },
+      });
       saveDatabase();
       for (const itemId of affectedItemIds) {
         try {
@@ -692,6 +702,15 @@ export function registerOtpHandlers(): void {
         batches,
         skipped,
       };
+      recordAuditEvent({
+        eventType: 'bulk_otp_exported',
+        severity: 'warning',
+        source: 'desktop',
+        metadata: {
+          itemCount: exportEntries.length,
+          skippedCount: skipped.length,
+        },
+      });
       return { success: true, data };
     } catch (error) {
       return {

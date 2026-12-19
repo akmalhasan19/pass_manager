@@ -325,6 +325,13 @@ export interface WrappedKeySlot {
   kdfAlgorithm: 'pbkdf2' | 'argon2id';
   kdfParams: KdfParams;
   createdAt: number;
+  /** v0.12.0: True jika KEK slot ini memerlukan Keyfile selain Master Password. */
+  keyfileRequired?: boolean;
+  /**
+   * v0.12.0: Fingerprint non-sensitif 8 hex chars dari SHA-256(SHA-256(keyfileBytes))
+   * untuk membantu pengguna mengenali keyfile yang benar tanpa membocorkan path atau isi file.
+   */
+  keyfileFingerprint?: string;
 }
 
 export interface RecoveryKeySlot extends WrappedKeySlot {
@@ -1387,4 +1394,103 @@ export class VaultRegistryError extends Error {
     this.code = code;
     this.context = context;
   }
+}
+
+// --- Fitur 1: Main-Process OS-Aware Auto-Lock Watchdog (v0.12.0) ---
+
+export type VaultLockReason =
+  | 'manual'
+  | 'auto_lock_idle'
+  | 'os_lock_screen'
+  | 'os_suspend'
+  | 'vault_switch'
+  | 'app_quit';
+
+export interface AutoLockStatus {
+  isEnabled: boolean;
+  /** Sisa waktu (ms) sebelum lock otomatis; null saat nonaktif atau terkunci. */
+  remainingMs: number | null;
+  /** True saat sisa waktu <= warning threshold dan vault masih terbuka. */
+  showWarning: boolean;
+  /** Durasi konfigurasi auto_lock_time aktif (ms). */
+  autoLockTimeMs: number;
+}
+
+// --- Fitur 3: Optional Keyfile 2FA (v0.12.0) ---
+
+export interface KeyfileStatus {
+  enabled: boolean;
+  fingerprint: string | null;
+}
+
+export interface KeyfileSelectionResult {
+  filePath: string;
+  fileName: string;
+  /** Double-hashed fingerprint 8 hex chars (non-sensitif). */
+  fingerprint: string;
+}
+
+export interface SetKeyfileRequest {
+  currentMasterPassword: string;
+  /** Wajib jika vault saat ini sudah menggunakan keyfile (untuk verifikasi sebelum rotasi). */
+  currentKeyfilePath?: string;
+  /** Path keyfile baru yang dipilih melalui dialog native. */
+  newKeyfilePath: string;
+}
+
+export interface RemoveKeyfileRequest {
+  currentMasterPassword: string;
+  /** Wajib untuk memverifikasi kepemilikan keyfile saat ini sebelum dilepas. */
+  currentKeyfilePath: string;
+}
+
+// --- Fitur 4: Vault Security & Activity Audit Log (v0.12.0) ---
+
+export type AuditEventSeverity = 'info' | 'warning' | 'critical';
+export type AuditEventSource = 'desktop' | 'extension' | 'quick_picker' | 'system';
+
+export type SecurityAuditEventType =
+  | 'vault_unlocked'
+  | 'vault_locked'
+  | 'unlock_failed'
+  | 'unlock_throttled'
+  | 'master_password_changed'
+  | 'recovery_key_generated'
+  | 'recovery_key_used'
+  | 'keyfile_enabled'
+  | 'keyfile_rotated'
+  | 'keyfile_removed'
+  | 'vault_exported'
+  | 'bulk_otp_exported'
+  | 'bulk_otp_imported'
+  | 'sync_conflict_resolved'
+  | 'vault_restored'
+  | 'vault_converted_portable'
+  | 'extension_credential_read'
+  | 'extension_item_created'
+  | 'extension_item_updated'
+  | 'audit_log_cleared';
+
+export interface SecurityAuditEvent {
+  id: string;
+  eventType: SecurityAuditEventType;
+  severity: AuditEventSeverity;
+  source: AuditEventSource;
+  summary: string;
+  metadata: Record<string, string | number | boolean> | null;
+  createdAt: number;
+}
+
+export interface AuditLogQueryOptions {
+  limit?: number;
+  offset?: number;
+  severity?: AuditEventSeverity;
+  source?: AuditEventSource;
+  eventType?: SecurityAuditEventType;
+  search?: string;
+}
+
+export interface AuditLogQueryResult {
+  events: SecurityAuditEvent[];
+  total: number;
 }

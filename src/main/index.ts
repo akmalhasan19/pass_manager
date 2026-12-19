@@ -18,12 +18,15 @@ import { registerShortcutHandlers, cleanupShortcutHandlers } from './ipc/shortcu
 import { registerQuickPickerHandlers, cleanupQuickPickerHandlers } from './ipc/quickPickerHandlers';
 import { registerClipboardHandlers, cleanupClipboardHandlers } from './ipc/clipboardHandlers';
 import { registerExtensionHandlers } from './ipc/extensionHandlers';
+import { registerAuditHandlers } from './ipc/auditHandlers';
+import { clearPreUnlockAuditBuffer } from './services/auditLogService';
 import {
   initializeQuickPicker,
   cleanupQuickPicker,
   updateTrayMenu,
 } from './quickPicker/quickPickerManager';
 import { applyContentProtection, readLifecyclePreferences } from './services/appLifecycleService';
+import { handleOsLockTrigger, stopAutoLockWatchdog } from './services/autoLockService';
 import { stopVaultSyncWatcher } from './services/vaultSyncWatcher';
 import {
   initAutoUpdater,
@@ -208,6 +211,7 @@ function registerAllHandlers(): void {
   registerQuickPickerHandlers();
   registerClipboardHandlers();
   registerExtensionHandlers();
+  registerAuditHandlers();
 
   // Auto-updater IPC handlers
   ipcMain.handle(IPC_CHANNELS.CHECK_FOR_UPDATES, async () => {
@@ -222,12 +226,16 @@ function registerAllHandlers(): void {
     quitAndInstall();
   });
 
-  // Power monitor events → forward to renderer
+  // Power monitor events → lock deterministically in the Main Process first,
+  // then notify the renderer (AUTH_LOCKED is sent by the lock callback; the
+  // legacy power-monitor DOM events are still forwarded for existing listeners).
   powerMonitor.on('lock-screen', () => {
+    handleOsLockTrigger('os_lock_screen');
     mainWindow?.webContents.send(IPC_CHANNELS.POWER_MONITOR_LOCK_SCREEN);
   });
 
   powerMonitor.on('suspend', () => {
+    handleOsLockTrigger('os_suspend');
     mainWindow?.webContents.send(IPC_CHANNELS.POWER_MONITOR_SUSPEND);
   });
 
@@ -325,6 +333,10 @@ if (!gotTheLock) {
     purgeTempDirectorySecurely();
     // Release the portable vault file watcher before exit.
     stopVaultSyncWatcher();
+    // Stop the auto-lock watchdog before tearing down.
+    stopAutoLockWatchdog();
+    // SECURITY: Wipe RAM-buffered pre-unlock audit events before exit.
+    clearPreUnlockAuditBuffer();
     // SECURITY: Wipe decryption keys from memory before process exits
     clearKeys();
     cleanupClipboardHandlers();

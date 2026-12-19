@@ -50,15 +50,28 @@ import {
   AppUpdateInfo,
   AppUpdateProgress,
   QuickPickerCustomFieldMeta,
+  AutoLockStatus,
+  KeyfileStatus,
+  KeyfileSelectionResult,
+  SetKeyfileRequest,
+  RemoveKeyfileRequest,
+  AuditLogQueryOptions,
+  AuditLogQueryResult,
+  VaultLockReason,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
 
 export interface ElectronAuthAPI {
-  init(masterPassword: string, vaultId?: string): Promise<IpcResult<void> & { vaultId?: string }>;
+  init(
+    masterPassword: string,
+    vaultId?: string,
+    keyfilePath?: string,
+  ): Promise<IpcResult<void> & { vaultId?: string }>;
   unlock(
     masterPassword: string,
     vaultId?: string,
+    keyfilePath?: string,
   ): Promise<
     IpcResult<void> & {
       vaultId?: string;
@@ -116,8 +129,27 @@ export interface ElectronAuthAPI {
     }
   >;
   getThrottleStatus(vaultId?: string): Promise<IpcResult<UnlockThrottleStatus>>;
+  sendActivityHeartbeat(): Promise<IpcResult<void>>;
+  extendAutoLock(): Promise<IpcResult<AutoLockStatus>>;
+  getAutoLockStatus(): Promise<IpcResult<AutoLockStatus>>;
+  onAutoLockStatus(callback: (status: AutoLockStatus) => void): void;
+  removeAutoLockStatusListener(): void;
+  onAuthLocked(
+    callback: (payload: { vaultId: string | null; reason: VaultLockReason }) => void,
+  ): void;
+  removeAuthLockedListener(): void;
+  getKeyfileStatus(vaultId?: string): Promise<IpcResult<KeyfileStatus>>;
+  selectKeyfileDialog(): Promise<IpcResult<KeyfileSelectionResult | null>>;
+  generateKeyfileDialog(): Promise<IpcResult<KeyfileSelectionResult | null>>;
+  setKeyfile(request: SetKeyfileRequest): Promise<IpcResult<KeyfileStatus>>;
+  removeKeyfile(request: RemoveKeyfileRequest): Promise<IpcResult<KeyfileStatus>>;
   // SECURITY: Remove all IPC listeners to prevent lingering references on lock
   cleanupListeners(): void;
+}
+
+export interface ElectronAuditAPI {
+  getEvents(options?: AuditLogQueryOptions): Promise<IpcResult<AuditLogQueryResult>>;
+  clear(): Promise<IpcResult<void>>;
 }
 
 export interface ElectronFoldersAPI {
@@ -392,10 +424,12 @@ export interface ElectronVaultsAPI {
     customDatabasePath?: string;
     storageMode?: 'managed' | 'portable';
     portableDirectory?: string;
+    keyfilePath?: string;
   }): Promise<IpcResult<VaultRegistryEntry>>;
   select(
     vaultId: string,
     masterPassword: string,
+    keyfilePath?: string,
   ): Promise<
     IpcResult<{ vaultId: string }> & {
       throttled?: boolean;
@@ -496,6 +530,7 @@ export interface ElectronExtensionAPI {
 
 export interface ElectronAPI {
   auth: ElectronAuthAPI;
+  audit: ElectronAuditAPI;
   backup: ElectronBackupAPI;
   import: ElectronImportAPI;
   export: ElectronExportAPI;

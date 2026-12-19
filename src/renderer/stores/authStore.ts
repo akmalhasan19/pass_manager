@@ -33,15 +33,19 @@ interface AuthState {
   throttleRetryAfterMs: number;
   throttleFailedAttempts: number;
   checkAuth: () => Promise<void>;
-  initApp: (password: string) => Promise<void>;
-  unlock: (password: string) => Promise<void>;
+  initApp: (password: string, keyfilePath?: string) => Promise<void>;
+  unlock: (password: string, keyfilePath?: string) => Promise<void>;
   lock: () => Promise<void>;
   changePassword: (oldPassword: string, newPassword: string) => Promise<void>;
-  selectVault: (vaultId: string, masterPassword: string) => Promise<void>;
+  selectVault: (vaultId: string, masterPassword: string, keyfilePath?: string) => Promise<void>;
   createVault: (
     name: string,
     masterPassword: string,
-    options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+    options?: {
+      storageMode?: 'managed' | 'portable';
+      portableDirectory?: string;
+      keyfilePath?: string;
+    },
   ) => Promise<boolean>;
   linkPortable: (directoryPath: string, displayName?: string) => Promise<boolean>;
   importVault: (filePath: string, name: string) => Promise<boolean>;
@@ -263,7 +267,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  initApp: async (password: string) => {
+  initApp: async (password: string, keyfilePath?: string) => {
     set({
       status: 'checking',
       error: null,
@@ -275,7 +279,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (!window.electron) {
         throw new Error(t('auth.error.ipcUnavailable'));
       }
-      const result = await window.electron.auth.init(password);
+      const result = keyfilePath
+        ? await window.electron.auth.init(password, undefined, keyfilePath)
+        : await window.electron.auth.init(password);
       if (!result.success) {
         set({
           status: 'setup',
@@ -332,7 +338,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  unlock: async (password: string) => {
+  unlock: async (password: string, keyfilePath?: string) => {
     const { selectedVaultId, vaults } = get();
     set({ status: 'checking', error: null, ...deriveFlags('checking') });
     try {
@@ -341,7 +347,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       // Pass selectedVaultId so the main process unlocks the correct vault.
       // If null, main process falls back to default vault or legacy migration.
-      const result = await window.electron.auth.unlock(password, selectedVaultId ?? undefined);
+      const result = keyfilePath
+        ? await window.electron.auth.unlock(password, selectedVaultId ?? undefined, keyfilePath)
+        : await window.electron.auth.unlock(password, selectedVaultId ?? undefined);
       if (!result.success) {
         set({
           status: 'locked',
@@ -511,7 +519,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
    * 4. On success: transition to unlocked, show security toast confirming old vault was secured.
    * 5. On failure: transition to locked (no vault is open), surface error.
    */
-  selectVault: async (vaultId: string, masterPassword: string) => {
+  selectVault: async (vaultId: string, masterPassword: string, keyfilePath?: string) => {
     // Resolve vault name BEFORE clearing stores (resetAllVaultStores clears vault list)
     const { vaults } = get();
     const targetVaultName = resolveVaultName(vaults, vaultId) ?? vaultId;
@@ -539,7 +547,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         throw new Error(t('auth.error.ipcUnavailable'));
       }
 
-      const result = await window.electron.vaults.select(vaultId, masterPassword);
+      const result = keyfilePath
+        ? await window.electron.vaults.select(vaultId, masterPassword, keyfilePath)
+        : await window.electron.vaults.select(vaultId, masterPassword);
 
       if (!result.success) {
         // Vault switch failed — no vault is open, go to locked state
@@ -616,7 +626,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   createVault: async (
     name: string,
     masterPassword: string,
-    options?: { storageMode?: 'managed' | 'portable'; portableDirectory?: string },
+    options?: {
+      storageMode?: 'managed' | 'portable';
+      portableDirectory?: string;
+      keyfilePath?: string;
+    },
   ) => {
     set({ isCreatingVault: true, vaultError: null });
     try {
@@ -629,6 +643,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         masterPassword,
         storageMode: options?.storageMode,
         portableDirectory: options?.portableDirectory,
+        ...(options?.keyfilePath ? { keyfilePath: options.keyfilePath } : {}),
       });
 
       if (!result.success) {

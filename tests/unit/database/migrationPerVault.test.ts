@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+﻿import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -82,9 +82,9 @@ describe('Per-vault migration', () => {
     // Database file should now exist with the schema applied
     expect(existsSync(vault.databasePath)).toBe(true);
 
-    // Schema version should be set to CURRENT_VERSION (6)
+    // Schema version should be set to CURRENT_VERSION (7)
     const version = readSchemaVersion(vault.id);
-    expect(version).toBe(6);
+    expect(version).toBe(7);
   });
 
   it('creates all expected tables in the vault database', () => {
@@ -103,6 +103,7 @@ describe('Per-vault migration', () => {
         'item_tags',
         'attachments',
         'trash',
+        'security_audit_log',
         'settings',
       ];
 
@@ -145,11 +146,11 @@ describe('Per-vault migration', () => {
       expect(row.value).toBe('custom_value');
       stmt.free();
 
-      // Schema version should still be 6
+      // Schema version should still be 7
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(6);
+      expect(parseInt(versionRow.value, 10)).toBe(7);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -164,9 +165,9 @@ describe('Per-vault migration', () => {
     migrateVaultDatabase(personal.id);
     migrateVaultDatabase(work.id);
 
-    // Both should have schema version 6
-    expect(readSchemaVersion(personal.id)).toBe(6);
-    expect(readSchemaVersion(work.id)).toBe(6);
+    // Both should have schema version 7
+    expect(readSchemaVersion(personal.id)).toBe(7);
+    expect(readSchemaVersion(work.id)).toBe(7);
 
     // Insert vault-specific data into Personal
     openDatabaseForVault(personal.id);
@@ -327,11 +328,11 @@ describe('Per-vault migration', () => {
       expect(row.otp_digits).toBe(6);
       expect(row.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version was updated to CURRENT_VERSION (6)
+      // Verify schema_version was updated to CURRENT_VERSION (7)
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(6);
+      expect(parseInt(versionRow.value, 10)).toBe(7);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -403,11 +404,11 @@ describe('Per-vault migration', () => {
       expect(otpRow.otp_digits).toBe(6);
       expect(otpRow.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version is set to 6
+      // Verify schema_version is set to 7
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(6);
+      expect(parseInt(versionRow.value, 10)).toBe(7);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -493,10 +494,10 @@ describe('Per-vault migration', () => {
     try {
       const db = getDatabase();
 
-      // Schema version upgraded to 6
+      // Schema version upgraded to 7
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
-      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(6);
+      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(7);
       versionStmt.free();
 
       // Existing data preserved; password_updated_at backfilled from updated_at

@@ -293,3 +293,49 @@ export const SCOPED_EXPORT_CONFIG = {
   /** Batas wajar item terpilih pada mode scope 'items' untuk mencegah payload IPC abnormal. */
   MAX_SELECTED_ITEMS: 5_000,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Auto-Lock Watchdog, Optional Keyfile & Security Audit Log (v0.12.0)
+// ---------------------------------------------------------------------------
+
+/** Konfigurasi Main-Process Auto-Lock Watchdog (Fitur 1, v0.12.0) */
+export const AUTO_LOCK_WATCHDOG_CONFIG = {
+  /** Interval polling powerMonitor.getSystemIdleTime() di Main Process (ms). */
+  POLL_INTERVAL_MS: 5_000,
+  /** Interval lebih rapat saat sudah masuk fase warning (ms). */
+  WARNING_POLL_INTERVAL_MS: 1_000,
+  /** Ambang peringatan sebelum lock otomatis (ms). */
+  WARNING_BEFORE_LOCK_MS: 30_000,
+  /** Throttle minimum untuk heartbeat aktivitas dari Renderer (ms). */
+  RENDERER_HEARTBEAT_THROTTLE_MS: 10_000,
+} as const;
+
+/** Konfigurasi Optional Keyfile 2FA (Fitur 3, v0.12.0) */
+export const KEYFILE_CONFIG = {
+  /** Ukuran minimum file keyfile (byte). File kosong ditolak. */
+  MIN_FILE_BYTES: 1,
+  /** Batas maksimum ukuran file keyfile untuk mencegah DoS memori (10 MB). */
+  MAX_FILE_BYTES: 10 * 1024 * 1024,
+  /** Ukuran entropi CSPRNG saat menghasilkan file .spkey baru (64 byte = 512 bit). */
+  GENERATED_ENTROPY_BYTES: 64,
+  /** Ekstensi default untuk keyfile buatan SecurePass Manager. */
+  GENERATED_FILE_EXTENSION: '.spkey',
+  /** HKDF info context untuk derivasi combined KEK. */
+  HKDF_INFO: 'securepass-keyfile-kek-v1',
+  /** Panjang fingerprint tampilan non-sensitif (hex chars). */
+  FINGERPRINT_HEX_LENGTH: 8,
+} as const;
+
+/** Konfigurasi Vault Security Audit Log (Fitur 4, v0.12.0) */
+export const SECURITY_AUDIT_LOG_CONFIG = {
+  /** Kapasitas maksimum ring-buffer per vault. */
+  MAX_ENTRIES: 500,
+  /** Kapasitas maksimum buffer RAM untuk event pre-unlock per vault. */
+  MAX_PRE_UNLOCK_BUFFER: 50,
+  /** Batas default jumlah event yang dikembalikan ke UI. */
+  DEFAULT_QUERY_LIMIT: 100,
+  /** Batas maksimum panjang summary text. */
+  MAX_SUMMARY_LENGTH: 200,
+  /** Batas maksimum ukuran JSON metadata per event (bytes). */
+  MAX_METADATA_BYTES: 1024,
+} as const;

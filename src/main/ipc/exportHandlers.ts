@@ -55,6 +55,7 @@ import {
   generateSalt,
 } from '../crypto/keyDerivation';
 import { itemsToCsv, itemsToJsonPlain } from '../import-export/plainTextFormats';
+import { recordAuditEvent } from '../services/auditLogService';
 
 interface ActiveVaultContext {
   vaultId: string;
@@ -1056,11 +1057,13 @@ export function registerExportHandlers(): void {
         };
 
         sendProgress(0, 'preparing');
+        let exportedItemCount = 0;
 
         switch (format) {
           case 'encrypted-json': {
             sendProgress(10, 'reading-data');
             const payload = buildPortableExportPayload(vaultCtx, key, exportScope);
+            exportedItemCount = payload.items.length;
             sendProgress(40, 'encrypting');
             const encryptedFile = await serializeEncryptedExportV2(
               payload,
@@ -1074,6 +1077,7 @@ export function registerExportHandlers(): void {
           case 'json-plain': {
             sendProgress(10, 'reading-data');
             const items = buildPlainTextItems(exportScope);
+            exportedItemCount = items.length;
             sendProgress(50, 'serializing');
             const fileContent = itemsToJsonPlain(items);
             sendProgress(70, 'writing');
@@ -1084,6 +1088,7 @@ export function registerExportHandlers(): void {
           case 'csv': {
             sendProgress(10, 'reading-data');
             const items = buildPlainTextItemsForCsv(exportScope);
+            exportedItemCount = items.length;
             sendProgress(50, 'serializing');
             const fileContent = itemsToCsv(items);
             sendProgress(70, 'writing');
@@ -1094,6 +1099,17 @@ export function registerExportHandlers(): void {
           default:
             return { success: false, error: `Unsupported export format: ${format}` };
         }
+
+        recordAuditEvent({
+          eventType: 'vault_exported',
+          severity: 'warning',
+          source: 'desktop',
+          metadata: {
+            format,
+            scope: exportScope.type,
+            itemCount: exportedItemCount,
+          },
+        });
 
         return { success: true, data: { filePath }, filePath };
       } catch (error) {

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
-import { RECOVERY_KEY_CONFIG } from '../../shared/constants';
+import { KEYFILE_CONFIG, RECOVERY_KEY_CONFIG } from '../../shared/constants';
 import { secureClear } from '../../shared/secureMemory';
 
 const ALGORITHM = 'aes-256-gcm';
@@ -22,6 +22,28 @@ export function deriveDbSubkey(dek: Buffer): Buffer {
     throw new Error(`DEK must be ${KEY_BYTES} bytes (got ${dek.length})`);
   }
   const derived = hkdfSync('sha256', dek, Buffer.alloc(0), DB_SUBKEY_INFO, KEY_BYTES);
+  return Buffer.from(derived);
+}
+
+/**
+ * Derives the combined KEK (password KEK + optional keyfile digest) using
+ * HKDF-SHA256. Caller owns the returned buffer and must wipe both inputs and
+ * the result with `secureClear()`.
+ */
+export function combineKekWithKeyfile(passwordKek: Buffer, keyfileDigest: Buffer): Buffer {
+  if (passwordKek.length !== KEY_BYTES) {
+    throw new Error(`Password KEK must be ${KEY_BYTES} bytes (got ${passwordKek.length})`);
+  }
+  if (keyfileDigest.length !== KEY_BYTES) {
+    throw new Error(`Keyfile digest must be ${KEY_BYTES} bytes (got ${keyfileDigest.length})`);
+  }
+  const derived = hkdfSync(
+    'sha256',
+    passwordKek,
+    keyfileDigest,
+    KEYFILE_CONFIG.HKDF_INFO,
+    KEY_BYTES,
+  );
   return Buffer.from(derived);
 }
 

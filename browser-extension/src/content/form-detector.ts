@@ -41,7 +41,12 @@ export interface DetectedField {
 }
 
 /** Multi-step login classification. */
-export type LoginFormMode = 'login' | 'otp-only' | 'username-only';
+export type LoginFormMode =
+  | 'login'
+  | 'otp-only'
+  | 'username-only'
+  | 'signup'
+  | 'password-change';
 
 /** A detected login form consisting of a password field, optional username, and optional OTP. */
 export interface DetectedLoginForm {
@@ -55,6 +60,10 @@ export interface DetectedLoginForm {
   otpField: DetectedField | null;
   /** Split one-digit OTP inputs (6-8 boxes) when present. */
   otpInputs?: HTMLInputElement[];
+  /** Current password field (only for password-change forms). */
+  currentPasswordField?: DetectedField | null;
+  /** Confirm password field (only for signup / password-change forms). */
+  confirmPasswordField?: DetectedField | null;
   /** The closest <form> element wrapping these fields (null if standalone). */
   formElement: HTMLFormElement | null;
   /** Overall confidence for this form pair. */
@@ -107,6 +116,37 @@ const PASSWORD_AUTOCOMPLETE = [
 /** autocomplete attribute values indicating a username field. */
 const USERNAME_AUTOCOMPLETE = [
   'username', 'email', 'tel', 'webauthn',
+];
+
+/** Keywords indicating a new-password / sign-up / password-change field. */
+const NEW_PASSWORD_KEYWORDS = [
+  'new password',
+  'create password',
+  'confirm password',
+  'retype',
+  'repeat',
+  'ulangi password',
+  'password baru',
+];
+
+/** Keywords indicating a current/old password field. */
+const CURRENT_PASSWORD_KEYWORDS = [
+  'current-password',
+  'current password',
+  'old password',
+  'password lama',
+  'kata sandi lama',
+];
+
+/** Submit button labels that indicate a sign-up / registration flow. */
+const SIGNUP_BUTTON_KEYWORDS = [
+  'sign up',
+  'signup',
+  'register',
+  'create account',
+  'reset password',
+  'daftar',
+  'buat akun',
 ];
 
 // ---------------------------------------------------------------------------
@@ -624,6 +664,64 @@ function pairWithNearestOtp(
 }
 
 // ---------------------------------------------------------------------------
+// Sign-up / password-change heuristics (v0.12.0)
+// ---------------------------------------------------------------------------
+
+function getFieldDescriptiveText(input: HTMLInputElement): string {
+  return [
+    input.name,
+    input.id,
+    input.placeholder,
+    input.getAttribute('aria-label') || '',
+    getAssociatedLabelText(input),
+  ]
+    .join(' ')
+    .toLowerCase();
+}
+
+function getFieldAutocomplete(input: HTMLInputElement): string {
+  return (input.autocomplete || input.getAttribute('autocomplete') || '').toLowerCase();
+}
+
+function hasNewPasswordSignal(input: HTMLInputElement): boolean {
+  if (getFieldAutocomplete(input) === 'new-password') return true;
+  const text = getFieldDescriptiveText(input);
+  return NEW_PASSWORD_KEYWORDS.some((keyword) => text.includes(keyword));
+}
+
+function hasCurrentPasswordSignal(input: HTMLInputElement): boolean {
+  if (getFieldAutocomplete(input) === 'current-password') return true;
+  const text = getFieldDescriptiveText(input);
+  return CURRENT_PASSWORD_KEYWORDS.some((keyword) => text.includes(keyword));
+}
+
+function hasSignupButton(formElement: HTMLFormElement | null): boolean {
+  if (!formElement) return false;
+  const controls = formElement.querySelectorAll('button, input[type="submit"], [role="button"]');
+  for (const control of Array.from(controls)) {
+    const text =
+      control instanceof HTMLInputElement
+        ? control.value || ''
+        : control.textContent || '';
+    const normalized = text.toLowerCase();
+    if (SIGNUP_BUTTON_KEYWORDS.some((keyword) => normalized.includes(keyword))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sortByDomOrder(fields: DetectedField[]): DetectedField[] {
+  return [...fields].sort((a, b) => {
+    if (a.element === b.element) return 0;
+    const position = a.element.compareDocumentPosition(b.element);
+    if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Main detection function
 // ---------------------------------------------------------------------------
 
@@ -668,7 +766,7 @@ export function detectLoginForms(
     }
   }
 
-  // Step 3: For each password field, find the best username and OTP match
+  // Step 3: Group password fields by their form/container and classify mode
   const forms: DetectedLoginForm[] = [];
   const usedUsernameElements = new Set<HTMLInputElement>();
   const usedOtpElements = new Set<HTMLInputElement>();
@@ -676,9 +774,70 @@ export function detectLoginForms(
   // Sort password fields by confidence (highest first)
   passwordFields.sort((a, b) => b.confidence - a.confidence);
 
+  const groups = new Map<Element | null, DetectedField[]>();
   for (const pwField of passwordFields) {
-    const usernameField = pairWithNearestUsername(pwField, usernameFields, config);
-    const otpField = pairWithNearestOtp(pwField, otpFields, usedOtpElements, config);
+    const container =
+      pwField.element.closest('form') ?? pwField.element.parentElement ?? null;
+    const existing = groups.get(container);
+    if (existing) {
+      existing.push(pwField);
+    } else {
+      groups.set(container, [pwField]);
+    }
+  }
+
+  for (const [container, groupFields] of groups) {
+    const visibleFields = sortByDomOrder(
+      groupFields.filter(
+        (field) =>
+          !field.element.disabled &&
+          !field.element.hidden &&
+          isElementVisible(field.element),
+      ),
+    );
+    if (visibleFields.length === 0) continue;
+
+    const formElement = container instanceof HTMLFormElement ? container : null;
+
+    let mode: LoginFormMode = 'login';
+    let newPasswordField = visibleFields[0];
+    let currentPasswordField: DetectedField | null | undefined;
+    let confirmPasswordField: DetectedField | null | undefined;
+
+    if (visibleFields.length >= 3) {
+      mode = 'password-change';
+      currentPasswordField = visibleFields[0];
+      newPasswordField = visibleFields[1];
+      confirmPasswordField = visibleFields[2];
+    } else if (visibleFields.length === 2) {
+      if (
+        hasCurrentPasswordSignal(visibleFields[0].element) &&
+        !hasNewPasswordSignal(visibleFields[0].element)
+      ) {
+        mode = 'password-change';
+        currentPasswordField = visibleFields[0];
+        newPasswordField = visibleFields[1];
+        confirmPasswordField = null;
+      } else {
+        mode = 'signup';
+        newPasswordField = visibleFields[0];
+        confirmPasswordField = visibleFields[1];
+      }
+    } else {
+      const single = visibleFields[0].element;
+      const autocomplete = getFieldAutocomplete(single);
+      if (
+        autocomplete !== 'current-password' &&
+        (hasNewPasswordSignal(single) ||
+          (!hasCurrentPasswordSignal(single) && hasSignupButton(formElement)))
+      ) {
+        mode = 'signup';
+        newPasswordField = visibleFields[0];
+      }
+    }
+
+    const usernameField = pairWithNearestUsername(newPasswordField, usernameFields, config);
+    const otpField = pairWithNearestOtp(newPasswordField, otpFields, usedOtpElements, config);
 
     // Mark this username as used so it's not paired with multiple passwords
     if (usernameField) {
@@ -688,16 +847,21 @@ export function detectLoginForms(
       usedOtpElements.add(otpField.element);
     }
 
-    const formElement = pwField.element.closest('form');
-
-    forms.push({
-      mode: 'login',
-      passwordField: pwField,
+    const form: DetectedLoginForm = {
+      mode,
+      passwordField: newPasswordField,
       usernameField,
       otpField,
       formElement,
-      overallConfidence: calculateOverallConfidence(pwField, usernameField),
-    });
+      overallConfidence: calculateOverallConfidence(newPasswordField, usernameField),
+    };
+    if (mode === 'password-change') {
+      form.currentPasswordField = currentPasswordField ?? null;
+      form.confirmPasswordField = confirmPasswordField ?? null;
+    } else if (mode === 'signup') {
+      form.confirmPasswordField = confirmPasswordField ?? null;
+    }
+    forms.push(form);
   }
 
   // Step 4: Sort by overall confidence
