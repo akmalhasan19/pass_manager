@@ -41,6 +41,7 @@ import {
   VaultExternalChangeInfo,
   UnlockThrottleStatus,
   ItemDuplicateOptions,
+  ExportScope,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -279,6 +280,7 @@ export interface ElectronExportAPI {
   exportData(
     format: 'encrypted-json' | 'json-plain' | 'csv',
     exportPassphrase?: string,
+    scope?: ExportScope,
   ): Promise<IpcResult<{ filePath: string }>>;
   onProgress(callback: (progress: { percent: number; phase: string }) => void): void;
   removeProgressListener(): void;

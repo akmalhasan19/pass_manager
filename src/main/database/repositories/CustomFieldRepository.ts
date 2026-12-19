@@ -44,6 +44,34 @@ export class CustomFieldRepository {
   }
 
   /**
+   * Mengambil seluruh custom field dengan `field_type` tertentu (mis. 'date' atau 'text')
+   * dalam satu query terparameterisasi tanpa N+1, diurutkan per item lalu urutan tampil.
+   * Field bertipe 'hidden' tidak pernah diambil oleh caller audit (v0.9.0 Fase 1).
+   * Mengembalikan `[]` secara aman bila `fieldTypes` kosong (tanpa query SQL invalid).
+   */
+  getAllByFieldTypes(fieldTypes: readonly CustomFieldType[]): CustomField[] {
+    if (fieldTypes.length === 0) return [];
+
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    const placeholders = fieldTypes.map(() => '?').join(', ');
+    const stmt = db.prepare(
+      `SELECT * FROM item_custom_fields WHERE field_type IN (${placeholders}) ORDER BY item_id ASC, sort_order ASC, created_at ASC`,
+    );
+    stmt.bind([...fieldTypes]);
+
+    const fields: CustomField[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as Record<string, unknown>;
+      fields.push(this.rowToCustomField(row));
+    }
+
+    stmt.free();
+    return fields;
+  }
+
+  /**
    * Atomically synchronizes an item's custom fields with the given list in
    * a single transaction: rows whose ids are absent from `fields` are
    * deleted, rows with a matching id are updated, and the rest are inserted

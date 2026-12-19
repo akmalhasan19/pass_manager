@@ -28,6 +28,7 @@ export const CUSTOM_FIELD_PRESETS: readonly CustomFieldPreset[] = [
       { label: 'Client ID', fieldType: 'text' },
       { label: 'API Secret', fieldType: 'hidden' },
       { label: 'Endpoint URL', fieldType: 'url' },
+      { label: 'Expiry Date', fieldType: 'date' },
     ],
   },
   {
@@ -36,7 +37,7 @@ export const CUSTOM_FIELD_PRESETS: readonly CustomFieldPreset[] = [
     fields: [
       { label: 'Cardholder Name', fieldType: 'text' },
       { label: 'Card Number', fieldType: 'hidden' },
-      { label: 'Expiry Date', fieldType: 'text' },
+      { label: 'Expiry Date', fieldType: 'date' },
       { label: 'CVV / PIN', fieldType: 'hidden' },
     ],
   },

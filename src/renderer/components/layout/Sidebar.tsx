@@ -11,6 +11,8 @@ import type { Folder, TagWithCount } from '../../../shared/types';
 import TreeNode from '../ui/TreeNode';
 import VaultSwitcher from './VaultSwitcher';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import ExportDialog from '../import-export/ExportDialog';
+import { useAuthStore } from '../../stores/authStore';
 
 /** Standard tag color palette (hex only; validated by the backend). */
 const TAG_COLORS = [
@@ -90,9 +92,14 @@ export default function Sidebar(): React.ReactElement {
     loadFavorites,
     loadItemsByTag,
   } = useItemStore();
+  const activeVaultName = useAuthStore((state) => state.activeVaultName);
   const { t } = useTranslation();
   const { showSuccess, showError } = useToast();
 
+  const [exportFolderTarget, setExportFolderTarget] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [newFolderParentId, setNewFolderParentId] = useState<string | null>(null);
@@ -473,6 +480,10 @@ export default function Sidebar(): React.ReactElement {
     [handleNewFolder],
   );
 
+  const handleExportFolder = useCallback((folderId: string, folderName: string) => {
+    setExportFolderTarget({ id: folderId, name: folderName });
+  }, []);
+
   const handleDragStart = useCallback((e: React.DragEvent, folderId: string) => {
     e.dataTransfer.setData(
       'application/x-securepass-drag',
@@ -620,6 +631,7 @@ export default function Sidebar(): React.ReactElement {
                 onRename={handleRename}
                 onDelete={handleDelete}
                 onNewSubfolder={handleNewSubfolder}
+                onExportFolder={handleExportFolder}
                 onEmojiChange={handleEmojiChange}
                 onDragStart={handleDragStart}
                 onDragOver={handleDragOver}
@@ -996,6 +1008,21 @@ export default function Sidebar(): React.ReactElement {
             {t('tags.manage.delete')}
           </button>
         </div>
+      )}
+
+      {exportFolderTarget && (
+        <ExportDialog
+          isOpen={true}
+          onClose={() => setExportFolderTarget(null)}
+          lockedFormat="encrypted-json"
+          scope={{
+            type: 'folder',
+            folderId: exportFolderTarget.id,
+            includeSubfolders: true,
+          }}
+          scopeLabel={t('export.scope.folder', { name: exportFolderTarget.name })}
+          activeVaultName={activeVaultName}
+        />
       )}
 
       <ConfirmDialog

@@ -5,6 +5,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { renderRichText } from '../../utils/richText';
 import { EXPORT_V2 } from '../../../shared/constants';
 import { generatePassphrase } from '../../../shared/passwordGenerator';
+import type { ExportScope } from '../../../shared/types';
 import {
   evaluateStrength,
   getStrengthBarColor,
@@ -20,16 +21,26 @@ interface ExportDialogProps {
   isOpen: boolean;
   onClose: () => void;
   activeVaultName?: string | null;
+  scope?: ExportScope;
+  scopeLabel?: string;
+  lockedFormat?: ExportFormat;
 }
 
 export default function ExportDialog({
   isOpen,
   onClose,
   activeVaultName,
+  scope,
+  scopeLabel,
+  lockedFormat,
 }: ExportDialogProps): React.ReactElement {
   const { t } = useTranslation();
-  const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('encrypted-json');
-  const [step, setStep] = useState<DialogStep>('select-format');
+  const [selectedFormat, setSelectedFormat] = useState<ExportFormat>(
+    lockedFormat ?? 'encrypted-json',
+  );
+  const [step, setStep] = useState<DialogStep>(
+    lockedFormat === 'encrypted-json' ? 'passphrase' : 'select-format',
+  );
   const [errorMessage, setErrorMessage] = useState('');
   const [exportedFilePath, setExportedFilePath] = useState('');
   const [progress, setProgress] = useState({ percent: 0, phase: 'preparing' });
@@ -50,8 +61,8 @@ export default function ExportDialog({
   }, []);
 
   const resetDialog = useCallback(() => {
-    setSelectedFormat('encrypted-json');
-    setStep('select-format');
+    setSelectedFormat(lockedFormat ?? 'encrypted-json');
+    setStep(lockedFormat === 'encrypted-json' ? 'passphrase' : 'select-format');
     setErrorMessage('');
     setExportedFilePath('');
     setProgress({ percent: 0, phase: 'preparing' });
@@ -60,7 +71,7 @@ export default function ExportDialog({
       cleanupRef.current();
       cleanupRef.current = null;
     }
-  }, [clearPassphraseState]);
+  }, [clearPassphraseState, lockedFormat]);
 
   const handleClose = useCallback(() => {
     resetDialog();
@@ -116,7 +127,7 @@ export default function ExportDialog({
           setProgress(p);
         });
 
-        const result = await window.electron.export.exportData(format, passphrase);
+        const result = await window.electron.export.exportData(format, passphrase, scope);
 
         if (cleanupRef.current) {
           cleanupRef.current();
@@ -144,7 +155,7 @@ export default function ExportDialog({
         showError(msg);
       }
     },
-    [showSuccess, showError, t],
+    [showSuccess, showError, t, scope],
   );
 
   const handlePassphraseSubmit = useCallback(
@@ -218,6 +229,11 @@ export default function ExportDialog({
             {activeVaultName && (
               <p className="mt-0.5 text-xs text-surface-400 dark:text-surface-500">
                 {t('export.dialog.sourceVault', { vaultName: activeVaultName })}
+              </p>
+            )}
+            {scopeLabel && (
+              <p className="mt-1.5 inline-flex items-center rounded-full bg-accent-50 px-2.5 py-0.5 text-xs font-medium text-accent-700 dark:bg-accent-900/20 dark:text-accent-300">
+                {scopeLabel}
               </p>
             )}
           </div>
@@ -393,13 +409,15 @@ export default function ExportDialog({
             )}
 
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleBackToFormat}
-                className="notion-button-ghost rounded-lg px-4 py-2 text-sm"
-              >
-                {t('export.warning.cancel')}
-              </button>
+              {lockedFormat !== 'encrypted-json' && (
+                <button
+                  type="button"
+                  onClick={handleBackToFormat}
+                  className="notion-button-ghost rounded-lg px-4 py-2 text-sm"
+                >
+                  {t('export.warning.cancel')}
+                </button>
+              )}
               <button type="submit" className="notion-button-primary rounded-lg px-4 py-2 text-sm">
                 {t('export.passphrase.submit')}
               </button>

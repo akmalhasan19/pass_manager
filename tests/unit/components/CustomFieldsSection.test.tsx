@@ -136,8 +136,9 @@ describe('CustomFieldsSection', () => {
       'Client ID',
       'API Secret',
       'Endpoint URL',
+      'Expiry Date',
     ]);
-    expect(emitted.map((f) => f.fieldType)).toEqual(['text', 'text', 'hidden', 'url']);
+    expect(emitted.map((f) => f.fieldType)).toEqual(['text', 'text', 'hidden', 'url', 'date']);
   });
 
   it('emits edits when a label is typed', async () => {

@@ -5,11 +5,26 @@ import type {
   InsecureUrlEntry,
   DuplicateLoginGroup,
   TwoFactorCoverageSummary,
+  CustomFieldType,
+  ExpirySummary,
+  ExpiringCredentialEntry,
 } from '../../shared/types';
+import { EXPIRY_TRACKING_CONFIG } from '../../shared/constants';
 
 export interface PasswordHealthOptions {
   weakThreshold: number;
   oldDays: number;
+  /** Opsional (v0.9.0): kandidat field tanggal hasil dekripsi sementara untuk deteksi kedaluwarsa. */
+  customDateFields?: DecryptedExpiryFieldInput[];
+  /** Opsional (v0.9.0): waktu acuan epoch ms untuk deteksi kedaluwarsa (default: sekarang). */
+  nowMs?: number;
+}
+
+/** Input kandidat field tanggal terdekripsi sementara untuk deteksi kedaluwarsa (v0.9.0 Fase 1). */
+export interface DecryptedExpiryFieldInput {
+  itemId: string;
+  fieldLabel: string;
+  value: string;
 }
 
 const DEFAULT_OPTIONS: PasswordHealthOptions = {
@@ -214,6 +229,178 @@ export function computeTwoFactorCoverage(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Credential & Secret Expiry Tracking (v0.9.0 Fase 1)
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Kata kunci label non-expiry (pengecualian anti false-positive). */
+const NON_EXPIRY_LABEL_KEYWORDS = [
+  'birth',
+  'dob',
+  'lahir',
+  'created',
+  'dibuat',
+  'issued',
+  'terbit',
+  'start',
+  'mulai',
+  'joined',
+  'registered',
+  'purchased',
+] as const;
+
+/** Kata kunci label expiry eksplisit. */
+const EXPIRY_LABEL_KEYWORDS = [
+  'expir',
+  'valid thru',
+  'valid until',
+  'kadaluarsa',
+  'kedaluwarsa',
+  'berlaku',
+  'renew',
+  'rotation',
+  'rotate',
+  'due date',
+] as const;
+
+function labelIncludesAny(labelLower: string, keywords: readonly string[]): boolean {
+  return keywords.some((keyword) => labelLower.includes(keyword));
+}
+
+/**
+ * Klasifikasi kandidat field kedaluwarsa berdasarkan tipe & label.
+ * Selalu `false` untuk `'hidden'` dan `'url'`. Field `'date'` lolos jika label
+ * cocok kata kunci expiry ATAU tidak cocok kata kunci non-expiry; field
+ * `'text'` hanya lolos jika label cocok kata kunci expiry eksplisit.
+ */
+export function isExpiryFieldCandidate(fieldType: CustomFieldType, label: string): boolean {
+  if (fieldType === 'hidden' || fieldType === 'url') return false;
+  const labelLower = label.toLowerCase();
+  const matchesExpiry = labelIncludesAny(labelLower, EXPIRY_LABEL_KEYWORDS);
+  if (fieldType === 'date') {
+    return matchesExpiry || !labelIncludesAny(labelLower, NON_EXPIRY_LABEL_KEYWORDS);
+  }
+  // 'text': hanya label expiry eksplisit (mis. "Expiry Date" template `card` v0.8.0).
+  return matchesExpiry;
+}
+
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+function toIsoDateString(year: number, month: number, day: number): string {
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return `${year}-${mm}-${dd}`;
+}
+
+/**
+ * Mem-parse nilai tanggal kedaluwarsa menjadi `{ isoDate, utcMs }` (midnight UTC).
+ * Mendukung ISO `YYYY-MM-DD` (validasi kalender nyata, tahun dalam rentang
+ * `MIN_VALID_YEAR..MAX_VALID_YEAR`) dan format kartu `MM/YY`, `MM-YY`,
+ * `MM/YYYY`, `MM-YYYY` (dinormalisasi ke hari terakhir bulan tersebut).
+ * Input kosong/format tidak dikenali → `null`.
+ */
+export function parseExpiryDate(rawValue: string): { isoDate: string; utcMs: number } | null {
+  const value = rawValue.trim();
+  if (!value) return null;
+
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (
+      year < EXPIRY_TRACKING_CONFIG.MIN_VALID_YEAR ||
+      year > EXPIRY_TRACKING_CONFIG.MAX_VALID_YEAR ||
+      !isRealCalendarDate(year, month, day)
+    ) {
+      return null;
+    }
+    return { isoDate: toIsoDateString(year, month, day), utcMs: Date.UTC(year, month - 1, day) };
+  }
+
+  const cardMatch = /^(\d{2})[/-](\d{2}|\d{4})$/.exec(value);
+  if (cardMatch) {
+    const month = Number(cardMatch[1]);
+    const yearPart = cardMatch[2];
+    const year = yearPart.length === 2 ? 2000 + Number(yearPart) : Number(yearPart);
+    if (
+      month < 1 ||
+      month > 12 ||
+      year < EXPIRY_TRACKING_CONFIG.MIN_VALID_YEAR ||
+      year > EXPIRY_TRACKING_CONFIG.MAX_VALID_YEAR
+    ) {
+      return null;
+    }
+    // Kartu berlaku hingga akhir bulan: normalisasi ke hari terakhir bulan tersebut.
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return {
+      isoDate: toIsoDateString(year, month, lastDay),
+      utcMs: Date.UTC(year, month - 1, lastDay),
+    };
+  }
+
+  return null;
+}
+
+/** Normalisasi epoch ms ke UTC midnight. */
+function toUtcMidnightMs(ms: number): number {
+  const date = new Date(ms);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+/**
+ * Mendeteksi kredensial kedaluwarsa / segera kedaluwarsa dari kandidat field
+ * tanggal terdekripsi sementara. Klasifikasi: `expired` (`daysRemaining < 0`)
+ * vs `expiring_soon` (`0..soonDays`). Entries diurutkan deterministik:
+ * `daysRemaining ASC`, lalu `title.localeCompare`.
+ */
+export function detectExpiringCredentials(
+  items: Item[],
+  decryptedDateFields: DecryptedExpiryFieldInput[],
+  options?: { soonDays?: number; nowMs?: number },
+): ExpirySummary {
+  const soonDays = options?.soonDays ?? EXPIRY_TRACKING_CONFIG.SOON_THRESHOLD_DAYS;
+  const todayUtcMs = toUtcMidnightMs(options?.nowMs ?? Date.now());
+  const titleById = new Map<string, string>(items.map((item) => [item.id, item.title]));
+
+  const entries: ExpiringCredentialEntry[] = [];
+  for (const field of decryptedDateFields) {
+    const title = titleById.get(field.itemId);
+    if (title === undefined) continue;
+
+    const parsed = parseExpiryDate(field.value);
+    if (!parsed) continue;
+
+    const daysRemaining = Math.floor((parsed.utcMs - todayUtcMs) / DAY_MS);
+    if (daysRemaining > soonDays) continue;
+
+    entries.push({
+      itemId: field.itemId,
+      title,
+      fieldLabel: field.fieldLabel,
+      expiresOn: parsed.isoDate,
+      daysRemaining,
+      status: daysRemaining < 0 ? 'expired' : 'expiring_soon',
+    });
+  }
+
+  entries.sort((a, b) => a.daysRemaining - b.daysRemaining || a.title.localeCompare(b.title));
+
+  return {
+    expiredCount: entries.filter((entry) => entry.status === 'expired').length,
+    expiringSoonCount: entries.filter((entry) => entry.status === 'expiring_soon').length,
+    entries,
+  };
+}
+
 /**
  * Analyzes the health of all passwords in the vault.
  *
@@ -224,6 +411,7 @@ export function computeTwoFactorCoverage(
  * - **Insecure URLs** (v0.8.0): Password items on explicit public `http://` URLs
  * - **Duplicate logins** (v0.8.0): Same normalized host + username across items
  * - **2FA coverage** (v0.8.0): Share of login items with TOTP configured
+ * - **Expiring credentials** (v0.9.0): Credential & secret expiry dari custom fields tanggal terdekripsi sementara; tidak memengaruhi skor A–F
  *
  * Returns an overall score (A-F) based on the ratio of weak/reused passwords.
  * The A–F formula is intentionally unchanged by the v0.8.0 additions.
@@ -328,5 +516,9 @@ export function analyzeHealth(
     insecureUrls: detectInsecureUrls(items, passwords),
     duplicateLogins: detectDuplicateLogins(items),
     twoFactorCoverage: computeTwoFactorCoverage(items, passwords),
+    // v0.9.0 Fase 1: expiry tracking (aditif — skor A–F tidak berubah).
+    expiringCredentials: detectExpiringCredentials(items, opts.customDateFields ?? [], {
+      nowMs: opts.nowMs,
+    }),
   };
 }

@@ -139,7 +139,14 @@ describe('Fase 3: template quick-create + duplicate flow (integration)', () => {
     expect(template.presetId).toBe('api-key');
     const preset = getCustomFieldPreset(template.presetId!)!;
     const templateFields = buildPresetCustomFields(preset, 0);
-    expect(templateFields).toHaveLength(4);
+    expect(templateFields).toHaveLength(5);
+    expect(templateFields.map((f) => f.label)).toEqual([
+      'Environment',
+      'Client ID',
+      'API Secret',
+      'Endpoint URL',
+      'Expiry Date',
+    ]);
 
     const createResult = await invokeIpc<IpcResult<ItemDecrypted>>(IPC_CHANNELS.ITEM_CREATE, {
       folderId,
@@ -150,7 +157,7 @@ describe('Fase 3: template quick-create + duplicate flow (integration)', () => {
     expect(createResult.success, createResult.error).toBe(true);
     const source = createResult.data!;
     expect(source.emoji).toBe('🔑');
-    expect(source.customFields).toHaveLength(4);
+    expect(source.customFields).toHaveLength(5);
     expect(source.customFields!.every((f) => f.value === '')).toBe(true);
 
     // 2) Fill the custom fields through ITEM_UPDATE.
@@ -181,7 +188,7 @@ describe('Fase 3: template quick-create + duplicate flow (integration)', () => {
     const copy = duplicateResult.data!;
     expect(copy.id).not.toBe(source.id);
     expect(copy.title).toBe('API Key (Copy)');
-    expect(copy.customFields).toHaveLength(4);
+    expect(copy.customFields).toHaveLength(5);
     expect(copy.customFields!.find((f) => f.label === 'API Secret')!.value).toBe('live-secret-123');
     expect(copy.customFields!.find((f) => f.label === 'Client ID')!.value).toBe('client-42');
 

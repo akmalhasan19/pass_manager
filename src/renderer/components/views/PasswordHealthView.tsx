@@ -1,5 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { BreachCheckReport, HealthReport } from '../../../shared/types';
+import type {
+  BreachCheckReport,
+  HealthReport,
+  ExpiringCredentialEntry,
+} from '../../../shared/types';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import ConfirmDialog from '../ui/ConfirmDialog';
@@ -113,6 +117,20 @@ function LoadingSkeleton({ lines = 4 }: LoadingSkeletonProps) {
 }
 
 const CHART_COLORS = ['#22c55e', '#ef4444', '#f59e0b', '#f97316'];
+
+/** Label badge status kedaluwarsa untuk satu entry (v0.9.0 Fase 2). */
+function expiryBadgeLabel(
+  entry: ExpiringCredentialEntry,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (entry.daysRemaining < 0) {
+    return t('health.expiry.expiredDaysAgo', { days: Math.abs(entry.daysRemaining) });
+  }
+  if (entry.daysRemaining === 0) {
+    return t('health.expiry.expiresToday');
+  }
+  return t('health.expiry.expiresInDays', { days: entry.daysRemaining });
+}
 
 function Gobtn({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
@@ -262,6 +280,13 @@ export default function PasswordHealthView({
   // v0.8.0 Fase 2 (older main-process payloads may omit these fields).
   const insecureUrls = report.insecureUrls ?? [];
   const duplicateLogins = report.duplicateLogins ?? [];
+  // v0.9.0 Fase 2 (older main-process payloads may omit this field).
+  const expiringCredentials = report.expiringCredentials ?? {
+    expiredCount: 0,
+    expiringSoonCount: 0,
+    entries: [],
+  };
+  const expiringTotal = expiringCredentials.expiredCount + expiringCredentials.expiringSoonCount;
   const twoFactorCoverage = report.twoFactorCoverage ?? {
     totalLoginItems: 0,
     withTwoFactor: 0,
@@ -472,7 +497,7 @@ export default function PasswordHealthView({
         <h3 className="text-sm font-medium text-surface-700 dark:text-surface-300">
           {t('health.hygiene.title')}
         </h3>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <div className="mb-1 flex items-center justify-between text-xs text-surface-500 dark:text-surface-400">
               <span>{t('health.twoFactor.coverage')}</span>
@@ -516,6 +541,35 @@ export default function PasswordHealthView({
               </div>
               <div className="text-xs text-surface-500 dark:text-surface-400">
                 {t('health.duplicateLogins.count')}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg ${
+                expiringCredentials.expiredCount > 0
+                  ? 'bg-red-100 dark:bg-red-900/40'
+                  : expiringCredentials.expiringSoonCount > 0
+                    ? 'bg-amber-100 dark:bg-amber-900/40'
+                    : 'bg-surface-100 dark:bg-surface-800'
+              }`}
+            >
+              ⏰
+            </div>
+            <div>
+              <div
+                className={`text-xl font-semibold tabular-nums ${
+                  expiringCredentials.expiredCount > 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : expiringCredentials.expiringSoonCount > 0
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-surface-900 dark:text-white'
+                }`}
+              >
+                {expiringTotal}
+              </div>
+              <div className="text-xs text-surface-500 dark:text-surface-400">
+                {t('health.expiry.count')}
               </div>
             </div>
           </div>
@@ -773,6 +827,44 @@ export default function PasswordHealthView({
           </p>
         )}
       </div>
+
+      {expiringCredentials.entries.length > 0 && (
+        <div className="notion-card p-4">
+          <h3 className="mb-3 text-sm font-medium text-surface-700 dark:text-surface-300">
+            {t('health.expiry.title')}
+          </h3>
+          <div className="space-y-1">
+            {expiringCredentials.entries.map((entry) => (
+              <div
+                key={`${entry.itemId}:${entry.fieldLabel}:${entry.expiresOn}`}
+                className="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-800/50"
+                onClick={() => goToItem(entry.itemId)}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-surface-900 dark:text-white">
+                    {entry.title}
+                  </div>
+                  <div className="truncate text-xs text-surface-400 dark:text-surface-500">
+                    {entry.fieldLabel} · {entry.expiresOn}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
+                      entry.status === 'expired'
+                        ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                        : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                    }`}
+                  >
+                    {expiryBadgeLabel(entry, t)}
+                  </span>
+                  <Gobtn onClick={() => goToItem(entry.itemId)} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         isOpen={showBreachConfirm}

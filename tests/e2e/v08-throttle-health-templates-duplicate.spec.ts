@@ -224,14 +224,20 @@ test.describe('v0.8.0 E2E: Unlock Throttling, Password Health Audit, Templates &
     // Item opens in read mode; switch to edit mode to inspect the fields.
     await ctx.page.getByRole('button', { name: 'Edit', exact: true }).click();
 
-    // All four api-key preset fields are present in the edit form.
+    // All five api-key preset fields (v0.9.0 added Expiry Date) are present in the edit form.
     const labelInputs = ctx.page.locator('input[aria-label="Label"]');
-    await expect(labelInputs).toHaveCount(4, { timeout: 10000 });
+    await expect(labelInputs).toHaveCount(5, { timeout: 10000 });
     const labels: string[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       labels.push(await labelInputs.nth(i).inputValue());
     }
-    expect(labels).toEqual(['Environment', 'Client ID', 'API Secret', 'Endpoint URL']);
+    expect(labels).toEqual([
+      'Environment',
+      'Client ID',
+      'API Secret',
+      'Endpoint URL',
+      'Expiry Date',
+    ]);
 
     // The emoji from the template is applied.
     const templateItem = await ctx.page.evaluate(async () => {
@@ -246,7 +252,7 @@ test.describe('v0.8.0 E2E: Unlock Throttling, Password Health Audit, Templates &
       const electron = (window as unknown as { electron: PageElectron }).electron;
       return (await electron.items.getById(itemId)).data;
     }, templateItem!.id);
-    expect(templateDetail?.customFields).toHaveLength(4);
+    expect(templateDetail?.customFields).toHaveLength(5);
 
     // Fill a value, save, and attach a tag so duplication has data to copy.
     const sourceId = templateItem!.id;
@@ -277,7 +283,7 @@ test.describe('v0.8.0 E2E: Unlock Throttling, Password Health Audit, Templates &
       const electron = (window as unknown as { electron: PageElectron }).electron;
       return (await electron.items.getById(itemId)).data;
     }, copy!.id);
-    expect(copyDetail?.customFields).toHaveLength(4);
+    expect(copyDetail?.customFields).toHaveLength(5);
     expect(copyDetail?.customFields!.find((f) => f.label === 'API Secret')?.value).toBe(
       'sk-live-e2e-secret',
     );

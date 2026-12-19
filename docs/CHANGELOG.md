@@ -10,6 +10,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Credential & Secret Expiry Tracking + Scoped .spm v2 Export (v0.9.0)
+
+- **Credential & secret expiry tracking (zero migration, schema stays v6)**:
+  - `passwordHealth.ts` gains `isExpiryFieldCandidate(fieldType, label)`, `parseExpiryDate(rawValue)`, and `detectExpiringCredentials(items, decryptedDateFields, options?)`. Dates accept ISO `YYYY-MM-DD` (real calendar dates only, years 1970-2100) and card formats `MM/YY`, `MM-YY`, `MM/YYYY`, `MM-YYYY` (normalised to the last day of the month). Classification uses UTC-midnight normalisation: `expired` when days remaining < 0, `expiring_soon` within `soonDays` (default 30), deterministic sort by days remaining then title.
+  - Candidate filtering never selects `hidden` or `url` fields and only accepts `text` fields whose label carries an explicit expiry keyword; non-expiry labels (`birth`, `created`, `issued`, `start`, etc.) are excluded.
+  - `health:analyze` (`healthHandlers.ts`) reads only `date`/`text` rows via `customFieldRepo.getAllByFieldTypes(['date', 'text'])`, filters candidates before decryption, and wipes decrypted buffers/strings with `secureClear`/`secureClearString` in `finally` blocks. `HealthReport` gains the additive field `expiringCredentials: ExpirySummary`; the existing A-F score formula is unchanged.
+  - Preset custom fields: `api-key` now includes `{ label: 'Expiry Date', fieldType: 'date' }` after `Endpoint URL`, and `card`'s `Expiry Date` changes from `text` to `date`.
+  - UI: `HomeView` shows an expiry alert banner with a "Review Health" action; `PasswordHealthView` adds a Vault Hygiene *Expiring Credentials* card and an *Expiring & Expired Credentials* section with per-item status badges and "Go to Item" navigation.
+- **Scoped / selective `.spm` v2 export (zero new IPC channels)**:
+  - `exportHandlers.ts` adds `ExportScope` handling via `validateExportScope()`, `resolveExportScope()`, and `sanitizeExportSlug()`. Scopes: `all` (unchanged full-vault behaviour), `items` (selected item IDs, deduplicated, capped at `SCOPED_EXPORT_CONFIG.MAX_SELECTED_ITEMS`), and `folder` (cycle-safe subtree with optional subfolders).
+  - Referential closure only: containing folders are re-rooted with `parentId: null`, only tags referenced by exported items are included, and `readAllAttachmentsV2()` skips `.enc` files outside the scope without reading or decrypting them. Empty scopes are rejected before the save dialog; default filenames include a sanitised scope slug (e.g. `...-selected-3-items-...` or `...-folder-devops-...`).
+  - Payload stays compatible with `export-v2.schema.json` (formatVersion 2, `EXPORT_V2`); zero metadata leakage verified by round-trip tests.
+  - UI: `BulkActionBar` adds an **Export (.spm)** action; `TreeNode`/`Sidebar` add an **Export Folder (.spm)** context-menu action. `ExportDialog` accepts `scope`, `scopeLabel`, and `lockedFormat`, opens directly on the passphrase step when locked to `encrypted-json`, shows a scope badge, and forwards `scope` to `exportData(format, passphrase, scope)`. All new i18n keys have 100% EN/ID parity.
+- **Tests & verification**:
+  - Unit: `tests/unit/crypto/passwordHealth.test.ts` (expiry parsing, boundaries, exclusions, hidden-field ignore, score stability), `tests/unit/utils/itemTemplates.test.ts`, `tests/unit/import-export/scopedExport.test.ts` (items/folder scopes, subfolders, cycle guard, re-rooting, zero leakage, Ajv validation), and `localeParity.test.ts`.
+  - Integration: `tests/integration/expiryTrackingFlow.test.ts` and `tests/integration/scopedExportCrossVaultRoundTrip.test.ts` (selective export from Vault A and import into Vault B preserving TOTP, custom fields, tags, and attachments).
+  - E2E: `tests/e2e/v09-expiry-tracking-and-scoped-export.spec.ts` (API Key expiry banner/health navigation, multi-select export dialog and cross-vault import, folder context-menu export dialog).
+  - Quality gate: `typecheck`, `lint`, `format:check`, full unit/integration suite, and full E2E suite pass. No new dependencies, no new IPC channels, schema remains v6.
+
 #### Unlock Brute-Force Throttling, Expanded Password Health Audit, Item Duplication & Quick-Create Templates (v0.8.0)
 
 - **Unlock brute-force throttling (exponential backoff, main process)**:

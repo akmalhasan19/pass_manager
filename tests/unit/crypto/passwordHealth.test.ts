@@ -5,6 +5,9 @@ import {
   detectInsecureUrls,
   detectDuplicateLogins,
   computeTwoFactorCoverage,
+  isExpiryFieldCandidate,
+  parseExpiryDate,
+  detectExpiringCredentials,
 } from '../../../src/main/crypto/passwordHealth';
 import type { Item } from '../../../src/shared/types';
 
@@ -761,5 +764,198 @@ describe('computeTwoFactorCoverage (v0.8.0)', () => {
     expect(report.twoFactorCoverage.coveragePercent).toBe(0);
     expect(report.twoFactorCoverage.favoritesWithoutTwoFactor).toHaveLength(1);
     expect(report.score).toBe('A');
+  });
+});
+
+// --- v0.9.0 Fase 5: Credential & Secret Expiry Tracking ---
+
+const fixedNowMs = Date.UTC(2026, 11, 19, 15, 30, 0); // 2026-12-19
+
+function isoDayOffset(days: number, baseMs = fixedNowMs): string {
+  return new Date(baseMs + days * oneDayMs).toISOString().slice(0, 10);
+}
+
+describe('parseExpiryDate (v0.9.0)', () => {
+  it('parses ISO YYYY-MM-DD into isoDate + UTC midnight', () => {
+    expect(parseExpiryDate('2026-12-19')).toEqual({
+      isoDate: '2026-12-19',
+      utcMs: Date.UTC(2026, 11, 19),
+    });
+    expect(parseExpiryDate('  2027-01-05  ')?.isoDate).toBe('2027-01-05');
+  });
+
+  it('parses card formats MM/YY, MM-YY, MM/YYYY and MM-YYYY to the last day of the month', () => {
+    expect(parseExpiryDate('08/27')).toEqual({
+      isoDate: '2027-08-31',
+      utcMs: Date.UTC(2027, 7, 31),
+    });
+    expect(parseExpiryDate('08-27')?.isoDate).toBe('2027-08-31');
+    expect(parseExpiryDate('08/2027')?.isoDate).toBe('2027-08-31');
+    expect(parseExpiryDate('08-2027')?.isoDate).toBe('2027-08-31');
+    // February leap-year edge (2028 is a leap year).
+    expect(parseExpiryDate('02/28')?.isoDate).toBe('2028-02-29');
+    expect(parseExpiryDate('12/26')?.isoDate).toBe('2026-12-31');
+  });
+
+  it('rejects invalid calendar dates, out-of-range years and malformed input', () => {
+    expect(parseExpiryDate('2026-02-31')).toBeNull();
+    expect(parseExpiryDate('2026-13-01')).toBeNull();
+    expect(parseExpiryDate('2026-00-10')).toBeNull();
+    expect(parseExpiryDate('1969-12-31')).toBeNull();
+    expect(parseExpiryDate('2101-01-01')).toBeNull();
+    expect(parseExpiryDate('13/27')).toBeNull();
+    expect(parseExpiryDate('00/27')).toBeNull();
+    expect(parseExpiryDate('')).toBeNull();
+    expect(parseExpiryDate('   ')).toBeNull();
+    expect(parseExpiryDate('next week')).toBeNull();
+  });
+});
+
+describe('isExpiryFieldCandidate (v0.9.0)', () => {
+  it('always rejects hidden and url fields, even with an expiry-like label', () => {
+    expect(isExpiryFieldCandidate('hidden', 'Expiry Date')).toBe(false);
+    expect(isExpiryFieldCandidate('hidden', 'Token Expiration')).toBe(false);
+    expect(isExpiryFieldCandidate('url', 'Valid Until')).toBe(false);
+  });
+
+  it('accepts date fields unless their label matches a non-expiry keyword', () => {
+    expect(isExpiryFieldCandidate('date', 'Expiry Date')).toBe(true);
+    expect(isExpiryFieldCandidate('date', 'SSL Renewal')).toBe(true);
+    expect(isExpiryFieldCandidate('date', 'Contract End')).toBe(true);
+    expect(isExpiryFieldCandidate('date', 'Birth Date')).toBe(false);
+    expect(isExpiryFieldCandidate('date', 'Issued Date')).toBe(false);
+    expect(isExpiryFieldCandidate('date', 'Tanggal Lahir')).toBe(false);
+    expect(isExpiryFieldCandidate('date', 'Created At')).toBe(false);
+  });
+
+  it('accepts text fields only when the label explicitly matches an expiry keyword', () => {
+    expect(isExpiryFieldCandidate('text', 'Expiry Date')).toBe(true);
+    expect(isExpiryFieldCandidate('text', 'Token Expiration')).toBe(true);
+    expect(isExpiryFieldCandidate('text', 'Valid Until')).toBe(true);
+    expect(isExpiryFieldCandidate('text', 'Kadaluarsa')).toBe(true);
+    expect(isExpiryFieldCandidate('text', 'Rotation Due Date')).toBe(true);
+    expect(isExpiryFieldCandidate('text', 'Recovery Email')).toBe(false);
+    expect(isExpiryFieldCandidate('text', 'Birth Date')).toBe(false);
+  });
+});
+
+describe('detectExpiringCredentials (v0.9.0)', () => {
+  const items = [
+    makeItem('expired', 'Old API Key', fixedNowMs),
+    makeItem('today', 'Today Token', fixedNowMs),
+    makeItem('soon', 'Soon Cert', fixedNowMs),
+    makeItem('edge30', 'Edge Thirty', fixedNowMs),
+    makeItem('future31', 'Healthy Cert', fixedNowMs),
+    makeItem('invalid', 'Bad Date', fixedNowMs),
+  ];
+
+  it('classifies expired vs expiring soon, ignores >30 days and sorts deterministically', () => {
+    const summary = detectExpiringCredentials(
+      items,
+      [
+        { itemId: 'expired', fieldLabel: 'Expiry Date', value: isoDayOffset(-10) },
+        { itemId: 'today', fieldLabel: 'Expiry Date', value: isoDayOffset(0) },
+        { itemId: 'soon', fieldLabel: 'Expiry Date', value: isoDayOffset(10) },
+        { itemId: 'edge30', fieldLabel: 'Valid Until', value: isoDayOffset(30) },
+        { itemId: 'future31', fieldLabel: 'Expiry Date', value: isoDayOffset(31) },
+        { itemId: 'invalid', fieldLabel: 'Expiry Date', value: '2026-02-31' },
+      ],
+      { nowMs: fixedNowMs },
+    );
+
+    expect(summary.expiredCount).toBe(1);
+    expect(summary.expiringSoonCount).toBe(3);
+    expect(summary.entries.map((entry) => entry.itemId)).toEqual([
+      'expired',
+      'today',
+      'soon',
+      'edge30',
+    ]);
+    expect(summary.entries.map((entry) => entry.daysRemaining)).toEqual([-10, 0, 10, 30]);
+    expect(summary.entries[0]).toMatchObject({
+      title: 'Old API Key',
+      fieldLabel: 'Expiry Date',
+      expiresOn: isoDayOffset(-10),
+      status: 'expired',
+    });
+    expect(summary.entries[1].status).toBe('expiring_soon');
+    expect(summary.entries[3].fieldLabel).toBe('Valid Until');
+  });
+
+  it('normalizes nowMs to UTC midnight and accepts card MM/YYYY values', () => {
+    // 2026-12-31 23:59:59 UTC normalizes to 2026-12-31 00:00:00 UTC, so
+    // 2027-01-31 is exactly 31 days away (not 30 when time-of-day is kept).
+    const summary = detectExpiringCredentials(
+      [makeItem('card', 'Credit Card', fixedNowMs)],
+      [{ itemId: 'card', fieldLabel: 'Expiry Date', value: '01/2027' }],
+      { nowMs: Date.UTC(2026, 11, 31, 23, 59, 59), soonDays: 31 },
+    );
+
+    expect(summary.entries).toHaveLength(1);
+    expect(summary.entries[0].expiresOn).toBe('2027-01-31');
+    expect(summary.entries[0].daysRemaining).toBe(31);
+    expect(summary.expiringSoonCount).toBe(1);
+    expect(summary.expiredCount).toBe(0);
+
+    // With the default 30-day window the same date is healthy (not listed).
+    const healthy = detectExpiringCredentials(
+      [makeItem('card', 'Credit Card', fixedNowMs)],
+      [{ itemId: 'card', fieldLabel: 'Expiry Date', value: '01/2027' }],
+      { nowMs: Date.UTC(2026, 11, 31, 23, 59, 59) },
+    );
+    expect(healthy.entries).toEqual([]);
+  });
+
+  it('uses title.localeCompare as tie-breaker for equal daysRemaining', () => {
+    const tieItems = [makeItem('b', 'Beta', fixedNowMs), makeItem('a', 'Alpha', fixedNowMs)];
+    const summary = detectExpiringCredentials(
+      tieItems,
+      [
+        { itemId: 'b', fieldLabel: 'Expiry Date', value: isoDayOffset(5) },
+        { itemId: 'a', fieldLabel: 'Expiry Date', value: isoDayOffset(5) },
+      ],
+      { nowMs: fixedNowMs },
+    );
+
+    expect(summary.entries.map((entry) => entry.title)).toEqual(['Alpha', 'Beta']);
+  });
+
+  it('ignores field entries for unknown items and respects a custom soonDays', () => {
+    const summary = detectExpiringCredentials(
+      [makeItem('1', 'Known', fixedNowMs)],
+      [
+        { itemId: 'missing', fieldLabel: 'Expiry Date', value: isoDayOffset(1) },
+        { itemId: '1', fieldLabel: 'Expiry Date', value: isoDayOffset(20) },
+      ],
+      { nowMs: fixedNowMs, soonDays: 10 },
+    );
+
+    expect(summary.entries).toEqual([]);
+    expect(summary.expiredCount).toBe(0);
+    expect(summary.expiringSoonCount).toBe(0);
+  });
+});
+
+describe('analyzeHealth expiry integration (v0.9.0)', () => {
+  it('returns expiringCredentials additively without changing the A–F score', () => {
+    const items = [makeItem('1', 'Expired Key', fixedNowMs)];
+    const report = analyzeHealth(items, new Map([['1', strongPw]]), {
+      nowMs: fixedNowMs,
+      customDateFields: [{ itemId: '1', fieldLabel: 'Expiry Date', value: isoDayOffset(-5) }],
+    });
+
+    expect(report.score).toBe('A');
+    expect(report.expiringCredentials.expiredCount).toBe(1);
+    expect(report.expiringCredentials.entries[0].status).toBe('expired');
+    expect(report.expiringCredentials.entries[0].daysRemaining).toBe(-5);
+  });
+
+  it('returns an empty expiringCredentials summary when no date fields are provided', () => {
+    const report = analyzeHealth([makeItem('1', 'Safe', now)], new Map([['1', strongPw]]));
+    expect(report.expiringCredentials).toEqual({
+      expiredCount: 0,
+      expiringSoonCount: 0,
+      entries: [],
+    });
   });
 });

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import MoveItemModal from './MoveItemModal';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import ExportDialog from '../import-export/ExportDialog';
 import { useItemStore } from '../../stores/itemStore';
+import { useAuthStore } from '../../stores/authStore';
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { Tag } from '../../../shared/types';
@@ -34,12 +36,14 @@ export default function BulkActionBar({
   const bulkAttachTag = useItemStore((state) => state.bulkAttachTag);
   const bulkDetachTag = useItemStore((state) => state.bulkDetachTag);
   const bulkToggleFavorite = useItemStore((state) => state.bulkToggleFavorite);
+  const activeVaultName = useAuthStore((state) => state.activeVaultName);
   const { showSuccess, showError } = useToast();
   const { t } = useTranslation();
 
   const [moveOpen, setMoveOpen] = useState(false);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [tags, setTags] = useState<Tag[]>([]);
   const [isWorking, setIsWorking] = useState(false);
 
@@ -237,6 +241,15 @@ export default function BulkActionBar({
 
           <button
             type="button"
+            className="notion-button-ghost flex h-8 items-center gap-1.5 px-2.5 text-xs"
+            disabled={isWorking}
+            onClick={() => setExportOpen(true)}
+          >
+            {t('bulk.export')}
+          </button>
+
+          <button
+            type="button"
             className="notion-button-ghost flex h-8 items-center gap-1.5 px-2.5 text-xs text-danger-600 hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-500/10"
             disabled={isWorking}
             onClick={() => setConfirmDeleteOpen(true)}
@@ -257,6 +270,15 @@ export default function BulkActionBar({
           }}
         />
       )}
+
+      <ExportDialog
+        isOpen={exportOpen}
+        onClose={() => setExportOpen(false)}
+        lockedFormat="encrypted-json"
+        scope={{ type: 'items', itemIds: selectedIds }}
+        scopeLabel={t('export.scope.selectedItems', { count })}
+        activeVaultName={activeVaultName}
+      />
 
       <ConfirmDialog
         isOpen={confirmDeleteOpen}

@@ -6,6 +6,23 @@ import FolderView from '../../../src/renderer/components/views/FolderView';
 import { useItemStore } from '../../../src/renderer/stores/itemStore';
 import type { FolderFilterState, Item } from '../../../shared/types';
 
+// uiStore reads matchMedia at module init; jsdom does not provide it.
+vi.hoisted(() => {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+});
+
 const EMPTY_FILTER: FolderFilterState = {
   query: '',
   onlyWithOtp: false,

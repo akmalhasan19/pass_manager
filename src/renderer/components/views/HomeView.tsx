@@ -152,7 +152,12 @@ export default function HomeView(): React.ReactElement {
   const backupStale =
     snapshotsLoaded &&
     !snapshots.some((snapshot) => Date.now() - snapshot.createdAt <= SEVEN_DAYS_MS);
-  const hasBannerAlerts = !bannerDismissed && (recoveryMissing || healthLow || backupStale);
+  // v0.9.0 Fase 2: peringatan kedaluwarsa dari state health yang dimuat paralel.
+  const expiredCount = health?.expiringCredentials?.expiredCount ?? 0;
+  const expiringSoonCount = health?.expiringCredentials?.expiringSoonCount ?? 0;
+  const hasExpiringCredentials = expiredCount > 0 || expiringSoonCount > 0;
+  const hasBannerAlerts =
+    !bannerDismissed && (recoveryMissing || healthLow || backupStale || hasExpiringCredentials);
 
   const handleDismissBanner = useCallback(() => {
     setBannerDismissed(true);
@@ -379,6 +384,24 @@ export default function HomeView(): React.ReactElement {
                       onClick={() => setActiveView('health')}
                     >
                       {t('home.banner.healthAction')}
+                    </button>
+                  </div>
+                )}
+                {hasExpiringCredentials && (
+                  <div className="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-200">
+                    <span aria-hidden="true">⏰</span>
+                    <span>
+                      {t('home.banner.expiringCredentials', {
+                        expired: expiredCount,
+                        expiringSoon: expiringSoonCount,
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      className="notion-button-primary h-7 px-2.5 text-xs"
+                      onClick={() => setActiveView('health')}
+                    >
+                      {t('home.banner.expiringCredentialsAction')}
                     </button>
                   </div>
                 )}

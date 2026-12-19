@@ -18,10 +18,14 @@ import {
   type EncryptedExportFile,
   type EncryptedExportFileV2,
   type ExportDataRequest,
+  type ExportScope,
   type KdfParams,
   type PlainTextExportItemRich,
+  type Folder,
+  type Item,
 } from '../../shared/types';
-import { APP_NAME, APP_VERSION, EXPORT_V2 } from '../../shared/constants';
+import { APP_NAME, APP_VERSION, EXPORT_V2, SCOPED_EXPORT_CONFIG } from '../../shared/constants';
+import { assertValidId } from '../../shared/sqlSafety';
 import { logger } from '../../shared/logger';
 import {
   isDatabaseOpen,
@@ -272,11 +276,21 @@ export function buildEncryptedPayload(vaultContext?: ActiveVaultContext | null):
   };
 }
 
-function buildPlainTextItems(): PlainTextExportItemRich[] {
+function getScopedItemsForPlainText(scope?: ExportScope): Item[] {
+  if (!scope || scope.type === 'all') return itemRepo.getAll();
+  return resolveExportScope(
+    scope,
+    folderRepo.getFlatList(),
+    loadAllItemsWithTags(),
+    loadAllExportTags(),
+  ).items;
+}
+
+function buildPlainTextItems(scope?: ExportScope): PlainTextExportItemRich[] {
   const key = getMasterKey();
   if (!key) return [];
 
-  const allItems = itemRepo.getAll();
+  const allItems = getScopedItemsForPlainText(scope);
   const folders = folderRepo.getFlatList();
   const folderMap = new Map(folders.map((f) => [f.id, f.name]));
 
@@ -316,7 +330,7 @@ function buildPlainTextItems(): PlainTextExportItemRich[] {
   });
 }
 
-function buildPlainTextItemsForCsv(): Array<{
+function buildPlainTextItemsForCsv(scope?: ExportScope): Array<{
   title: string;
   username: string;
   password: string;
@@ -327,7 +341,7 @@ function buildPlainTextItemsForCsv(): Array<{
   const key = getMasterKey();
   if (!key) return [];
 
-  const allItems = itemRepo.getAll();
+  const allItems = getScopedItemsForPlainText(scope);
 
   return allItems.map((item) => {
     let passwordBuf: Buffer | null = null;
@@ -412,6 +426,281 @@ export function validateExportPassphrase(passphrase: unknown): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Scoped / selective `.spm` v2 export (v0.9.0)
+// ---------------------------------------------------------------------------
+
+export interface ResolvedExportScope {
+  folders: ExportFolder[];
+  items: Item[];
+  tags: ExportTag[];
+  /** Set itemId untuk menyaring attachment yang relevan saja. */
+  itemIdSet: Set<string>;
+  /** Set folderId untuk menyaring attachment level folder (jika ada). */
+  folderIdSet: Set<string>;
+  /** Slug aman untuk nama file default save dialog. */
+  fileNameSlug: string;
+}
+
+export type ExportScopeValidationResult =
+  | { valid: true; scope: ExportScope }
+  | { valid: false; error: string };
+
+/** Sanitasi segmen nama file: hanya `a-z`, `0-9`, dan `-`. */
+export function sanitizeExportSlug(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Validates and normalizes an export scope. Deduplicates `itemIds` and
+ * enforces `SCOPED_EXPORT_CONFIG.MAX_SELECTED_ITEMS`.
+ */
+export function validateExportScope(scope?: ExportScope): ExportScopeValidationResult {
+  if (scope === undefined) {
+    return { valid: true, scope: { type: 'all' } };
+  }
+  if (scope === null || typeof scope !== 'object') {
+    return { valid: false, error: 'Invalid export scope.' };
+  }
+
+  switch (scope.type) {
+    case 'all':
+      return { valid: true, scope: { type: 'all' } };
+    case 'items': {
+      const rawIds = (scope as { itemIds?: unknown }).itemIds;
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        return { valid: false, error: 'No items selected for export.' };
+      }
+      if (rawIds.length > SCOPED_EXPORT_CONFIG.MAX_SELECTED_ITEMS) {
+        return {
+          valid: false,
+          error: `Cannot export more than ${SCOPED_EXPORT_CONFIG.MAX_SELECTED_ITEMS} items at once.`,
+        };
+      }
+      const uniqueIds: string[] = [];
+      const seen = new Set<string>();
+      try {
+        for (const raw of rawIds) {
+          if (typeof raw !== 'string') {
+            return { valid: false, error: 'Invalid item ID.' };
+          }
+          assertValidId(raw, 'item');
+          if (!seen.has(raw)) {
+            seen.add(raw);
+            uniqueIds.push(raw);
+          }
+        }
+      } catch (error) {
+        return {
+          valid: false,
+          error: error instanceof Error ? error.message : 'Invalid item ID.',
+        };
+      }
+      return { valid: true, scope: { type: 'items', itemIds: uniqueIds } };
+    }
+    case 'folder': {
+      const folderId = (scope as { folderId?: unknown }).folderId;
+      if (typeof folderId !== 'string') {
+        return { valid: false, error: 'Invalid folder ID.' };
+      }
+      try {
+        assertValidId(folderId, 'folder');
+      } catch (error) {
+        return {
+          valid: false,
+          error: error instanceof Error ? error.message : 'Invalid folder ID.',
+        };
+      }
+      const includeSubfolders = (scope as { includeSubfolders?: unknown }).includeSubfolders;
+      if (includeSubfolders !== undefined && typeof includeSubfolders !== 'boolean') {
+        return { valid: false, error: 'Invalid export scope.' };
+      }
+      return {
+        valid: true,
+        scope: {
+          type: 'folder',
+          folderId,
+          includeSubfolders: includeSubfolders !== false,
+        },
+      };
+    }
+    default:
+      return { valid: false, error: 'Invalid export scope.' };
+  }
+}
+
+function toExportFolder(folder: Folder, parentId: string | null = folder.parentId): ExportFolder {
+  return {
+    id: folder.id,
+    parentId,
+    name: folder.name,
+    emoji: folder.emoji,
+    coverImage: folder.coverImage,
+    createdAt: folder.createdAt,
+    updatedAt: folder.updatedAt,
+    sortOrder: folder.sortOrder,
+  };
+}
+
+function getItemTagIds(item: Item): string[] {
+  return (item.tags ?? []).map((tag) => tag.id);
+}
+
+/**
+ * Pure scope resolver with strict referential closure for folders, tags,
+ * and attachments. Throws an `Error` with a user-facing message when the
+ * scope selects nothing or references a missing folder.
+ */
+export function resolveExportScope(
+  scope: ExportScope | undefined,
+  allFolders: Folder[],
+  allItems: Item[],
+  allTags: ExportTag[],
+): ResolvedExportScope {
+  const normalized: ExportScope = scope ?? { type: 'all' };
+
+  if (normalized.type === 'all') {
+    return {
+      folders: allFolders.map((f) => toExportFolder(f)),
+      items: allItems,
+      tags: allTags,
+      itemIdSet: new Set(allItems.map((item) => item.id)),
+      folderIdSet: new Set(allFolders.map((folder) => folder.id)),
+      fileNameSlug: '',
+    };
+  }
+
+  if (normalized.type === 'items') {
+    const requestedSet = new Set(normalized.itemIds);
+    const selectedItems = allItems.filter((item) => requestedSet.has(item.id));
+    if (selectedItems.length === 0) {
+      throw new Error('No matching items found to export.');
+    }
+
+    // Folder closure minimal: only folders directly containing selected items.
+    // Folders whose parent is outside the exported set are re-rooted.
+    const folderById = new Map(allFolders.map((folder) => [folder.id, folder]));
+    const selectedFolderIds = new Set<string>();
+    for (const item of selectedItems) {
+      if (folderById.has(item.folderId)) selectedFolderIds.add(item.folderId);
+    }
+    const folders = allFolders
+      .filter((folder) => selectedFolderIds.has(folder.id))
+      .map((folder) =>
+        toExportFolder(
+          folder,
+          folder.parentId && selectedFolderIds.has(folder.parentId) ? folder.parentId : null,
+        ),
+      );
+
+    const referencedTagIds = new Set<string>();
+    for (const item of selectedItems) {
+      for (const tagId of getItemTagIds(item)) referencedTagIds.add(tagId);
+    }
+    const tags = allTags.filter((tag) => referencedTagIds.has(tag.id));
+
+    const fileNameSlug =
+      selectedItems.length === 1
+        ? sanitizeExportSlug(selectedItems[0].title) || 'item'
+        : `selected-${selectedItems.length}-items`;
+
+    return {
+      folders,
+      items: selectedItems,
+      tags,
+      itemIdSet: new Set(selectedItems.map((item) => item.id)),
+      folderIdSet: new Set(folders.map((folder) => folder.id)),
+      fileNameSlug,
+    };
+  }
+
+  if (normalized.type === 'folder') {
+    const target = allFolders.find((folder) => folder.id === normalized.folderId);
+    if (!target) {
+      throw new Error('Folder not found.');
+    }
+
+    const includeSubfolders = normalized.includeSubfolders !== false;
+    const exportedFolderIds = new Set<string>([target.id]);
+
+    if (includeSubfolders) {
+      const childrenByParent = new Map<string, Folder[]>();
+      for (const folder of allFolders) {
+        if (!folder.parentId) continue;
+        const children = childrenByParent.get(folder.parentId);
+        if (children) {
+          children.push(folder);
+        } else {
+          childrenByParent.set(folder.parentId, [folder]);
+        }
+      }
+      // BFS cycle-safe traversal guarded by `visited`.
+      const visited = new Set<string>([target.id]);
+      const queue: string[] = [target.id];
+      while (queue.length > 0) {
+        const currentId = queue.shift() as string;
+        for (const child of childrenByParent.get(currentId) ?? []) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          exportedFolderIds.add(child.id);
+          queue.push(child.id);
+        }
+      }
+    }
+
+    const exportedItems = allItems.filter((item) => exportedFolderIds.has(item.folderId));
+    if (exportedItems.length === 0) {
+      throw new Error('Selected folder has no items to export.');
+    }
+
+    // Re-root the target folder; internal subfolders keep their parentId.
+    const folders = allFolders
+      .filter((folder) => exportedFolderIds.has(folder.id))
+      .map((folder) => toExportFolder(folder, folder.id === target.id ? null : folder.parentId));
+
+    const referencedTagIds = new Set<string>();
+    for (const item of exportedItems) {
+      for (const tagId of getItemTagIds(item)) referencedTagIds.add(tagId);
+    }
+    const tags = allTags.filter((tag) => referencedTagIds.has(tag.id));
+
+    const folderSlug = sanitizeExportSlug(target.name);
+    const fileNameSlug = folderSlug ? `folder-${folderSlug}` : 'folder';
+
+    return {
+      folders,
+      items: exportedItems,
+      tags,
+      itemIdSet: new Set(exportedItems.map((item) => item.id)),
+      folderIdSet: new Set(folders.map((folder) => folder.id)),
+      fileNameSlug,
+    };
+  }
+
+  throw new Error('Invalid export scope.');
+}
+
+function loadAllItemsWithTags(): Item[] {
+  return itemRepo.getAll().map((item) => ({
+    ...item,
+    tags: tagRepo.getByItem(item.id),
+  }));
+}
+
+function loadAllExportTags(): ExportTag[] {
+  return tagRepo.getAll().map(
+    (tag): ExportTag => ({
+      id: tag.id,
+      name: tag.name,
+      color: tag.color,
+    }),
+  );
+}
+
 /**
  * Decrypts a vault-encrypted blob into a transient plaintext string.
  * The ciphertext copy is wiped immediately after use. Throws on failure so
@@ -435,7 +724,11 @@ function decryptBlobToString(blob: ArrayBuffer | null, key: Buffer, what: string
  * be re-encrypted under the single export key. Files that no longer exist on
  * disk are skipped (and logged) instead of aborting the whole export.
  */
-function readAllAttachmentsV2(vaultId: string | null, key: Buffer): ExportAttachmentV2[] {
+function readAllAttachmentsV2(
+  vaultId: string | null,
+  key: Buffer,
+  filter?: { itemIds?: Set<string>; folderIds?: Set<string> },
+): ExportAttachmentV2[] {
   const db = getDatabase();
   if (!db) return [];
 
@@ -445,6 +738,18 @@ function readAllAttachmentsV2(vaultId: string | null, key: Buffer): ExportAttach
   try {
     while (stmt.step()) {
       const row = stmt.getAsObject() as Record<string, unknown>;
+      if (filter) {
+        const itemId = (row.item_id as string) ?? null;
+        const folderId = (row.folder_id as string) ?? null;
+        const matchesItem =
+          itemId !== null && filter.itemIds !== undefined && filter.itemIds.has(itemId);
+        const matchesFolder =
+          folderId !== null && filter.folderIds !== undefined && filter.folderIds.has(folderId);
+        if (!matchesItem && !matchesFolder) {
+          // Out-of-scope attachment: never read or decrypt from disk.
+          continue;
+        }
+      }
       const storagePath = row.storage_path as string;
       let fileBuffer: Buffer | null = null;
       let rawData: Buffer | null = null;
@@ -490,22 +795,18 @@ function readAllAttachmentsV2(vaultId: string | null, key: Buffer): ExportAttach
 export function buildPortableExportPayload(
   vaultContext: ActiveVaultContext | null | undefined,
   masterKey: Buffer,
+  scope?: ExportScope,
 ): ExportPayloadV2 {
-  const folders = folderRepo.getFlatList().map(
-    (f): ExportFolder => ({
-      id: f.id,
-      parentId: f.parentId,
-      name: f.name,
-      emoji: f.emoji,
-      coverImage: f.coverImage,
-      createdAt: f.createdAt,
-      updatedAt: f.updatedAt,
-      sortOrder: f.sortOrder,
-    }),
+  const resolved = resolveExportScope(
+    scope,
+    folderRepo.getFlatList(),
+    loadAllItemsWithTags(),
+    loadAllExportTags(),
   );
+  const folders = resolved.folders;
 
-  const items = itemRepo.getAll().map((item): ExportItemV2 => {
-    const tagIds = tagRepo.getByItem(item.id).map((t) => t.id);
+  const items = resolved.items.map((item): ExportItemV2 => {
+    const tagIds = getItemTagIds(item);
     const password = decryptBlobToString(item.passwordEncrypted, masterKey, 'password');
     const notes = decryptBlobToString(item.notesEncrypted, masterKey, 'notes');
     const otpSecret = decryptBlobToString(item.otpSecretEncrypted, masterKey, 'OTP secret');
@@ -553,15 +854,20 @@ export function buildPortableExportPayload(
     };
   });
 
-  const tags = tagRepo.getAll().map(
-    (t): ExportTag => ({
-      id: t.id,
-      name: t.name,
-      color: t.color,
-    }),
-  );
+  const tags = resolved.tags;
 
-  const attachments = readAllAttachmentsV2(vaultContext?.vaultId ?? null, masterKey);
+  const attachmentFilter =
+    scope === undefined || scope.type === 'all'
+      ? undefined
+      : scope.type === 'items'
+        ? { itemIds: resolved.itemIdSet }
+        : { itemIds: resolved.itemIdSet, folderIds: resolved.folderIdSet };
+
+  const attachments = readAllAttachmentsV2(
+    vaultContext?.vaultId ?? null,
+    masterKey,
+    attachmentFilter,
+  );
 
   return {
     formatVersion: EXPORT_V2.FORMAT_VERSION,
@@ -688,7 +994,33 @@ export function registerExportHandlers(): void {
           exportPassphrase = request.exportPassphrase;
         }
 
+        const scopeValidation = validateExportScope(request.scope);
+        if (!scopeValidation.valid) {
+          return { success: false, error: scopeValidation.error };
+        }
+        const exportScope = scopeValidation.scope;
+
         const vaultCtx = getActiveVaultContext();
+
+        // Pre-flight scope resolution BEFORE asking for a destination file so
+        // empty selections / missing folders fail fast without a save dialog.
+        let fileNameSlug = '';
+        if (exportScope.type !== 'all') {
+          try {
+            const preflight = resolveExportScope(
+              exportScope,
+              folderRepo.getFlatList(),
+              loadAllItemsWithTags(),
+              loadAllExportTags(),
+            );
+            fileNameSlug = preflight.fileNameSlug;
+          } catch (error) {
+            return {
+              success: false,
+              error: error instanceof Error ? error.message : 'Invalid export scope.',
+            };
+          }
+        }
 
         const win =
           BrowserWindow.getFocusedWindow() ??
@@ -702,10 +1034,12 @@ export function registerExportHandlers(): void {
           return { success: false, error: 'No active window.' };
         }
 
-        const vaultSuffix = vaultCtx
-          ? `-${vaultCtx.vaultName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
-          : '';
-        const defaultFileName = `securepass-export${vaultSuffix}-${new Date().toISOString().slice(0, 10)}${getExportExtension(format)}`;
+        const vaultSlug = vaultCtx ? sanitizeExportSlug(vaultCtx.vaultName) : '';
+        const fileNameParts = ['securepass-export'];
+        if (vaultSlug) fileNameParts.push(vaultSlug);
+        if (fileNameSlug) fileNameParts.push(fileNameSlug);
+        fileNameParts.push(new Date().toISOString().slice(0, 10));
+        const defaultFileName = `${fileNameParts.join('-')}${getExportExtension(format)}`;
         const result = await dialog.showSaveDialog(win, {
           defaultPath: defaultFileName,
           filters: [getExportFileFilter(format)],
@@ -726,7 +1060,7 @@ export function registerExportHandlers(): void {
         switch (format) {
           case 'encrypted-json': {
             sendProgress(10, 'reading-data');
-            const payload = buildPortableExportPayload(vaultCtx, key);
+            const payload = buildPortableExportPayload(vaultCtx, key, exportScope);
             sendProgress(40, 'encrypting');
             const encryptedFile = await serializeEncryptedExportV2(
               payload,
@@ -739,7 +1073,7 @@ export function registerExportHandlers(): void {
           }
           case 'json-plain': {
             sendProgress(10, 'reading-data');
-            const items = buildPlainTextItems();
+            const items = buildPlainTextItems(exportScope);
             sendProgress(50, 'serializing');
             const fileContent = itemsToJsonPlain(items);
             sendProgress(70, 'writing');
@@ -749,7 +1083,7 @@ export function registerExportHandlers(): void {
           }
           case 'csv': {
             sendProgress(10, 'reading-data');
-            const items = buildPlainTextItemsForCsv();
+            const items = buildPlainTextItemsForCsv(exportScope);
             sendProgress(50, 'serializing');
             const fileContent = itemsToCsv(items);
             sendProgress(70, 'writing');

@@ -418,6 +418,44 @@ settings, with repository search as fallback for pre-index states.
   Regenerate, Copy, and Fill Active Password Field.
 - `MainAppPage` listens for `vault:itemsChanged` and refreshes stores.
 
+## Expiry Tracking & Scoped .spm v2 Export (v0.9.0)
+
+### Credential & Secret Expiry Tracking
+
+- `src/main/crypto/passwordHealth.ts` exposes `isExpiryFieldCandidate()`,
+  `parseExpiryDate()`, and `detectExpiringCredentials()`; `analyzeHealth()`
+  accepts optional decrypted date fields and returns the additive
+  `HealthReport.expiringCredentials` summary without altering the A-F score.
+- `src/main/ipc/healthHandlers.ts` fetches candidates with
+  `customFieldRepo.getAllByFieldTypes(['date', 'text'])`, so `hidden` rows are
+  never selected or decrypted. Candidate filtering runs before decryption and
+  all transient plaintext is wiped with `secureClear` / `secureClearString`
+  inside `finally` blocks.
+- Parsing supports ISO `YYYY-MM-DD` and card formats (`MM/YY`, `MM-YY`,
+  `MM/YYYY`, `MM-YYYY`), normalised to UTC midnight; the 30-day threshold lives
+  in `EXPIRY_TRACKING_CONFIG`.
+- Presets `api-key` and `card` carry `Expiry Date` as a `date` custom field.
+  `HomeView` surfaces an expiry banner and `PasswordHealthView` lists expiring
+  and expired credentials with navigation to the item.
+
+### Scoped / Selective `.spm` v2 Export
+
+- `src/main/ipc/exportHandlers.ts` interprets optional `ExportScope`
+  (`all`, `items`, `folder`) through `validateExportScope()`,
+  `resolveExportScope()`, and `sanitizeExportSlug()`. `items` is capped by
+  `SCOPED_EXPORT_CONFIG.MAX_SELECTED_ITEMS`, `folder` walks the subtree
+  cycle-safely, and containing folders are re-rooted with `parentId: null`.
+- Only tags referenced by exported items are emitted, and
+  `readAllAttachmentsV2()` skips attachments outside scope so no out-of-scope
+  file is read or decrypted. The payload remains `export-v2.schema.json`
+  compatible; empty scopes fail before the save dialog opens.
+- Renderer: `BulkActionBar` exports selected items, `TreeNode`/`Sidebar` export
+  a folder, and `ExportDialog` supports `scope`, `scopeLabel`, and
+  `lockedFormat="encrypted-json"` (starts at the passphrase step with a scope
+  badge and forwards `scope` to `exportData`).
+- No schema migration (schema stays v6), no new IPC channels, no new
+  dependencies.
+
 ## Build Pipeline
 
 ```
@@ -458,7 +496,8 @@ tests/
 │   ├── core-ux-lifecycle   # Tray close/quit, attachment preview + lock purge, DnD move, filters, passphrase
 │   ├── totp-integration    # OTP config, generation, privacy, QR modal/import, stability
 │   ├── v05-portable-bulk-home # Bulk move, HomeView shortcuts, QuickFind tag routing
-│   └── v06-export-migration-i18n-import # EN/ID persistence, Chrome/Firefox CSV import, .spm v2 cross-vault TOTP round-trip
+│   ├── v06-export-migration-i18n-import # EN/ID persistence, Chrome/Firefox CSV import, .spm v2 cross-vault TOTP round-trip
+│   └── v09-expiry-tracking-and-scoped-export # Expiry banner/health, scoped .spm v2 export + cross-vault import, folder context menu
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation

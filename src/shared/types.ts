@@ -497,6 +497,34 @@ export interface HealthReport {
   insecureUrls: InsecureUrlEntry[];
   duplicateLogins: DuplicateLoginGroup[];
   twoFactorCoverage: TwoFactorCoverageSummary;
+  // Tambahan v0.9.0 (aditif — skor A–F tidak berubah):
+  expiringCredentials: ExpirySummary;
+}
+
+// --- Fitur 1: Credential & Secret Expiry Tracking (v0.9.0) ---
+
+export type ExpiryStatus = 'expired' | 'expiring_soon';
+
+export interface ExpiringCredentialEntry {
+  itemId: string;
+  title: string;
+  /** Label custom field yang memicu deteksi, mis. "Expiry Date" atau "Token Expiration". */
+  fieldLabel: string;
+  /** Tanggal kedaluwarsa ternormalisasi dalam format ISO `YYYY-MM-DD`. */
+  expiresOn: string;
+  /**
+   * Selisih hari relatif terhadap hari ini (midnight UTC yang konsisten):
+   * `< 0` berarti sudah lewat (expired), `0` berarti hari ini, `1..30` berarti segera kedaluwarsa.
+   */
+  daysRemaining: number;
+  status: ExpiryStatus;
+}
+
+export interface ExpirySummary {
+  expiredCount: number;
+  expiringSoonCount: number;
+  /** Diurutkan: paling lama kedaluwarsa terlebih dulu, lalu yang paling dekat jatuh tempo. */
+  entries: ExpiringCredentialEntry[];
 }
 
 // --- Fitur 3: Item Duplication (v0.8.0) ---
@@ -698,10 +726,19 @@ export interface EncryptedExportFileV2 extends EncryptedExportFile {
   aad: string;
 }
 
+// --- Fitur 2: Scoped / Selective .spm v2 Export (v0.9.0) ---
+
+export type ExportScope =
+  | { type: 'all' }
+  | { type: 'items'; itemIds: string[] }
+  | { type: 'folder'; folderId: string; includeSubfolders?: boolean };
+
 export interface ExportDataRequest {
   format: 'encrypted-json' | 'json-plain' | 'csv';
   /** Wajib saat format === 'encrypted-json' untuk menghasilkan .spm v2 portabel. */
   exportPassphrase?: string;
+  /** Opsional. Jika tidak diisi, default `{ type: 'all' }` (100% backward-compatible). */
+  scope?: ExportScope;
 }
 
 export interface ExportInspectResult {

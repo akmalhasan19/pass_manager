@@ -251,3 +251,23 @@ export const PASSPHRASE_DEFAULTS = {
   DEFAULT_CAPITALIZE: true,
   DEFAULT_INCLUDE_NUMBER: true,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Credential & Secret Expiry Tracking + Scoped .spm v2 Export (v0.9.0)
+// ---------------------------------------------------------------------------
+
+/** Konfigurasi pelacakan kedaluwarsa kredensial & secret (v0.9.0). */
+export const EXPIRY_TRACKING_CONFIG = {
+  /** Jumlah hari menjelang tanggal kedaluwarsa untuk ditandai sebagai "expiring_soon". */
+  SOON_THRESHOLD_DAYS: 30,
+  /** Tahun terendah yang diterima parser tanggal kedaluwarsa (mencegah anomali parsing). */
+  MIN_VALID_YEAR: 1970,
+  /** Tahun tertinggi yang diterima parser tanggal kedaluwarsa. */
+  MAX_VALID_YEAR: 2100,
+} as const;
+
+/** Konfigurasi scoped / selective `.spm` v2 export (v0.9.0). */
+export const SCOPED_EXPORT_CONFIG = {
+  /** Batas wajar item terpilih pada mode scope 'items' untuk mencegah payload IPC abnormal. */
+  MAX_SELECTED_ITEMS: 5_000,
+} as const;

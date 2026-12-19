@@ -17,6 +17,7 @@ interface TreeNodeProps {
   onRename: (id: string, newName: string) => Promise<boolean>;
   onDelete: (id: string) => void;
   onNewSubfolder: (parentId: string) => void;
+  onExportFolder?: (folderId: string, folderName: string) => void;
   onEmojiChange?: (id: string, emoji: string) => void;
   onDragStart: (e: React.DragEvent, folderId: string) => void;
   onDragOver: (e: React.DragEvent, folderId: string) => void;
@@ -35,6 +36,7 @@ export default function TreeNode({
   onRename,
   onDelete,
   onNewSubfolder,
+  onExportFolder,
   onEmojiChange,
   onDragStart,
   onDragOver,
@@ -262,6 +264,7 @@ export default function TreeNode({
                 onRename={onRename}
                 onDelete={onDelete}
                 onNewSubfolder={onNewSubfolder}
+                onExportFolder={onExportFolder}
                 onEmojiChange={onEmojiChange}
                 onDragStart={onDragStart}
                 onDragOver={onDragOver}
@@ -328,6 +331,29 @@ export default function TreeNode({
             Rename
           </button>
           <div className="my-1 h-px bg-surface-200 dark:bg-surface-700" />
+          <button
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-100 dark:text-surface-300 dark:hover:bg-surface-700"
+            onClick={() => {
+              setShowContextMenu(false);
+              onExportFolder?.(folder.id, folder.name);
+            }}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-4 w-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+              />
+            </svg>
+            {t('folder.exportFolder')}
+          </button>
           <button
             className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-danger-600 transition-colors hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-500/10"
             onClick={() => {

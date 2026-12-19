@@ -8,6 +8,7 @@ import type {
   ConvertToPortableInput,
   VaultExternalChangeInfo,
   ItemDuplicateOptions,
+  ExportScope,
 } from '../shared/types';
 
 const api = {
@@ -37,8 +38,11 @@ const api = {
   },
 
   export: {
-    exportData: (format: 'encrypted-json' | 'json-plain' | 'csv', exportPassphrase?: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.EXPORT_DATA, { format, exportPassphrase }),
+    exportData: (
+      format: 'encrypted-json' | 'json-plain' | 'csv',
+      exportPassphrase?: string,
+      scope?: ExportScope,
+    ) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_DATA, { format, exportPassphrase, scope }),
     onProgress: (callback: (progress: { percent: number; phase: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.EXPORT_PROGRESS, (_event, progress) => callback(progress)),
     removeProgressListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.EXPORT_PROGRESS),
