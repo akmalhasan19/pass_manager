@@ -39,6 +39,8 @@ export enum HostRequestType {
   SEARCH_ITEMS = 'SEARCH_ITEMS',
   UPDATE_EXTENSION_SETTINGS = 'UPDATE_EXTENSION_SETTINGS',
   FOCUS_APP = 'FOCUS_APP',
+  LIST_CARDS = 'LIST_CARDS',
+  GET_CARD_DETAILS = 'GET_CARD_DETAILS',
 }
 
 /** Messages sent from the Electron host TO the browser extension. */
@@ -53,6 +55,8 @@ export enum ExtensionResponseType {
   SEARCH_ITEMS_RESPONSE = 'SEARCH_ITEMS_RESPONSE',
   EXTENSION_SETTINGS_RESPONSE = 'EXTENSION_SETTINGS_RESPONSE',
   FOCUS_APP_RESPONSE = 'FOCUS_APP_RESPONSE',
+  CARDS_LIST_RESPONSE = 'CARDS_LIST_RESPONSE',
+  CARD_DETAILS_RESPONSE = 'CARD_DETAILS_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
 }
@@ -216,6 +220,44 @@ export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
     defaultItemClickAction: 'autofill' | 'copy-password' | 'copy-username';
     autoCopyTotpOnAutofill?: boolean;
   };
+}
+
+/**
+ * Card brand detected locally from the card number IIN (Fase 3).
+ */
+export type CardBrand = 'visa' | 'mastercard' | 'amex' | 'jcb' | 'discover' | 'generic';
+
+/**
+ * Metadata-only projection of a vault item that holds credit-card custom
+ * fields. Deliberately excludes the full card number and CVV.
+ */
+export interface CardSummaryMetadata {
+  itemId: string;
+  title: string;
+  cardholderName: string;
+  brand: CardBrand;
+  /** Hanya 4 digit terakhir (mis. "4242"), atau "" jika nomor kartu kosong. */
+  last4: string;
+  /** Format tampilan aman "MM/YY" (mis. "08/28"). */
+  expiryDisplay: string;
+  isFavorite: boolean;
+}
+
+/**
+ * Request metadata-only card summaries (Fase 3).
+ */
+export interface ListCardsRequest extends ProtocolMessage {
+  type: HostRequestType.LIST_CARDS;
+}
+
+/**
+ * Request full card details after an explicit user click (Fase 3).
+ * pageUrl must be https: (or http://localhost/127.0.0.1 for local dev).
+ */
+export interface GetCardDetailsRequest extends ProtocolMessage {
+  type: HostRequestType.GET_CARD_DETAILS;
+  itemId: string;
+  pageUrl: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +427,30 @@ export interface FocusAppResponse extends ProtocolMessage {
 }
 
 /**
+ * Response to LIST_CARDS containing metadata-only card summaries.
+ */
+export interface CardsListResponse extends ProtocolMessage {
+  type: ExtensionResponseType.CARDS_LIST_RESPONSE;
+  cards: CardSummaryMetadata[];
+}
+
+/**
+ * Response to GET_CARD_DETAILS containing the card fields decrypted
+ * transiently in the main process (sent only over the encrypted session).
+ */
+export interface CardDetailsResponse extends ProtocolMessage {
+  type: ExtensionResponseType.CARD_DETAILS_RESPONSE;
+  itemId: string;
+  cardholderName: string;
+  cardNumber: string;
+  expMonth: string;
+  expYear: string;
+  cvv: string;
+  brand: CardBrand;
+  expiryDisplay: string;
+}
+
+/**
  * Generic error response from the host.
  */
 export interface ErrorResponse extends ProtocolMessage {
@@ -470,6 +536,10 @@ export enum ErrorCode {
 
   /** The encrypted message could not be decrypted or verified. */
   DECRYPTION_FAILED = 'DECRYPTION_FAILED',
+  PAIRING_REQUIRED = 'PAIRING_REQUIRED',
+  PAIRING_REJECTED = 'PAIRING_REJECTED',
+  PAIRING_TIMEOUT = 'PAIRING_TIMEOUT',
+  CARD_NOT_FOUND = 'CARD_NOT_FOUND',
 }
 
 // ---------------------------------------------------------------------------
@@ -486,7 +556,9 @@ export type HostRequest =
   | UpdateItemRequest
   | SearchItemsRequest
   | UpdateExtensionSettingsRequest
-  | FocusAppRequest;
+  | FocusAppRequest
+  | ListCardsRequest
+  | GetCardDetailsRequest;
 
 /** All response message types that can be sent from the host to the extension. */
 export type ExtensionResponse =
@@ -500,6 +572,8 @@ export type ExtensionResponse =
   | SearchItemsResponse
   | ExtensionSettingsResponse
   | FocusAppResponse
+  | CardsListResponse
+  | CardDetailsResponse
   | HostShutdownResponse
   | ErrorResponse;
 
@@ -550,6 +624,14 @@ export function isUpdateExtensionSettingsRequest(
 
 export function isFocusAppRequest(msg: HostRequest): msg is FocusAppRequest {
   return msg.type === HostRequestType.FOCUS_APP;
+}
+
+export function isListCardsRequest(msg: HostRequest): msg is ListCardsRequest {
+  return msg.type === HostRequestType.LIST_CARDS;
+}
+
+export function isGetCardDetailsRequest(msg: HostRequest): msg is GetCardDetailsRequest {
+  return msg.type === HostRequestType.GET_CARD_DETAILS;
 }
 
 export function isExtensionResponse(msg: ProtocolAnyMessage): msg is ExtensionResponse {
@@ -604,6 +686,14 @@ export function isFocusAppResponse(msg: ExtensionResponse): msg is FocusAppRespo
 
 export function isErrorResponse(msg: ExtensionResponse): msg is ErrorResponse {
   return msg.type === ExtensionResponseType.ERROR;
+}
+
+export function isCardsListResponse(msg: ExtensionResponse): msg is CardsListResponse {
+  return msg.type === ExtensionResponseType.CARDS_LIST_RESPONSE;
+}
+
+export function isCardDetailsResponse(msg: ExtensionResponse): msg is CardDetailsResponse {
+  return msg.type === ExtensionResponseType.CARD_DETAILS_RESPONSE;
 }
 
 export function isHostShutdownResponse(msg: ExtensionResponse): msg is HostShutdownResponse {

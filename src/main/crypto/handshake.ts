@@ -149,6 +149,25 @@ export function deriveSharedKey(ecdh: ECDH, peerPublicKeyBase64: string): Buffer
   return okm;
 }
 
+/** HKDF info string for deriving the envelope HMAC key from the ECDH shared key. */
+export const SESSION_SIGNING_INFO = 'SecurePass Manager v1 Session Signing Key';
+
+/**
+ * Derive a 32-byte HMAC signing key from the ECDH-derived AES shared key.
+ *
+ * Both host and browser extension apply the same HKDF-SHA256 expansion so
+ * encrypted envelopes are mutually verifiable without transmitting the key.
+ */
+export function deriveSessionSigningKey(sharedKey: Buffer): Buffer {
+  const prk = createHmac('sha256', HKDF_SALT).update(sharedKey).digest();
+  const infoBuffer = Buffer.from(SESSION_SIGNING_INFO, 'utf-8');
+  const okm = createHmac('sha256', prk)
+    .update(Buffer.concat([infoBuffer, Buffer.from([0x01])]))
+    .digest();
+  secureClear(prk);
+  return okm;
+}
+
 // ---------------------------------------------------------------------------
 // Session Token Management
 // ---------------------------------------------------------------------------

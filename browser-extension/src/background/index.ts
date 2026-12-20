@@ -25,7 +25,11 @@ import {
   currentTimestamp,
 } from '../shared/crypto';
 import { NativePort } from '../shared/native-messaging';
-import { WebSocketTransport, type WsConnectionStatus } from '../shared/websocket-transport';
+import {
+  WebSocketTransport,
+  type WsConnectionStatus,
+  type WsPairingState,
+} from '../shared/websocket-transport';
 import {
   setIconState,
   setBadgeCount,
@@ -72,6 +76,9 @@ import {
   type UpdateExtensionSettingsRequest,
   type FocusAppRequest,
   type MatchingItemsResponse,
+  type ListCardsRequest,
+  type GetCardDetailsRequest,
+  type CardDetailsResponse,
 } from '../shared/protocol';
 
 // ---------------------------------------------------------------------------
@@ -94,6 +101,9 @@ const RATE_LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   [HostRequestType.LOCK_VAULT]: { maxRequests: 3, windowMs: 60_000 },
   [HostRequestType.UPDATE_EXTENSION_SETTINGS]: { maxRequests: 5, windowMs: 60_000 },
   [HostRequestType.FOCUS_APP]: { maxRequests: 10, windowMs: 60_000 },
+  [HostRequestType.LIST_CARDS]: { maxRequests: 10, windowMs: 60_000 },
+  [HostRequestType.GET_CARD_DETAILS]: { maxRequests: 10, windowMs: 60_000 },
+  FILL_CARD: { maxRequests: 10, windowMs: 60_000 },
 };
 
 // ---------------------------------------------------------------------------
@@ -152,6 +162,37 @@ const session: SessionState = {
 
 let nativePort: NativePort | null = null;
 let wsTransport: WebSocketTransport | null = null;
+
+// ---------------------------------------------------------------------------
+// Transient pairing state (RAM + chrome.storage.session, broadcast to popup)
+// ---------------------------------------------------------------------------
+
+const PAIRING_SESSION_STORAGE_KEY = 'pairingState';
+let activePairing: WsPairingState | null = null;
+
+function setPairingState(next: WsPairingState | null): void {
+  activePairing = next;
+  try {
+    if (next) {
+      void chrome.storage.session.set({ [PAIRING_SESSION_STORAGE_KEY]: next });
+    } else {
+      void chrome.storage.session.remove(PAIRING_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Session storage may be unavailable; RAM state still works.
+  }
+  try {
+    const maybePromise = chrome.runtime.sendMessage({
+      action: 'pairingStateChanged',
+      pairing: next,
+    }) as unknown;
+    if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+      (maybePromise as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // No popup listening is expected and harmless.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Transport management
@@ -232,17 +273,39 @@ async function tryWebSocketFallback(): Promise<void> {
 
   wsTransport = new WebSocketTransport({
     onConnect: () => {
-      // WebSocket transport doesn't need ECDH handshake — JWT auth is built-in
-      // The session is established via the WebSocket connection itself
-      performWsHandshake();
+      // Transport completed WS_HELLO → (pairing) → encrypted ECDH handshake.
+      if (!wsTransport) return;
+      setPairingState(null);
+      session.aesKey = null;
+      session.hmacKey = null;
+      session.hmacKeyBase64 = '';
+      session.privateKey = null;
+      session.sessionId = wsTransport.activeSessionId;
+      session.sessionToken = wsTransport.activeSessionToken;
+      session.handshakeComplete = true;
+
+      setSessionCredentials(
+        wsTransport.activeSessionToken,
+        wsTransport.activeSessionId,
+      ).catch(() => {});
+
+      setIconState('unlocked');
+      scheduleTokenRefresh();
     },
     onDisconnect: (error) => {
       console.warn('[SecurePass] WebSocket transport disconnected:', error);
+      setPairingState(null);
       resetSession();
       // Try reconnecting after a delay
       setTimeout(() => {
         tryWebSocketFallback();
       }, 3000);
+    },
+    onPairingPending: (pairing) => {
+      setPairingState(pairing);
+    },
+    onPairingResolved: () => {
+      setPairingState(null);
     },
     onMessage: (message) => {
       handleHostMessage(message);
@@ -251,7 +314,9 @@ async function tryWebSocketFallback(): Promise<void> {
       console.error('[SecurePass] WebSocket transport error:', error);
     },
     onStatusChange: (status: WsConnectionStatus) => {
-      if (status === 'error' || status === 'disconnected') {
+      if (status === 'pairing') {
+        setConnecting();
+      } else if (status === 'error' || status === 'disconnected') {
         setConnecting();
       } else if (status === 'connected') {
         setIconState('unlocked');
@@ -287,6 +352,7 @@ function resetSession(): void {
   session.aesKey = null;
   session.hmacKey = null;
   session.privateKey = null;
+  setPairingState(null);
 
   // Securely wipe sensitive strings before dropping references
   session.hmacKeyBase64 = secureClearString(session.hmacKeyBase64);
@@ -374,66 +440,6 @@ async function performHandshake(): Promise<void> {
   }
 }
 
-/**
- * Perform a lightweight handshake after WebSocket JWT auth.
- * The WebSocket auth already establishes a session, so we just
- * need to set up our session state for message encryption.
- */
-async function performWsHandshake(): Promise<void> {
-  try {
-    // For WebSocket transport, we still do ECDH key exchange for
-    // end-to-end encryption on top of the WebSocket channel.
-    const keyPair = await generateECDHKeyPair();
-    session.privateKey = keyPair.privateKey;
-
-    const initMessage = createHandshakeInit(keyPair.publicKeyBase64);
-    const response = await wsTransport!.sendRequest<HandshakeCompleteMessage>(
-      initMessage,
-    );
-
-    const parsed = parseHandshakeComplete(response);
-
-    // Derive shared key
-    const aesKey = await deriveSharedKey(
-      session.privateKey,
-      parsed.publicKey,
-    );
-
-    // Generate HMAC key
-    const sessionKeyMaterial = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(parsed.sessionId),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign', 'verify'],
-    );
-    const hmacKeyBits = await crypto.subtle.sign(
-      'HMAC',
-      sessionKeyMaterial,
-      new TextEncoder().encode('session-signing-key'),
-    );
-    const hmacKeyBase64 = arrayBufferToBase64(hmacKeyBits);
-    const hmacKey = await importHMACKey(hmacKeyBase64);
-
-    session.aesKey = aesKey;
-    session.hmacKeyBase64 = hmacKeyBase64;
-    session.hmacKey = hmacKey;
-    session.sessionId = parsed.sessionId;
-    session.sessionToken = parsed.sessionToken;
-    session.handshakeComplete = true;
-
-
-    // Persist session credentials in chrome.storage.session
-    setSessionCredentials(parsed.sessionToken, parsed.sessionId).catch(() => {});
-
-    setIconState('unlocked');
-    scheduleTokenRefresh();
-  } catch (error) {
-    console.error('[SecurePass] WebSocket handshake failed:', error);
-    resetSession();
-  }
-}
-
 function scheduleTokenRefresh(): void {
   if (session.refreshTimer) {
     clearTimeout(session.refreshTimer);
@@ -474,6 +480,8 @@ function scheduleTokenRefresh(): void {
       // Re-handshake on refresh failure
       resetSession();
       if (transportMode === 'websocket') {
+        wsTransport?.disconnect();
+        wsTransport = null;
         tryWebSocketFallback();
       } else {
         connectToHost();
@@ -503,6 +511,17 @@ async function handleHostMessage(message: AnyProtocolMessage): Promise<void> {
 async function sendEncryptedRequest<T extends ExtensionResponse>(
   request: HostRequest,
 ): Promise<T> {
+  // WebSocket mode: the transport owns the session keys and wraps/unwraps
+  // encrypted envelopes (including sessionToken) transparently.
+  if (transportMode === 'websocket') {
+    if (!wsTransport?.isConnected) {
+      throw new Error('No transport available');
+    }
+    return (await wsTransport.sendRequest(
+      request as unknown as AnyProtocolMessage,
+    )) as unknown as T;
+  }
+
   if (!session.handshakeComplete || !session.aesKey || !session.hmacKey) {
     throw new Error('Handshake not complete');
   }
@@ -514,15 +533,11 @@ async function sendEncryptedRequest<T extends ExtensionResponse>(
     request,
   );
 
-  let rawResponse: AnyProtocolMessage;
-
-  if (transportMode === 'websocket' && wsTransport?.isConnected) {
-    rawResponse = await wsTransport.sendRequest<AnyProtocolMessage>(envelope);
-  } else if (nativePort?.isConnected) {
-    rawResponse = await nativePort.sendRequest<AnyProtocolMessage>(envelope);
-  } else {
+  if (!nativePort?.isConnected) {
     throw new Error('No transport available');
   }
+
+  const rawResponse = await nativePort.sendRequest<AnyProtocolMessage>(envelope);
 
   if (
     rawResponse.type === HandshakeMessageType.ENCRYPTED_RESPONSE
@@ -548,11 +563,160 @@ interface UiActionMessage {
     | 'openSettings'
     | 'openAddItem'
     | 'autofillSuccess'
-    | 'scheduleClipboardClear';
+    | 'scheduleClipboardClear'
+    | 'FILL_CARD';
   route?: string;
   prefillUrl?: string;
   prefillTitle?: string;
   seconds?: number;
+  itemId?: string;
+}
+
+interface FillCardActionResult {
+  success: boolean;
+  reason?: string;
+  message?: string;
+}
+
+/** Card autofill is only allowed on active HTTPS tabs (max 2048 chars). */
+function isHttpsTabUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 2048) return false;
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function handleFillCardAction(message: UiActionMessage): Promise<FillCardActionResult> {
+  const itemId = typeof message.itemId === 'string' ? message.itemId : '';
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(itemId)) {
+    return { success: false, reason: 'invalid_request', message: 'Invalid card selection.' };
+  }
+
+  let tab: chrome.tabs.Tab | undefined;
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    tab = tabs[0];
+  } catch {
+    return { success: false, reason: 'no_tab', message: 'No active tab.' };
+  }
+
+  if (!tab?.id || !isHttpsTabUrl(tab.url)) {
+    return {
+      success: false,
+      reason: 'insecure_page',
+      message: 'Card filling is only available on HTTPS checkout pages.',
+    };
+  }
+
+  const tabId = tab.id;
+  const pageUrl = tab.url;
+
+  if (!checkRateLimit(tabId, 'FILL_CARD', RATE_LIMITS.FILL_CARD)) {
+    return {
+      success: false,
+      reason: 'rate_limited',
+      message: 'Too many requests. Please wait a moment and try again.',
+    };
+  }
+
+  if (hostShutdown) {
+    return {
+      success: false,
+      reason: 'host_shutdown',
+      message: 'The SecurePass Manager app has been closed. Please reopen the app to use the extension.',
+    };
+  }
+
+  if (!session.handshakeComplete) {
+    if (!nativePort?.isConnected && !wsTransport?.isConnected) {
+      connectToHost();
+    }
+    return {
+      success: false,
+      reason: 'not_connected',
+      message: 'SecurePass Manager is not connected. Please open the app and unlock your vault.',
+    };
+  }
+
+  const request: GetCardDetailsRequest = {
+    type: HostRequestType.GET_CARD_DETAILS,
+    itemId,
+    pageUrl,
+    requestId: generateRequestId(),
+    timestamp: currentTimestamp(),
+    protocolVersion: PROTOCOL_VERSION,
+  };
+
+  try {
+    const response = await sendEncryptedRequest<ExtensionResponse>(request);
+    if (response.type === ExtensionResponseType.VAULT_LOCKED) {
+      return { success: false, reason: 'vault_locked', message: 'Vault is locked. Unlock in the desktop app.' };
+    }
+    if (response.type === ExtensionResponseType.ERROR) {
+      const err = response as { code?: string; message?: string };
+      return {
+        success: false,
+        reason: err.code || 'error',
+        message: err.message || 'Could not retrieve card details.',
+      };
+    }
+    if (response.type !== ExtensionResponseType.CARD_DETAILS_RESPONSE) {
+      return { success: false, reason: 'error', message: 'Could not retrieve card details.' };
+    }
+
+    const details = response as CardDetailsResponse;
+    let cardholderName = typeof details.cardholderName === 'string' ? details.cardholderName : '';
+    let cardNumber = typeof details.cardNumber === 'string' ? details.cardNumber : '';
+    let expMonth = typeof details.expMonth === 'string' ? details.expMonth : '';
+    let expYear = typeof details.expYear === 'string' ? details.expYear : '';
+    let cvv = typeof details.cvv === 'string' ? details.cvv : '';
+
+    try {
+      const sendResult = (await chrome.tabs.sendMessage(tabId, {
+        action: 'fillCard',
+        cardholderName,
+        cardNumber,
+        expMonth,
+        expYear,
+        cvv,
+      })) as { success?: boolean; reason?: string } | undefined;
+      if (sendResult?.success) {
+        pulseAutofillSuccess();
+        return { success: true };
+      }
+      return {
+        success: false,
+        reason: sendResult?.reason || 'no_form',
+        message: 'No payment form was detected on this page. Use Copy Number / Copy CVV instead.',
+      };
+    } catch {
+      return {
+        success: false,
+        reason: 'no_form',
+        message: 'No payment form was detected on this page. Use Copy Number / Copy CVV instead.',
+      };
+    } finally {
+      // SECURITY: Wipe sensitive card material before leaving scope.
+      cardholderName = secureClearString(cardholderName);
+      cardNumber = secureClearString(cardNumber);
+      expMonth = secureClearString(expMonth);
+      expYear = secureClearString(expYear);
+      cvv = secureClearString(cvv);
+      details.cardholderName = secureClearString(details.cardholderName);
+      details.cardNumber = secureClearString(details.cardNumber);
+      details.expMonth = secureClearString(details.expMonth);
+      details.expYear = secureClearString(details.expYear);
+      details.cvv = secureClearString(details.cvv);
+    }
+  } catch {
+    return {
+      success: false,
+      reason: 'not_connected',
+      message: 'SecurePass Manager is not connected. Please open the app and unlock your vault.',
+    };
+  }
 }
 
 let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -652,6 +816,16 @@ chrome.runtime.onMessage.addListener(
     sendResponse: (response: unknown) => void,
   ) => {
     if (!message || (!('type' in message) && !message.action)) return false;
+
+    // Popup bootstrap: return transient pairing state without hitting the host.
+    const rawAction = (message as { action?: unknown }).action;
+    if (rawAction === 'getPairingState') {
+      sendResponse({ pairing: activePairing });
+      return false;
+    }
+    if (rawAction === 'pairingStateChanged') {
+      return false;
+    }
 
     // Log the incoming request (without credentials) for audit trail
     const requestType = 'type' in message ? (message as HostRequest).type : (message as UiActionMessage).action ?? 'UNKNOWN';
@@ -779,6 +953,15 @@ async function handleContentMessage(
     };
 
     return sendEncryptedRequest<ExtensionResponse>(focusRequest);
+  }
+
+  if (message.action === 'FILL_CARD') {
+    const result = await handleFillCardAction(message as UiActionMessage);
+    logRequest('FILL_CARD', sender, {
+      message: `FILL_CARD -> ${result.success ? 'success' : result.reason || 'failed'}`,
+      level: result.success ? 'info' : 'warn',
+    });
+    return result as unknown as ExtensionResponse;
   }
 
   if (!('type' in message)) {
@@ -936,6 +1119,18 @@ async function handleContentMessage(
     case HostRequestType.FOCUS_APP:
       response = await sendEncryptedRequest<ExtensionResponse>(
         message as FocusAppRequest,
+      );
+      break;
+
+    case HostRequestType.LIST_CARDS:
+      response = await sendEncryptedRequest<ExtensionResponse>(
+        message as ListCardsRequest,
+      );
+      break;
+
+    case HostRequestType.GET_CARD_DETAILS:
+      response = await sendEncryptedRequest<ExtensionResponse>(
+        message as GetCardDetailsRequest,
       );
       break;
 

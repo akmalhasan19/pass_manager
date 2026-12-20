@@ -58,6 +58,10 @@ import {
   AuditLogQueryOptions,
   AuditLogQueryResult,
   VaultLockReason,
+  TrustedExtensionClient,
+  PendingExtensionPairing,
+  PairingApprovalPayload,
+  PairingResolvedEvent,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -331,6 +335,8 @@ export interface ElectronExportAPI {
 export interface ElectronHealthAPI {
   analyze(oldDays?: number): Promise<IpcResult<HealthReport>>;
   checkBreaches(): Promise<IpcResult<BreachCheckReport>>;
+  getCachedBreaches(): Promise<IpcResult<BreachCheckReport | null>>;
+  clearCachedBreaches(): Promise<{ success: boolean; error?: string }>;
   onBreachProgress(callback: (progress: { completed: number; total: number }) => void): void;
   removeBreachProgressListener(): void;
 }
@@ -526,6 +532,13 @@ export interface ElectronExtensionAPI {
   ): Promise<{ success: boolean; data: unknown; error?: string }>;
   uninstallHost(): Promise<{ success: boolean; data: unknown; error?: string }>;
   openStore(browser: 'chrome' | 'firefox' | 'edge'): Promise<{ success: boolean; error?: string }>;
+  listTrusted(): Promise<{ success: boolean; data?: TrustedExtensionClient[]; error?: string }>;
+  revokeTrusted(clientId: string): Promise<{ success: boolean; error?: string }>;
+  approvePairing(payload: PairingApprovalPayload): Promise<{ success: boolean; error?: string }>;
+  rejectPairing(pairingId: string): Promise<{ success: boolean; error?: string }>;
+  /** Mengembalikan fungsi cleanup untuk melepas listener push pairing. */
+  onPairingRequest(callback: (request: PendingExtensionPairing) => void): () => void;
+  onPairingResolved(callback: (event: PairingResolvedEvent) => void): () => void;
 }
 
 export interface ElectronAPI {

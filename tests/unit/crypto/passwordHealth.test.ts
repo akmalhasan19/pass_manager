@@ -410,7 +410,7 @@ describe('analyzeHealth', () => {
   it('should count strong passwords correctly', () => {
     const items = [makeItem('1', 'Strong', now), makeItem('2', 'Weak', now)];
     const passwords = new Map([
-      ['1', 'V3ry$tr0ng!P@ssw0rd'],
+      ['1', 'vK9#mQ2$xL7@nR4&zT'],
       ['2', 'short'],
     ]);
     const report = analyzeHealth(items, passwords);
@@ -449,7 +449,7 @@ describe('analyzeHealth', () => {
   it('should include itemId, title, and daysSinceChange in old password entries', () => {
     const oldDate = now - 200 * oneDayMs;
     const items = [makeItem('old-item', 'Old Service', oldDate)];
-    const passwords = new Map([['old-item', 'V3ry$tr0ng!P@ssw0rd']]);
+    const passwords = new Map([['old-item', 'vK9#mQ2$xL7@nR4&zT']]);
     const report = analyzeHealth(items, passwords);
 
     expect(report.oldPasswords[0].itemId).toBe('old-item');
@@ -482,7 +482,7 @@ describe('analyzeHealth', () => {
   it('should handle passwords with lowercase + numbers + symbols (3 variety, strong)', () => {
     const items = [makeItem('1', 'Good Variety', now)];
     // 12+ chars, lowercase + numbers + symbols = 3 variety
-    const passwords = new Map([['1', 'abcdefgh1234!@']]);
+    const passwords = new Map([['1', 'vK9#mQ2$xL7@']]);
     const report = analyzeHealth(items, passwords);
 
     expect(report.weak).toBe(0);
@@ -578,7 +578,7 @@ describe('analyzeHealth', () => {
 
 // --- v0.8.0 Fase 2: expanded security audit ---
 
-const strongPw = 'V3ry$tr0ng!P@ssw0rd';
+const strongPw = 'vK9#mQ2$xL7@nR4&zT';
 
 describe('isLocalOrPrivateHost (v0.8.0)', () => {
   it.each([

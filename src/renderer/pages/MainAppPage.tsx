@@ -9,6 +9,7 @@ import VaultConflictDialog from '../components/ui/VaultConflictDialog';
 import SyncMergeConflictModal from '../components/ui/SyncMergeConflictModal';
 import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
+import ExtensionPairingModal from '../components/extension/ExtensionPairingModal';
 import UpdateBanner from '../components/ui/UpdateBanner';
 import { useUpdateStore } from '../stores/updateStore';
 import { useAutoLock } from '../hooks/useAutoLock';
@@ -274,6 +275,7 @@ export default function MainAppPage(): React.ReactElement {
       />
       <ToastContainer />
       <ClipboardStatusPill />
+      <ExtensionPairingModal />
 
       {/* Auto-lock idle warning */}
       {isEnabled && showWarning && (

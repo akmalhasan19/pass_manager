@@ -26,6 +26,11 @@ import {
   type MatchingItemsResponse,
   type CreateItemResponse,
   type ExtensionResponse,
+  type ListCardsRequest,
+  type GetCardDetailsRequest,
+  type CardSummaryMetadata,
+  type CardsListResponse,
+  type CardDetailsResponse,
 } from '../shared/protocol';
 import {
   EXTENSION_PREFERENCES_KEY,
@@ -35,8 +40,10 @@ import {
 } from '../shared/preferences';
 import {
   detectBestLoginForm,
+  detectPaymentForm,
   isElementVisible,
   type DetectedLoginForm,
+  type DetectedPaymentForm,
 } from './form-detector';
 import {
   getOrCreateIsolatedContainer,
@@ -75,10 +82,14 @@ const TOAST_ID = 'securepass-toast';
 /** Inline password generator overlay ID (Fase 4). */
 const INLINE_GEN_ID = 'securepass-generator-overlay';
 
+/** Inline card picker overlay ID (Fase 3 v0.13.0). */
+const CARD_OVERLAY_ID = 'securepass-card-overlay';
+
 /** Shadow DOM container IDs. */
 const OVERLAY_CONTAINER = 'overlay';
 const PROMPT_CONTAINER = 'prompt';
 const INLINE_GEN_CONTAINER = 'generator';
+const CARD_OVERLAY_CONTAINER = 'card';
 
 /** Debounce delay for MutationObserver scans (ms). */
 const SCAN_DEBOUNCE_MS = 300;
@@ -126,6 +137,7 @@ let extensionPreferences: ExtensionPreferences = {
   autoCopyTotpOnAutofill: true,
   enableExternalFavicons: false,
   offerInlinePasswordGenerator: true,
+  offerCardAutofill: true,
 };
 
 type InlineGeneratorMode = 'password' | 'passphrase';
@@ -136,6 +148,10 @@ let inlineGeneratorForm: DetectedLoginForm | null = null;
 let inlineGeneratorMode: InlineGeneratorMode = 'password';
 let inlineGeneratorCandidate = '';
 let inlineClipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
+
+let currentCardOverlay: HTMLElement | null = null;
+let currentCardOverlayField: HTMLInputElement | null = null;
+let cardOverlayLoadToken = 0;
 
 type PromptLanguage = 'en' | 'id';
 
@@ -518,6 +534,149 @@ const INLINE_GENERATOR_STYLES = `
       background: #238636;
       border-color: #238636;
       color: #ffffff;
+    }
+  }
+`;
+
+const CARD_OVERLAY_STYLES = `
+  #${CARD_OVERLAY_ID} {
+    position: fixed;
+    z-index: 2147483647;
+    background: #ffffff;
+    color: #1f2937;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(15,23,42,0.18);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    width: 320px;
+    padding: 10px 12px;
+    box-sizing: border-box;
+  }
+  #${CARD_OVERLAY_ID} * {
+    box-sizing: border-box;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: #374151;
+    margin-bottom: 8px;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-logo {
+    width: 18px;
+    height: 18px;
+    background: #6366f1;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: #9ca3af;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 4px;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-close:hover {
+    color: #374151;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    padding: 8px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    background: #ffffff;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    color: #1f2937;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-item:hover {
+    background: #f0f0ff;
+    border-color: #c7d2fe;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-brand {
+    flex-shrink: 0;
+    min-width: 48px;
+    text-align: center;
+    padding: 3px 6px;
+    border-radius: 4px;
+    background: #e0e7ff;
+    color: #4f46e5;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-number {
+    font-weight: 600;
+    color: #111827;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-meta {
+    font-size: 11px;
+    color: #6b7280;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-empty {
+    padding: 12px 8px;
+    text-align: center;
+    color: #6b7280;
+  }
+  #${CARD_OVERLAY_ID} .sp-card-hint {
+    margin-top: 8px;
+    font-size: 11px;
+    color: #9ca3af;
+  }
+  @media (prefers-color-scheme: dark) {
+    #${CARD_OVERLAY_ID} {
+      background: #161b22;
+      border-color: #30363d;
+      color: #f0f6fc;
+    }
+    #${CARD_OVERLAY_ID} .sp-card-header {
+      color: #c9d1d9;
+    }
+    #${CARD_OVERLAY_ID} .sp-card-item {
+      background: #0d1117;
+      border-color: #30363d;
+      color: #f0f6fc;
+    }
+    #${CARD_OVERLAY_ID} .sp-card-item:hover {
+      background: #1f2937;
+    }
+    #${CARD_OVERLAY_ID} .sp-card-number {
+      color: #f0f6fc;
+    }
+    #${CARD_OVERLAY_ID} .sp-card-empty,
+    #${CARD_OVERLAY_ID} .sp-card-meta {
+      color: #8b949e;
     }
   }
 `;
@@ -1509,6 +1668,9 @@ function setupPreferenceListener(): void {
     const preferenceChange = changes[EXTENSION_PREFERENCES_KEY];
     if (preferenceChange?.newValue) {
       extensionPreferences = normalizeExtensionPreferences(preferenceChange.newValue);
+      if (!extensionPreferences.offerCardAutofill) {
+        removeCardOverlay();
+      }
     }
 
     // Live sync with the Settings page blocklist manager.
@@ -1697,6 +1859,456 @@ function setFieldValue(field: HTMLInputElement, value: string): void {
 }
 
 // ---------------------------------------------------------------------------
+// Credit card autofill (Fase 3 v0.13.0)
+// ---------------------------------------------------------------------------
+
+const CARD_MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+];
+
+const CARD_MONTH_ABBR = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+];
+
+function dispatchCommittedFieldEvents(field: HTMLInputElement | HTMLSelectElement): void {
+  field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  field.dispatchEvent(new Event('change', { bubbles: true }));
+  field.dispatchEvent(new Event('blur', { bubbles: true }));
+}
+
+/**
+ * Fill a card <input> and commit it with a blur event (checkout forms often
+ * format/validate card fields on blur). Login autofill keeps its own
+ * setFieldValue behavior without blur.
+ */
+function fillCardInputField(field: HTMLInputElement, value: string): void {
+  setFieldValue(field, value);
+  field.dispatchEvent(new Event('blur', { bubbles: true }));
+}
+
+function findSelectOptionIndex(
+  select: HTMLSelectElement,
+  matcher: (value: string, text: string) => boolean,
+): number {
+  const options = Array.from(select.options);
+  for (let i = 0; i < options.length; i++) {
+    const option = options[i];
+    if (!option || option.disabled) continue;
+    const value = option.value.trim();
+    const text = (option.textContent || '').trim();
+    if (matcher(value, text)) return i;
+  }
+  return -1;
+}
+
+function setSelectValue(select: HTMLSelectElement, index: number): void {
+  const option = select.options[index];
+  if (!option) return;
+  select.selectedIndex = index;
+  const nativeSetter = Object.getOwnPropertyDescriptor(
+    window.HTMLSelectElement.prototype,
+    'value',
+  )?.set;
+  if (nativeSetter) {
+    nativeSetter.call(select, option.value);
+  } else {
+    select.value = option.value;
+  }
+  dispatchCommittedFieldEvents(select);
+}
+
+function fillExpiryMonthField(
+  field: HTMLInputElement | HTMLSelectElement,
+  expMonth: string,
+): void {
+  const month = Number(expMonth);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return;
+  const mm = String(month).padStart(2, '0');
+
+  if (!(field instanceof HTMLSelectElement)) {
+    fillCardInputField(field, mm);
+    return;
+  }
+
+  const shortName = CARD_MONTH_ABBR[month - 1]!;
+  const fullName = CARD_MONTH_NAMES[month - 1]!;
+  const index = findSelectOptionIndex(field, (value, text) => {
+    const textLower = text.toLowerCase();
+    const textCompact = textLower.replace(/[^a-z0-9]/g, '');
+    if (value === mm) return true;
+    if (value !== '' && !Number.isNaN(Number(value)) && Number(value) === month) return true;
+    return (
+      textLower === shortName ||
+      textLower === fullName ||
+      textCompact.startsWith(shortName)
+    );
+  });
+  if (index >= 0) setSelectValue(field, index);
+}
+
+function fillExpiryYearField(field: HTMLInputElement | HTMLSelectElement, expYear: string): void {
+  const year = Number(expYear);
+  if (!Number.isInteger(year) || year < 2000 || year > 2099) return;
+  const yyyy = String(year);
+  const yy = yyyy.slice(-2);
+  const shortYear = year % 100;
+
+  if (!(field instanceof HTMLSelectElement)) {
+    fillCardInputField(field, yyyy);
+    return;
+  }
+
+  const index = findSelectOptionIndex(field, (value, text) => {
+    const valueNum = Number(value);
+    const textTrim = text.trim();
+    if (value === yyyy || value === yy) return true;
+    if (value !== '' && !Number.isNaN(valueNum)) {
+      if (valueNum === year) return true;
+      if (value.length === 2 && valueNum === shortYear) return true;
+    }
+    return textTrim === yyyy || textTrim === yy;
+  });
+  if (index >= 0) setSelectValue(field, index);
+}
+
+/**
+ * Fill a detected payment form with card details.
+ *
+ * Uses the native input value setter + `input`/`change`/`blur` events, and
+ * handles split expiry month/year `<select>` and `<input>` fields.
+ * SECURITY: Wipes cardNumber and CVV plaintext references in `finally`.
+ */
+export function fillPaymentForm(
+  form: DetectedPaymentForm,
+  cardDetails: Pick<
+    CardDetailsResponse,
+    'cardholderName' | 'cardNumber' | 'expMonth' | 'expYear' | 'cvv'
+  >,
+): void {
+  let cardNumber = cardDetails.cardNumber ?? '';
+  let cvv = cardDetails.cvv ?? '';
+  const cardholderName = cardDetails.cardholderName ?? '';
+  const expMonth = cardDetails.expMonth ?? '';
+  const expYear = cardDetails.expYear ?? '';
+
+  try {
+    if (form.cardNumberField && cardNumber) {
+      fillCardInputField(form.cardNumberField.element, cardNumber);
+    }
+    if (form.cardholderField && cardholderName) {
+      fillCardInputField(form.cardholderField.element, cardholderName);
+    }
+    if (form.cvvField && cvv) {
+      fillCardInputField(form.cvvField.element, cvv);
+    }
+
+    if (form.expiryMonthField || form.expiryYearField) {
+      if (form.expiryMonthField && expMonth) {
+        fillExpiryMonthField(form.expiryMonthField, expMonth);
+      }
+      if (form.expiryYearField && expYear) {
+        fillExpiryYearField(form.expiryYearField, expYear);
+      }
+    } else if (form.expiryField && (expMonth || expYear)) {
+      const combined =
+        expMonth && expYear ? `${expMonth}/${expYear.slice(-2)}` : expMonth || expYear;
+      if (combined) fillCardInputField(form.expiryField.element, combined);
+    }
+  } finally {
+    // SECURITY: Wipe sensitive card material before leaving scope.
+    cardNumber = secureClearString(cardNumber);
+    cvv = secureClearString(cvv);
+    cardDetails.cardNumber = secureClearString(cardDetails.cardNumber);
+    cardDetails.cvv = secureClearString(cardDetails.cvv);
+  }
+}
+
+interface CardOverlayListResult {
+  cards: CardSummaryMetadata[];
+  vaultLocked: boolean;
+  error?: string;
+}
+
+function requestCardSummaries(): Promise<CardOverlayListResult> {
+  return new Promise((resolve) => {
+    const request: ListCardsRequest = {
+      type: HostRequestType.LIST_CARDS,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    };
+    try {
+      chrome.runtime.sendMessage(request, (response: ExtensionResponse | undefined) => {
+        if (chrome.runtime.lastError) {
+          resolve({ cards: [], vaultLocked: false, error: 'unavailable' });
+          return;
+        }
+        if (response?.type === ExtensionResponseType.CARDS_LIST_RESPONSE) {
+          const list = response as CardsListResponse;
+          resolve({
+            cards: Array.isArray(list.cards) ? list.cards : [],
+            vaultLocked: false,
+          });
+        } else if (response?.type === ExtensionResponseType.VAULT_LOCKED) {
+          resolve({ cards: [], vaultLocked: true });
+        } else {
+          resolve({ cards: [], vaultLocked: false, error: 'unavailable' });
+        }
+      });
+    } catch {
+      resolve({ cards: [], vaultLocked: false, error: 'unavailable' });
+    }
+  });
+}
+
+function requestCardDetails(itemId: string): Promise<CardDetailsResponse | null> {
+  return new Promise((resolve) => {
+    const request: GetCardDetailsRequest = {
+      type: HostRequestType.GET_CARD_DETAILS,
+      itemId,
+      pageUrl: window.location.href,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    };
+    try {
+      chrome.runtime.sendMessage(request, (response: ExtensionResponse | undefined) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        if (response?.type === ExtensionResponseType.CARD_DETAILS_RESPONSE) {
+          resolve(response as CardDetailsResponse);
+        } else {
+          resolve(null);
+        }
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function fillPaymentDetailsAndWipe(
+  form: DetectedPaymentForm,
+  details: Pick<
+    CardDetailsResponse,
+    'cardholderName' | 'cardNumber' | 'expMonth' | 'expYear' | 'cvv'
+  >,
+): void {
+  try {
+    fillPaymentForm(form, details);
+  } finally {
+    details.cardholderName = secureClearString(details.cardholderName);
+    details.cardNumber = secureClearString(details.cardNumber);
+    details.cvv = secureClearString(details.cvv);
+  }
+}
+
+function handleCardOverlayOutsideClick(event: MouseEvent): void {
+  if (!currentCardOverlay) return;
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (!path.includes(currentCardOverlay)) {
+    removeCardOverlay();
+  }
+}
+
+function removeCardOverlay(): void {
+  cardOverlayLoadToken++;
+  document.removeEventListener('mousedown', handleCardOverlayOutsideClick, true);
+  if (currentCardOverlay) {
+    currentCardOverlay.remove();
+    currentCardOverlay = null;
+  }
+  removeIsolatedContainer(CARD_OVERLAY_CONTAINER);
+  currentCardOverlayField = null;
+}
+
+function canOfferCardAutofill(): boolean {
+  if (!extensionPreferences.offerCardAutofill) return false;
+  if (window.location.protocol !== 'https:') return false;
+  if (window.location.href.length > 2048) return false;
+  return true;
+}
+
+async function handleCardSelection(
+  itemId: string,
+  form: DetectedPaymentForm,
+  field: HTMLInputElement,
+  overlay: HTMLElement,
+): Promise<void> {
+  const details = await requestCardDetails(itemId);
+  if (!details) {
+    showTemporaryToast('Could not load card details');
+    return;
+  }
+  try {
+    if (currentCardOverlay !== overlay) return;
+    const targetForm = detectPaymentForm(field.closest('form') ?? document) ?? form;
+    fillPaymentDetailsAndWipe(targetForm, details);
+    removeCardOverlay();
+    showTemporaryToast('Card details filled');
+    try {
+      void chrome.runtime.sendMessage({ action: 'autofillSuccess' });
+    } catch {
+      // Best-effort icon pulse.
+    }
+  } finally {
+    details.cardholderName = secureClearString(details.cardholderName);
+    details.cardNumber = secureClearString(details.cardNumber);
+    details.expMonth = secureClearString(details.expMonth);
+    details.expYear = secureClearString(details.expYear);
+    details.cvv = secureClearString(details.cvv);
+  }
+}
+
+function renderCardOverlayList(
+  overlay: HTMLElement,
+  result: CardOverlayListResult,
+  form: DetectedPaymentForm,
+  field: HTMLInputElement,
+  token: number,
+): void {
+  const listEl = overlay.querySelector('.sp-card-list');
+  if (!listEl) return;
+  listEl.textContent = '';
+
+  const renderEmpty = (text: string): void => {
+    const empty = document.createElement('div');
+    empty.className = 'sp-card-empty';
+    empty.textContent = text;
+    listEl.appendChild(empty);
+  };
+
+  if (result.vaultLocked) {
+    renderEmpty('Unlock SecurePass to use saved cards');
+    return;
+  }
+  if (result.cards.length === 0) {
+    renderEmpty(result.error ? 'Cards unavailable' : 'No cards saved in your vault');
+    return;
+  }
+
+  for (const card of result.cards) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'sp-card-item';
+    button.dataset.itemId = card.itemId;
+
+    const brand = document.createElement('span');
+    brand.className = 'sp-card-brand';
+    brand.textContent = (card.brand || 'card').toUpperCase();
+
+    const info = document.createElement('span');
+    info.className = 'sp-card-info';
+
+    const number = document.createElement('span');
+    number.className = 'sp-card-number';
+    number.textContent = card.last4 ? `•••• ${card.last4}` : '••••';
+
+    const meta = document.createElement('span');
+    meta.className = 'sp-card-meta';
+    meta.textContent =
+      [card.title, card.expiryDisplay].filter(Boolean).join(' · ') ||
+      card.cardholderName ||
+      '';
+
+    info.appendChild(number);
+    info.appendChild(meta);
+    button.appendChild(brand);
+    button.appendChild(info);
+
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (token !== cardOverlayLoadToken) return;
+      void handleCardSelection(card.itemId, form, field, overlay);
+    });
+
+    listEl.appendChild(button);
+  }
+}
+
+async function showCardOverlay(
+  field: HTMLInputElement,
+  form: DetectedPaymentForm,
+): Promise<void> {
+  if (!canOfferCardAutofill()) return;
+  if (currentCardOverlay && currentCardOverlayField === field) return;
+  removeCardOverlay();
+  currentCardOverlayField = field;
+  const token = ++cardOverlayLoadToken;
+
+  const shadowRoot = getOrCreateIsolatedContainer(CARD_OVERLAY_CONTAINER);
+  injectShadowStyles(shadowRoot, CARD_OVERLAY_STYLES);
+
+  const overlay = document.createElement('div');
+  overlay.id = CARD_OVERLAY_ID;
+  overlay.innerHTML = `
+    <div class="sp-card-header">
+      <span class="sp-card-logo">SP</span>
+      <span>SecurePass Cards</span>
+      <button class="sp-card-close" type="button" data-action="close" title="Dismiss">&times;</button>
+    </div>
+    <div class="sp-card-list"><div class="sp-card-empty">Loading cards...</div></div>
+    <div class="sp-card-hint">Click a card to fill this payment form</div>
+  `;
+
+  overlay.querySelector('[data-action="close"]')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    removeCardOverlay();
+  });
+
+  const rect = field.getBoundingClientRect();
+  const overlayWidth = 320;
+  let left = rect.left;
+  if (left + overlayWidth > window.innerWidth) {
+    left = Math.max(8, window.innerWidth - overlayWidth - 16);
+  }
+  let top = rect.bottom + 6;
+  if (top + 200 > window.innerHeight) {
+    top = Math.max(8, rect.top - 210);
+  }
+  overlay.style.top = `${top}px`;
+  overlay.style.left = `${Math.max(8, left)}px`;
+
+  shadowRoot.appendChild(overlay);
+  currentCardOverlay = overlay;
+
+  setTimeout(() => {
+    if (currentCardOverlay === overlay) {
+      document.addEventListener('mousedown', handleCardOverlayOutsideClick, true);
+    }
+  }, 100);
+
+  const result = await requestCardSummaries();
+  if (token !== cardOverlayLoadToken || currentCardOverlay !== overlay) return;
+  renderCardOverlayList(overlay, result, form, field, token);
+}
+
+// ---------------------------------------------------------------------------
 // Clipboard operations
 // ---------------------------------------------------------------------------
 
@@ -1868,6 +2480,7 @@ function debouncedScan(): void {
 
 function setupMutationObserver(): void {
   const observer = new MutationObserver((mutations) => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
     let shouldScan = false;
 
     for (const mutation of mutations) {
@@ -1924,11 +2537,16 @@ function isLoginIframe(): boolean {
 // ---------------------------------------------------------------------------
 
 interface BackgroundActionMessage {
-  action?: 'showToast' | 'autofill' | 'clearClipboard';
+  action?: 'showToast' | 'autofill' | 'clearClipboard' | 'fillCard';
   message?: string;
   username?: string;
   password?: string;
   otp?: string;
+  cardholderName?: string;
+  cardNumber?: string;
+  expMonth?: string;
+  expYear?: string;
+  cvv?: string;
 }
 
 function setupRuntimeMessageListener(): void {
@@ -1971,6 +2589,35 @@ function setupRuntimeMessageListener(): void {
       return false;
     }
 
+    if (message.action === 'fillCard') {
+      const cardDetails = {
+        cardholderName:
+          typeof message.cardholderName === 'string' ? message.cardholderName : '',
+        cardNumber: typeof message.cardNumber === 'string' ? message.cardNumber : '',
+        expMonth: typeof message.expMonth === 'string' ? message.expMonth : '',
+        expYear: typeof message.expYear === 'string' ? message.expYear : '',
+        cvv: typeof message.cvv === 'string' ? message.cvv : '',
+      };
+      try {
+        const form = detectPaymentForm(document);
+        if (!form) {
+          sendResponse({ success: false, reason: 'no_form' });
+          return false;
+        }
+        fillPaymentForm(form, cardDetails);
+        removeCardOverlay();
+        sendResponse({ success: true });
+      } finally {
+        // SECURITY: Wipe sensitive card material before leaving scope.
+        cardDetails.cardholderName = secureClearString(cardDetails.cardholderName);
+        cardDetails.cardNumber = secureClearString(cardDetails.cardNumber);
+        cardDetails.expMonth = secureClearString(cardDetails.expMonth);
+        cardDetails.expYear = secureClearString(cardDetails.expYear);
+        cardDetails.cvv = secureClearString(cardDetails.cvv);
+      }
+      return false;
+    }
+
     if (message.action === 'clearClipboard') {
       navigator.clipboard?.writeText('').catch(() => {});
       sendResponse({ success: true });
@@ -1981,6 +2628,14 @@ function setupRuntimeMessageListener(): void {
   });
 }
 
+function maybeShowCardOverlayOnFocus(target: HTMLInputElement): void {
+  if (!canOfferCardAutofill()) return;
+  const scope = target.closest('form') ?? document;
+  const paymentForm = detectPaymentForm(scope);
+  if (!paymentForm || paymentForm.cardNumberField?.element !== target) return;
+  void showCardOverlay(target, paymentForm);
+}
+
 function setupEventListeners(): void {
   document.addEventListener('focusin', (event) => {
     const target = event.target;
@@ -1988,11 +2643,17 @@ function setupEventListeners(): void {
       maybeShowInlineGenerator(target);
       setTimeout(scanForForms, 50);
     }
+    if (target instanceof HTMLInputElement) {
+      maybeShowCardOverlayOnFocus(target);
+    }
   });
 
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && currentInlineGenerator) {
       removeInlineGenerator();
+    }
+    if (event.key === 'Escape' && currentCardOverlay) {
+      removeCardOverlay();
     }
     if (
       event.target instanceof HTMLInputElement &&
@@ -2020,11 +2681,14 @@ function setupEventListeners(): void {
 
   let lastUrl = window.location.href;
   const urlObserver = new MutationObserver(() => {
+    // Guard against callbacks firing after the document context is torn down.
+    if (typeof window === 'undefined' || typeof window.location === 'undefined') return;
     const currentUrl = window.location.href;
     if (currentUrl !== lastUrl) {
       lastUrl = currentUrl;
       lastScanUrl = '';
       removeOverlay();
+      removeCardOverlay();
 
       if (passwordInteracted) {
         passwordInteracted = false;
@@ -2043,6 +2707,7 @@ function setupEventListeners(): void {
   window.addEventListener('popstate', () => {
     lastScanUrl = '';
     removeOverlay();
+    removeCardOverlay();
     debouncedScan();
   });
 }

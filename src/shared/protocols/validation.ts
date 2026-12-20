@@ -39,6 +39,8 @@ import {
   type SearchItemsResponse,
   type FocusAppRequest,
   type FocusAppResponse,
+  type ListCardsRequest,
+  type GetCardDetailsRequest,
   type ErrorResponse,
 } from './nativeMessaging';
 
@@ -51,6 +53,9 @@ import {
 } from './handshake';
 
 import { ALLOWED_EXTENSION_IDS, EXTENSION_ORIGIN_PREFIXES, EXTENSION_ERRORS } from '../constants';
+import { isAllowedCardPageUrl } from '../validation';
+
+export { isAllowedCardPageUrl };
 
 // ---------------------------------------------------------------------------
 // Validation result types
@@ -532,6 +537,118 @@ function validateSearchItemsRequest(
 }
 
 // ---------------------------------------------------------------------------
+// Credit card request validators (Fase 3)
+// ---------------------------------------------------------------------------
+
+const CARD_ITEM_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const CARD_PAGE_URL_MAX_LENGTH = 2048;
+
+function hasOnlyKeys(raw: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(raw).every((key) => allowed.includes(key));
+}
+
+/**
+ * Validate a LIST_CARDS request. Strict: no unexpected fields are allowed.
+ */
+export function validateListCardsRequest(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<ListCardsRequest> {
+  if (!hasOnlyKeys(raw, ['requestId', 'timestamp', 'protocolVersion', 'type'])) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Unexpected field in LIST_CARDS request.',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: HostRequestType.LIST_CARDS,
+    },
+  };
+}
+
+/**
+ * Validate a GET_CARD_DETAILS request. Strict itemId and HTTPS pageUrl
+ * (localhost HTTP allowed for local dev/test).
+ */
+export function validateGetCardDetailsRequest(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<GetCardDetailsRequest> {
+  if (
+    !hasOnlyKeys(raw, ['requestId', 'timestamp', 'protocolVersion', 'type', 'itemId', 'pageUrl'])
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Unexpected field in GET_CARD_DETAILS request.',
+      },
+    };
+  }
+
+  if (typeof raw.itemId !== 'string' || !CARD_ITEM_ID_PATTERN.test(raw.itemId)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "itemId" field.',
+        field: 'itemId',
+      },
+    };
+  }
+
+  if (typeof raw.pageUrl !== 'string' || raw.pageUrl.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "pageUrl" field.',
+        field: 'pageUrl',
+      },
+    };
+  }
+
+  if (raw.pageUrl.length > CARD_PAGE_URL_MAX_LENGTH || raw.pageUrl.trim() !== raw.pageUrl) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_URL,
+        message: `"pageUrl" must be a valid URL of at most ${CARD_PAGE_URL_MAX_LENGTH} characters.`,
+        field: 'pageUrl',
+      },
+    };
+  }
+
+  if (!isAllowedCardPageUrl(raw.pageUrl)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_URL,
+        message: 'pageUrl must use https: (http: is only allowed for localhost).',
+        field: 'pageUrl',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: HostRequestType.GET_CARD_DETAILS,
+      itemId: raw.itemId,
+      pageUrl: raw.pageUrl,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Public request validator
 // ---------------------------------------------------------------------------
 
@@ -583,6 +700,12 @@ export function validateIncomingRequest(data: unknown): ValidationResult<HostReq
 
     case HostRequestType.FOCUS_APP:
       return validateFocusAppRequest(base, raw);
+
+    case HostRequestType.LIST_CARDS:
+      return validateListCardsRequest(base, raw);
+
+    case HostRequestType.GET_CARD_DETAILS:
+      return validateGetCardDetailsRequest(base, raw);
 
     default:
       return {
@@ -1113,13 +1236,23 @@ export function isExtensionIdAuthorized(extensionId: string): boolean {
 // Handshake message validation
 // ---------------------------------------------------------------------------
 
+/** Optional policy overrides for handshake validation (host-side trust hooks). */
+export interface HandshakeValidationOptions {
+  /** Additional authorization check (e.g. interactively paired clients). */
+  isExtensionAuthorized?: (extensionId: string) => boolean;
+}
+
 /**
  * Validate an incoming HANDSHAKE_INIT message.
  *
  * @param data - Raw JSON-parsed message from the extension.
+ * @param options - Optional additional authorization policy.
  * @returns Validation result with typed message or error.
  */
-export function validateHandshakeInit(data: unknown): ValidationResult<HandshakeInitMessage> {
+export function validateHandshakeInit(
+  data: unknown,
+  options?: HandshakeValidationOptions,
+): ValidationResult<HandshakeInitMessage> {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return {
       ok: false,
@@ -1223,8 +1356,10 @@ export function validateHandshakeInit(data: unknown): ValidationResult<Handshake
     };
   }
 
-  // Validate extensionId against whitelist
-  if (!isExtensionIdAuthorized(obj.extensionId as string)) {
+  // Validate extensionId against whitelist (or host-supplied trust policy)
+  const extensionId = obj.extensionId as string;
+  const authorizedByPolicy = options?.isExtensionAuthorized?.(extensionId) === true;
+  if (!isExtensionIdAuthorized(extensionId) && !authorizedByPolicy) {
     return {
       ok: false,
       error: {
@@ -1435,6 +1570,17 @@ export function validateEncryptedEnvelope(
     };
   }
 
+  if (obj.sessionToken !== undefined && !isNonEmptyString(obj.sessionToken)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_SESSION,
+        message: 'Invalid "sessionToken" field.',
+        field: 'sessionToken',
+      },
+    };
+  }
+
   return {
     ok: true,
     value: {
@@ -1446,6 +1592,7 @@ export function validateEncryptedEnvelope(
       nonce: obj.nonce as string,
       authTag: obj.authTag as string,
       ciphertext: obj.ciphertext as string,
+      ...(obj.sessionToken !== undefined ? { sessionToken: obj.sessionToken as string } : {}),
     },
   };
 }
@@ -1545,7 +1692,10 @@ export type MessageRoute =
  * Route an incoming raw message to the appropriate handler.
  * This is the main entry point for message processing.
  */
-export function routeIncomingMessage(data: unknown): MessageRoute {
+export function routeIncomingMessage(
+  data: unknown,
+  options?: HandshakeValidationOptions,
+): MessageRoute {
   // Check for encrypted envelope first
   if (isEncryptedEnvelope(data)) {
     const result = validateEncryptedEnvelope(data);
@@ -1559,7 +1709,7 @@ export function routeIncomingMessage(data: unknown): MessageRoute {
   if (isHandshakePhaseMessage(data)) {
     const obj = data as Record<string, unknown>;
     if (obj.type === HandshakeMessageType.HANDSHAKE_INIT) {
-      const result = validateHandshakeInit(data);
+      const result = validateHandshakeInit(data, options);
       if (result.ok) {
         return { kind: 'handshake_init', message: result.value };
       }

@@ -23,7 +23,13 @@ import {
   type SearchItemMetadata,
   type ErrorResponse,
   type ExtensionResponse,
+  type CardSummaryMetadata,
+  type ListCardsRequest,
+  type CardsListResponse,
+  type GetCardDetailsRequest,
+  type CardDetailsResponse,
 } from '../shared/protocol';
+import { secureClearString } from '../shared/secureMemory';
 import { generatePassword, generatePassphrase } from '@app-shared/passwordGenerator';
 import {
   getFaviconUrl as resolveFaviconUrl,
@@ -40,6 +46,9 @@ import {
 
 const statusDot = document.getElementById('statusDot')!;
 const statusText = document.getElementById('statusText')!;
+const pairingBanner = document.getElementById('pairingBanner');
+const pairingCodeEl = document.getElementById('pairingCode');
+const pairingMetaEl = document.getElementById('pairingMeta');
 const vaultName = document.getElementById('vaultName')!;
 const vaultBadge = document.getElementById('vaultBadge')!;
 const vaultBadgeText = document.getElementById('vaultBadgeText')!;
@@ -48,6 +57,9 @@ const searchWrapper = document.getElementById('searchWrapper')!;
 const searchSeparator = document.getElementById('searchSeparator')!;
 const searchInput = document.getElementById('searchInput') as HTMLInputElement;
 const content = document.getElementById('content')!;
+const cardsContent = document.getElementById('cardsContent')!;
+const tabPasswords = document.getElementById('tabPasswords')!;
+const tabCards = document.getElementById('tabCards')!;
 const loadingState = document.getElementById('loadingState')!;
 const refreshBtn = document.getElementById('refreshBtn')!;
 const openAppBtn = document.getElementById('openAppBtn')!;
@@ -72,6 +84,18 @@ let allItems: EncryptedCredentialItem[] = [];
 let expandedItemId: string | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let currentPreferences: ExtensionPreferences | null = null;
+
+let activePopupTab: 'passwords' | 'cards' = 'passwords';
+let cardSummaries: CardSummaryMetadata[] = [];
+let activeTabId: number | null = null;
+let activeTabUrl = '';
+let activeTabIsHttps = false;
+
+interface FillCardActionResult {
+  success: boolean;
+  reason?: string;
+  message?: string;
+}
 
 const DEFAULT_VAULT_LOCKED_MESSAGE = 'Please unlock your vault in the SecurePass app.';
 const HOST_DISCONNECTED_MESSAGE = 'SecurePass Manager is not connected to the browser extension.';
@@ -611,7 +635,11 @@ openAppBtn.addEventListener('click', () => {
 });
 
 refreshBtn.addEventListener('click', () => {
-  fetchMatchingItems();
+  if (activePopupTab === 'cards') {
+    void fetchCards();
+  } else {
+    void fetchMatchingItems();
+  }
 });
 
 settingsBtn.addEventListener('click', () => {
@@ -716,6 +744,347 @@ function renderVaultSearchResults(items: SearchItemMetadata[]): void {
 
   content.appendChild(section);
 }
+
+// ---------------------------------------------------------------------------
+// Fase 3: Saved Cards tab (metadata-only list, on-click details retrieval)
+// ---------------------------------------------------------------------------
+
+function renderCardsState(
+  title: string,
+  desc: string,
+  actionLabel?: string,
+  onAction?: () => void,
+): void {
+  cardsContent.innerHTML = `
+    <div class="state-message">
+      <span class="state-icon" aria-hidden="true">CARD</span>
+      <div class="state-title">${escapeHtml(title)}</div>
+      <div class="state-desc">${escapeHtml(desc)}</div>
+      ${actionLabel ? `<button class="btn btn-primary state-action" id="cardsStateAction" type="button">${escapeHtml(actionLabel)}</button>` : ''}
+    </div>
+  `;
+  if (actionLabel && onAction) {
+    document.getElementById('cardsStateAction')?.addEventListener('click', onAction);
+  }
+}
+
+async function fetchCards(): Promise<void> {
+  renderCardsState('Loading cards...', 'Reading saved cards from your vault.');
+
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    activeTabId = tab?.id ?? null;
+    activeTabUrl = typeof tab?.url === 'string' ? tab.url : '';
+    activeTabIsHttps =
+      activeTabUrl.startsWith('https://') && activeTabUrl.length <= 2048;
+
+    const request: ListCardsRequest = {
+      type: HostRequestType.LIST_CARDS,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      protocolVersion: 1,
+    };
+
+    const response = (await chrome.runtime.sendMessage(request)) as ExtensionResponse | undefined;
+
+    if (!response) {
+      setConnectionStatus('disconnected', 'Not connected');
+      renderCardsState(
+        'Desktop App Not Connected',
+        'No response from SecurePass Manager.',
+        'Retry',
+        () => void fetchCards(),
+      );
+      return;
+    }
+
+    if (response.type === ExtensionResponseType.CARDS_LIST_RESPONSE) {
+      cardSummaries = (response as CardsListResponse).cards || [];
+      setConnectionStatus('connected', 'Connected');
+      setVaultStatus(false);
+      setVaultName('Active vault');
+      setMatchCount(cardSummaries.length);
+      renderCards();
+      return;
+    }
+
+    cardSummaries = [];
+    setMatchCount(0);
+
+    if (response.type === ExtensionResponseType.VAULT_LOCKED) {
+      const locked = response as VaultLockedResponse;
+      setConnectionStatus('connected', 'Vault locked');
+      setVaultStatus(true);
+      setVaultName('No vault unlocked');
+      renderCardsState(
+        'Vault Locked',
+        locked.message || DEFAULT_VAULT_LOCKED_MESSAGE,
+        'Open App',
+        () => chrome.runtime.sendMessage({ action: 'openApp', route: 'unlock' }),
+      );
+      return;
+    }
+
+    if (response.type === ExtensionResponseType.HOST_SHUTDOWN) {
+      const shutdown = response as { message: string };
+      setConnectionStatus('disconnected', 'Host closed');
+      setVaultStatus(true);
+      setVaultName('Unavailable');
+      renderCardsState('Desktop App Not Connected', shutdown.message, 'Retry', () => void fetchCards());
+      return;
+    }
+
+    if (response.type === ExtensionResponseType.ERROR) {
+      const err = response as ErrorResponse;
+      setConnectionStatus('disconnected', 'Error');
+      setVaultStatus(true);
+      setVaultName('Unavailable');
+      renderCardsState('Could Not Load Cards', err.message, 'Retry', () => void fetchCards());
+      return;
+    }
+
+    setConnectionStatus('disconnected', 'Unexpected response');
+    renderCardsState(
+      'Unexpected response from desktop app.',
+      'Try refreshing or reopening the popup.',
+      'Retry',
+      () => void fetchCards(),
+    );
+  } catch (error) {
+    setConnectionStatus('disconnected', 'Not connected');
+    setVaultStatus(true);
+    setVaultName('Unavailable');
+    renderCardsState(
+      'Desktop App Not Connected',
+      error instanceof Error ? error.message : 'Could not reach SecurePass Manager.',
+      'Retry',
+      () => void fetchCards(),
+    );
+  }
+}
+
+function renderCards(): void {
+  cardsContent.innerHTML = '';
+
+  if (cardSummaries.length === 0) {
+    renderCardsState(
+      'No cards saved',
+      'Add a payment card in SecurePass Manager to fill checkout forms.',
+    );
+    return;
+  }
+
+  const hint = document.createElement('div');
+  hint.className = 'card-hint';
+  hint.textContent = activeTabIsHttps
+    ? 'Cards are only filled when you click a button. Never filled automatically.'
+    : 'Open an HTTPS checkout page to fill or copy card details.';
+  cardsContent.appendChild(hint);
+
+  for (const card of cardSummaries) {
+    const row = document.createElement('div');
+    row.className = 'card-row';
+    row.dataset.itemId = card.itemId;
+
+    const main = document.createElement('div');
+    main.className = 'card-main';
+
+    const brand = document.createElement('span');
+    brand.className = 'card-brand';
+    brand.textContent = (card.brand || 'generic').toUpperCase();
+
+    const info = document.createElement('div');
+    info.className = 'card-info';
+
+    const number = document.createElement('div');
+    number.className = 'card-number';
+    number.textContent = card.last4 ? `•••• ${card.last4}` : '••••';
+
+    const meta = document.createElement('div');
+    meta.className = 'card-meta';
+    meta.textContent =
+      [card.title, card.expiryDisplay].filter(Boolean).join(' · ') ||
+      card.cardholderName ||
+      '';
+
+    info.appendChild(number);
+    info.appendChild(meta);
+    main.appendChild(brand);
+    main.appendChild(info);
+
+    const actions = document.createElement('div');
+    actions.className = 'card-actions';
+
+    const fillBtn = document.createElement('button');
+    fillBtn.type = 'button';
+    fillBtn.className = 'action-btn primary';
+    fillBtn.textContent = 'Fill Card';
+    fillBtn.disabled = !activeTabIsHttps;
+    fillBtn.title = activeTabIsHttps ? 'Fill the payment form on this page' : 'Open an HTTPS checkout page first';
+    fillBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void fillCardFromPopup(card);
+    });
+
+    const copyNumberBtn = document.createElement('button');
+    copyNumberBtn.type = 'button';
+    copyNumberBtn.className = 'action-btn';
+    copyNumberBtn.textContent = 'Copy Number';
+    copyNumberBtn.disabled = !activeTabIsHttps;
+    copyNumberBtn.title = 'Copy for forms inside cross-origin iframes';
+    copyNumberBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void copyCardField(card, 'number');
+    });
+
+    const copyCvvBtn = document.createElement('button');
+    copyCvvBtn.type = 'button';
+    copyCvvBtn.className = 'action-btn';
+    copyCvvBtn.textContent = 'Copy CVV';
+    copyCvvBtn.disabled = !activeTabIsHttps;
+    copyCvvBtn.title = 'Copy for forms inside cross-origin iframes';
+    copyCvvBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void copyCardField(card, 'cvv');
+    });
+
+    actions.appendChild(fillBtn);
+    actions.appendChild(copyNumberBtn);
+    actions.appendChild(copyCvvBtn);
+    row.appendChild(main);
+    row.appendChild(actions);
+    cardsContent.appendChild(row);
+  }
+}
+
+async function fillCardFromPopup(card: CardSummaryMetadata): Promise<void> {
+  if (!activeTabIsHttps) {
+    showToast('Open an HTTPS checkout page to fill a card.');
+    return;
+  }
+  if (activeTabId === null) {
+    showToast('No active tab.');
+    return;
+  }
+  try {
+    const response = (await chrome.runtime.sendMessage({
+      action: 'FILL_CARD',
+      itemId: card.itemId,
+    })) as FillCardActionResult | undefined;
+    if (response?.success) {
+      showToast('Card details filled.');
+    } else {
+      showToast(response?.message || 'Could not fill card details.');
+    }
+  } catch {
+    showToast('Card fill failed. Is the page loaded?');
+  }
+}
+
+async function copyCardField(
+  card: CardSummaryMetadata,
+  field: 'number' | 'cvv',
+): Promise<void> {
+  if (!activeTabIsHttps) {
+    showToast('Open an HTTPS checkout page to copy card details.');
+    return;
+  }
+
+  const request: GetCardDetailsRequest = {
+    type: HostRequestType.GET_CARD_DETAILS,
+    itemId: card.itemId,
+    pageUrl: activeTabUrl,
+    requestId: crypto.randomUUID(),
+    timestamp: Date.now(),
+    protocolVersion: 1,
+  };
+
+  try {
+    const response = (await chrome.runtime.sendMessage(request)) as ExtensionResponse | undefined;
+
+    if (response?.type === ExtensionResponseType.CARD_DETAILS_RESPONSE) {
+      const details = response as CardDetailsResponse;
+      let value = field === 'number' ? (details.cardNumber || '') : (details.cvv || '');
+      try {
+        const label = field === 'number' ? 'Card number' : 'CVV';
+        if (!value) {
+          showToast(`${label} is empty.`);
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(value);
+        } catch {
+          showToast('Copy failed. Select the value and copy manually.');
+          return;
+        }
+
+        let preferences = currentPreferences;
+        if (!preferences) {
+          try {
+            preferences = await getExtensionPreferences();
+            currentPreferences = preferences;
+          } catch {
+            preferences = null;
+          }
+        }
+
+        if (preferences?.clearClipboardAfterCopy) {
+          const seconds = preferences.clipboardClearAfterSeconds;
+          scheduleGeneratorClipboardClear(seconds);
+          showToast(`${label} copied - will clear in ${seconds}s`);
+        } else {
+          showToast(`${label} copied.`);
+        }
+      } finally {
+        // SECURITY: Wipe card material before leaving scope.
+        value = secureClearString(value);
+        details.cardholderName = secureClearString(details.cardholderName);
+        details.cardNumber = secureClearString(details.cardNumber);
+        details.expMonth = secureClearString(details.expMonth);
+        details.expYear = secureClearString(details.expYear);
+        details.cvv = secureClearString(details.cvv);
+      }
+      return;
+    }
+
+    if (response?.type === ExtensionResponseType.VAULT_LOCKED) {
+      showToast('Vault is locked. Unlock in the desktop app.');
+    } else if (response?.type === ExtensionResponseType.HOST_SHUTDOWN) {
+      showToast('SecurePass Manager is closed. Open the app and retry.');
+    } else if (response?.type === ExtensionResponseType.ERROR) {
+      showToast((response as ErrorResponse).message || 'Could not retrieve card details.');
+    } else {
+      showToast('Could not retrieve card details.');
+    }
+  } catch {
+    showToast('Desktop app not connected. Open SecurePass Manager and retry.');
+  }
+}
+
+function switchPopupTab(tab: 'passwords' | 'cards'): void {
+  if (activePopupTab === tab) return;
+  activePopupTab = tab;
+  const isCards = tab === 'cards';
+
+  tabPasswords.classList.toggle('active', !isCards);
+  tabCards.classList.toggle('active', isCards);
+  tabPasswords.setAttribute('aria-selected', String(!isCards));
+  tabCards.setAttribute('aria-selected', String(isCards));
+
+  content.style.display = isCards ? 'none' : '';
+  cardsContent.style.display = isCards ? '' : 'none';
+
+  if (isCards) {
+    searchWrapper.style.display = 'none';
+    searchSeparator.style.display = 'none';
+    void fetchCards();
+  } else {
+    void fetchMatchingItems();
+  }
+}
+
+tabPasswords.addEventListener('click', () => switchPopupTab('passwords'));
+tabCards.addEventListener('click', () => switchPopupTab('cards'));
 
 // ---------------------------------------------------------------------------
 // Fase 5: popup password/passphrase generator (shared generator module)
@@ -837,4 +1206,73 @@ function generateCurrentValue(): string {
     : generatePassword({ length: Number(genLength.value) });
 }
 
+// ---------------------------------------------------------------------------
+// Pairing SAS banner (WS handshake waiting for desktop confirmation)
+// ---------------------------------------------------------------------------
+
+interface PairingStatePayload {
+  pairingId: string;
+  sasCode: string;
+  expiresAt: number;
+  expiresInMs: number;
+}
+
+let pairingCountdownTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopPairingCountdown(): void {
+  if (pairingCountdownTimer) {
+    clearInterval(pairingCountdownTimer);
+    pairingCountdownTimer = null;
+  }
+}
+
+function renderPairingBanner(pairing: PairingStatePayload | null | undefined): void {
+  if (!pairingBanner || !pairingCodeEl || !pairingMetaEl) return;
+
+  if (!pairing || typeof pairing.sasCode !== 'string' || pairing.sasCode.length === 0) {
+    pairingBanner.style.display = 'none';
+    pairingCodeEl.textContent = '------';
+    stopPairingCountdown();
+    return;
+  }
+
+  pairingBanner.style.display = '';
+  pairingCodeEl.textContent = pairing.sasCode;
+
+  const updateMeta = (): void => {
+    const remainingSeconds = Math.max(0, Math.ceil((pairing.expiresAt - Date.now()) / 1000));
+    pairingMetaEl.textContent =
+      remainingSeconds > 0
+        ? `Waiting for approval in SecurePass Manager - expires in ${remainingSeconds}s`
+        : 'Pairing request expired. Reload the extension to try again.';
+  };
+
+  stopPairingCountdown();
+  updateMeta();
+  pairingCountdownTimer = setInterval(updateMeta, 1000);
+}
+
+async function initPairingBanner(): Promise<void> {
+  try {
+    const response = (await chrome.runtime.sendMessage({ action: 'getPairingState' })) as
+      | { pairing?: PairingStatePayload | null }
+      | undefined;
+    renderPairingBanner(response?.pairing ?? null);
+  } catch {
+    renderPairingBanner(null);
+  }
+
+  try {
+    chrome.runtime.onMessage.addListener((message: { action?: string; pairing?: PairingStatePayload | null }) => {
+      if (message?.action === 'pairingStateChanged') {
+        renderPairingBanner(message.pairing ?? null);
+      }
+      return false;
+    });
+  } catch {
+    // Listener setup failure must not break the popup.
+  }
+}
+
 fetchMatchingItems();
+void initPairingBanner();

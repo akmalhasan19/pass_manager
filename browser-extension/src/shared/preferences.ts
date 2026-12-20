@@ -11,6 +11,8 @@ export interface ExtensionPreferences {
   enableExternalFavicons: boolean;
   /** Show inline password generator suggestion on sign-up & password-change forms (default: true). */
   offerInlinePasswordGenerator: boolean;
+  /** Show inline card picker when focusing a card-number field on HTTPS checkout pages (default: true). */
+  offerCardAutofill: boolean;
 }
 
 export const EXTENSION_PREFERENCES_KEY = 'extensionPreferences';
@@ -24,6 +26,7 @@ export const DEFAULT_EXTENSION_PREFERENCES: ExtensionPreferences = {
   autoCopyTotpOnAutofill: true,
   enableExternalFavicons: false,
   offerInlinePasswordGenerator: true,
+  offerCardAutofill: true,
 };
 
 const VALID_CLICK_ACTIONS: DefaultItemClickAction[] = ['autofill', 'copy-password', 'copy-username'];
@@ -86,6 +89,10 @@ export function normalizeExtensionPreferences(value: unknown): ExtensionPreferen
     offerInlinePasswordGenerator: normalizeBoolean(
       raw.offerInlinePasswordGenerator,
       DEFAULT_EXTENSION_PREFERENCES.offerInlinePasswordGenerator,
+    ),
+    offerCardAutofill: normalizeBoolean(
+      raw.offerCardAutofill,
+      DEFAULT_EXTENSION_PREFERENCES.offerCardAutofill,
     ),
   };
 }

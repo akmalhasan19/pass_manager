@@ -151,6 +151,9 @@ export interface EncryptedMessageEnvelope {
 
   /** Base64-encoded AES-256-GCM ciphertext. */
   ciphertext: string;
+
+  /** Signed session token (additive, wajib untuk WebSocket pasca-handshake). */
+  sessionToken?: string;
 }
 
 /**

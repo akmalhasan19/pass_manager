@@ -98,6 +98,8 @@ export const IPC_CHANNELS = {
   HEALTH_ANALYZE: 'health:analyze',
   HEALTH_CHECK_BREACHES: 'health:checkBreaches',
   HEALTH_BREACH_PROGRESS: 'health:breachProgress',
+  HEALTH_GET_CACHED_BREACHES: 'health:getCachedBreaches',
+  HEALTH_CLEAR_CACHED_BREACHES: 'health:clearCachedBreaches',
 
   TAG_GET_ALL: 'tag:getAll',
   TAG_GET_ALL_WITH_COUNTS: 'tag:getAllWithCounts',
@@ -194,4 +196,12 @@ export const IPC_CHANNELS = {
   EXTENSION_INSTALL_HOST: 'extension:installHost',
   EXTENSION_UNINSTALL_HOST: 'extension:uninstallHost',
   EXTENSION_OPEN_STORE: 'extension:openStore',
+
+  // Browser Extension pairing & trusted clients (v0.13.0)
+  EXTENSION_LIST_TRUSTED: 'extension:listTrusted',
+  EXTENSION_REVOKE_TRUSTED: 'extension:revokeTrusted',
+  EXTENSION_APPROVE_PAIRING: 'extension:approvePairing',
+  EXTENSION_REJECT_PAIRING: 'extension:rejectPairing',
+  EXTENSION_PAIRING_REQUEST: 'extension:pairingRequest',
+  EXTENSION_PAIRING_RESOLVED: 'extension:pairingResolved',
 } as const;

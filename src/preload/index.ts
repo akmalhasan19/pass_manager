@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { IpcRendererEvent } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipcChannels';
 import type {
   AppNavigateEvent,
@@ -19,6 +20,11 @@ import type {
   AuditLogQueryOptions,
   AuditLogQueryResult,
   VaultLockReason,
+  BreachCheckReport,
+  TrustedExtensionClient,
+  PendingExtensionPairing,
+  PairingApprovalPayload,
+  PairingResolvedEvent,
 } from '../shared/types';
 
 const api = {
@@ -349,6 +355,17 @@ const api = {
   health: {
     analyze: (oldDays?: number) => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_ANALYZE, { oldDays }),
     checkBreaches: () => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_CHECK_BREACHES),
+    getCachedBreaches: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.HEALTH_GET_CACHED_BREACHES) as Promise<{
+        success: boolean;
+        data?: BreachCheckReport | null;
+        error?: string;
+      }>,
+    clearCachedBreaches: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.HEALTH_CLEAR_CACHED_BREACHES) as Promise<{
+        success: boolean;
+        error?: string;
+      }>,
     onBreachProgress: (callback: (progress: { completed: number; total: number }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.HEALTH_BREACH_PROGRESS, (_event, progress) => callback(progress)),
     removeBreachProgressListener: () =>
@@ -484,6 +501,45 @@ const api = {
     uninstallHost: () => ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_UNINSTALL_HOST),
     openStore: (browser: 'chrome' | 'firefox' | 'edge') =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_OPEN_STORE, { browser }),
+    listTrusted: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_LIST_TRUSTED) as Promise<{
+        success: boolean;
+        data?: TrustedExtensionClient[];
+        error?: string;
+      }>,
+    revokeTrusted: (clientId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_REVOKE_TRUSTED, { clientId }) as Promise<{
+        success: boolean;
+        error?: string;
+      }>,
+    approvePairing: (payload: PairingApprovalPayload) =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_APPROVE_PAIRING, payload) as Promise<{
+        success: boolean;
+        error?: string;
+      }>,
+    rejectPairing: (pairingId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_REJECT_PAIRING, { pairingId }) as Promise<{
+        success: boolean;
+        error?: string;
+      }>,
+    // SECURITY: listener push pairing mengembalikan fungsi cleanup agar
+    // renderer tidak meninggalkan referensi setelah modal unmount/lock.
+    onPairingRequest: (callback: (request: PendingExtensionPairing) => void) => {
+      const handler = (_event: IpcRendererEvent, request: PendingExtensionPairing) =>
+        callback(request);
+      ipcRenderer.on(IPC_CHANNELS.EXTENSION_PAIRING_REQUEST, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PAIRING_REQUEST, handler);
+      };
+    },
+    onPairingResolved: (callback: (event: PairingResolvedEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, resolved: PairingResolvedEvent) =>
+        callback(resolved);
+      ipcRenderer.on(IPC_CHANNELS.EXTENSION_PAIRING_RESOLVED, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.EXTENSION_PAIRING_RESOLVED, handler);
+      };
+    },
   },
 };
 
@@ -527,6 +583,9 @@ function removeAllSensitiveListeners(): void {
   ipcRenderer.removeAllListeners(IPC_CHANNELS.AUTH_AUTO_LOCK_STATUS);
   // Remove Main-Process forced lock notification listener
   ipcRenderer.removeAllListeners(IPC_CHANNELS.AUTH_LOCKED);
+  // Remove extension pairing push listeners
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.EXTENSION_PAIRING_REQUEST);
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.EXTENSION_PAIRING_RESOLVED);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

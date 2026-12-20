@@ -118,6 +118,17 @@ function LoadingSkeleton({ lines = 4 }: LoadingSkeletonProps) {
 
 const CHART_COLORS = ['#22c55e', '#ef4444', '#f59e0b', '#f97316'];
 
+function formatCheckedAt(ts: number): string {
+  if (!ts) return '-';
+  return new Date(ts).toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 /** Label badge status kedaluwarsa untuk satu entry (v0.9.0 Fase 2). */
 function expiryBadgeLabel(
   entry: ExpiringCredentialEntry,
@@ -201,6 +212,27 @@ export default function PasswordHealthView({
     loadReport();
   }, [loadReport]);
 
+  // v0.13.0 Fase 2: load the persisted HIBP breach cache on mount so the last
+  // opt-in result (and its timestamp) is visible without running a new scan.
+  useEffect(() => {
+    let cancelled = false;
+    const pending = window.electron.health.getCachedBreaches?.();
+    if (!pending) return;
+    pending
+      .then((result) => {
+        if (cancelled) return;
+        if (result.success && result.data) {
+          setBreachReport(result.data);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: the card simply starts without cached results.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const goToItem = useCallback(
     (itemId: string) => {
       onSelectItem?.(itemId);
@@ -224,6 +256,26 @@ export default function PasswordHealthView({
       clearBreachState();
       window.electron.health.removeBreachProgressListener?.();
     };
+  }, []);
+
+  const clearCachedResults = useCallback(async () => {
+    try {
+      const result = await window.electron.health.clearCachedBreaches?.();
+      if (!result) {
+        setBreachReport(null);
+        return;
+      }
+      if (!result.success) {
+        setBreachError(result.error || tRef.current('health.breach.clearFailed'));
+        return;
+      }
+      setBreachReport(null);
+      setBreachError(null);
+    } catch (err) {
+      setBreachError(
+        err instanceof Error ? err.message : tRef.current('health.breach.clearFailed'),
+      );
+    }
   }, []);
 
   const runBreachCheck = useCallback(async () => {
@@ -388,6 +440,24 @@ export default function PasswordHealthView({
 
         {breachReport && (
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-surface-500 dark:text-surface-400">
+                {t('health.breach.cachedNote')}
+              </p>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('health.breach.cachedAt', { time: formatCheckedAt(breachReport.checkedAt) })}
+                </span>
+                <button
+                  type="button"
+                  className="notion-button-ghost h-7 shrink-0 text-xs disabled:opacity-50"
+                  disabled={breachChecking}
+                  onClick={() => void clearCachedResults()}
+                >
+                  {t('health.breach.clearButton')}
+                </button>
+              </div>
+            </div>
             {breachReport.failedCount > 0 && (
               <div className="rounded-lg bg-amber-100 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
                 {t('health.breach.partialFailed', { count: breachReport.failedCount })}
@@ -638,7 +708,9 @@ export default function PasswordHealthView({
                   <div className="truncate text-sm text-surface-900 dark:text-white">
                     {wp.title}
                   </div>
-                  <div className="text-xs text-surface-400 dark:text-surface-500">{wp.reason}</div>
+                  <div className="text-xs text-surface-400 dark:text-surface-500">
+                    {wp.reasonCode ? t(`health.weakReason.${wp.reasonCode}`) : wp.reason}
+                  </div>
                 </div>
                 <Gobtn onClick={() => goToItem(wp.itemId)} />
               </div>

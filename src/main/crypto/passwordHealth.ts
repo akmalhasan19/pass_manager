@@ -8,8 +8,10 @@ import type {
   CustomFieldType,
   ExpirySummary,
   ExpiringCredentialEntry,
+  WeakPasswordEntry,
 } from '../../shared/types';
 import { EXPIRY_TRACKING_CONFIG } from '../../shared/constants';
+import { evaluatePasswordStrengthDetailed } from './passwordStrengthEngine';
 
 export interface PasswordHealthOptions {
   weakThreshold: number;
@@ -43,45 +45,24 @@ function hashPassword(password: string): string {
 }
 
 /**
- * Evaluates a single password for weakness based on length,
- * character variety, and common pattern checks.
+ * Evaluates a single password for weakness using the pattern-aware offline
+ * strength engine (v0.13.0): length/variety, common-word + l33tspeak patterns,
+ * keyboard walks, sequences/repetition, date patterns, context tokens, and
+ * effective entropy.
  * @param password - The password to evaluate
- * @returns Object with `isWeak` flag and optional `reason` string
+ * @param context - Optional non-sensitive context (username, url)
+ * @returns Object with `isWeak` flag, optional `reasonCode` and `reason` string
  */
-function evaluatePasswordStrength(password: string): { isWeak: boolean; reason?: string } {
-  if (password.length < 8) {
-    return { isWeak: true, reason: 'Shorter than 8 characters' };
-  }
-  if (password.length < 12) {
-    return { isWeak: true, reason: 'Shorter than 12 characters' };
-  }
-  let variety = 0;
-  if (/[a-z]/.test(password)) variety++;
-  if (/[A-Z]/.test(password)) variety++;
-  if (/\d/.test(password)) variety++;
-  if (/[^a-zA-Z0-9]/.test(password)) variety++;
-  if (variety < 3) {
-    return { isWeak: true, reason: 'Lacks character variety' };
-  }
-  const common = [
-    'password',
-    '123456',
-    'qwerty',
-    'admin',
-    'letmein',
-    'welcome',
-    'monkey',
-    'dragon',
-    'master',
-    'passw0rd',
-  ];
-  const lower = password.toLowerCase();
-  for (const word of common) {
-    if (lower.includes(word)) {
-      return { isWeak: true, reason: `Contains common pattern "${word}"` };
-    }
-  }
-  return { isWeak: false };
+function evaluatePasswordStrength(
+  password: string,
+  context?: { username?: string; url?: string },
+): { isWeak: boolean; reason?: string; reasonCode?: WeakPasswordEntry['reasonCode'] } {
+  const result = evaluatePasswordStrengthDetailed(password, context);
+  return {
+    isWeak: result.isWeak,
+    reason: result.reason || undefined,
+    reasonCode: result.reasonCode ?? undefined,
+  };
 }
 
 /**
@@ -447,13 +428,17 @@ export function analyzeHealth(
     existing.push({ itemId: item.id, title: item.title });
     passwordHashMap.set(hash, existing);
 
-    const strength = evaluatePasswordStrength(password);
+    const strength = evaluatePasswordStrength(password, {
+      username: item.username ?? undefined,
+      url: item.url ?? undefined,
+    });
     if (strength.isWeak) {
       weakCount++;
       weakPasswords.push({
         itemId: item.id,
         title: item.title,
         reason: strength.reason || 'Weak',
+        ...(strength.reasonCode ? { reasonCode: strength.reasonCode } : {}),
       });
     } else {
       strongCount++;

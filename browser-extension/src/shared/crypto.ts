@@ -26,6 +26,12 @@ import {
 /** HKDF info string for shared secret derivation (must match main app). */
 const HKDF_INFO = 'SecurePass Manager v1 Shared Key';
 
+/** HKDF info string for deriving the envelope HMAC key (must match main app). */
+const SESSION_SIGNING_INFO = 'SecurePass Manager v1 Session Signing Key';
+
+/** Storage key for the persistent extension identity key pair. */
+const IDENTITY_STORAGE_KEY = 'sp_extension_identity_v1';
+
 /** HKDF salt (empty padding, must match main app). */
 const HKDF_SALT = new Uint8Array(32).fill(0x43); // 'C'
 
@@ -163,6 +169,227 @@ export async function deriveSharedKey(
   );
 
   return aesKey;
+}
+
+// ---------------------------------------------------------------------------
+// Persistent ECDSA P-256 identity (WebSocket pairing)
+// ---------------------------------------------------------------------------
+
+/** Extension identity key pair used to prove continuity across sessions. */
+export interface IdentityKeyPair {
+  /** SPKI DER public key, base64-encoded (matches host verification). */
+  publicKeyBase64: string;
+  /** Non-extractable private CryptoKey for ECDSA signing. */
+  privateKey: CryptoKey;
+}
+
+interface StoredExtensionIdentity {
+  version: 1;
+  privateKeyJwk: JsonWebKey;
+  publicKeyBase64: string;
+}
+
+function getIdentityStorageArea(): {
+  get: (keys: string | string[]) => Promise<Record<string, unknown>>;
+  set: (items: Record<string, unknown>) => Promise<void>;
+} | null {
+  try {
+    const g = globalThis as unknown as {
+      chrome?: {
+        storage?: {
+          local?: {
+            get: (keys: string | string[]) => Promise<Record<string, unknown>>;
+            set: (items: Record<string, unknown>) => Promise<void>;
+          };
+        };
+      };
+    };
+    return g.chrome?.storage?.local ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generate a fresh ECDSA P-256 identity key pair.
+ * Public key is exported as SPKI DER base64; the private key is extractable
+ * only long enough to persist its JWK representation.
+ */
+export async function generateIdentityKeyPair(): Promise<{
+  keyPair: CryptoKeyPair;
+  publicKeyBase64: string;
+}> {
+  const keyPair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const spki = await crypto.subtle.exportKey('spki', keyPair.publicKey);
+  return {
+    keyPair,
+    publicKeyBase64: arrayBufferToBase64(spki),
+  };
+}
+
+/**
+ * Load the persistent extension identity key pair from `chrome.storage.local`,
+ * generating and persisting a new one on first use. Falls back to an
+ * ephemeral in-memory key pair when storage is unavailable (e.g. tests).
+ */
+export async function getOrCreateIdentityKeyPair(): Promise<IdentityKeyPair> {
+  const storage = getIdentityStorageArea();
+  if (storage) {
+    try {
+      const stored = await storage.get(IDENTITY_STORAGE_KEY);
+      const raw = stored?.[IDENTITY_STORAGE_KEY] as Partial<StoredExtensionIdentity> | undefined;
+      if (
+        raw &&
+        raw.version === 1 &&
+        typeof raw.publicKeyBase64 === 'string' &&
+        raw.publicKeyBase64.length > 0 &&
+        raw.privateKeyJwk &&
+        typeof raw.privateKeyJwk === 'object'
+      ) {
+        const privateKey = await crypto.subtle.importKey(
+          'jwk',
+          raw.privateKeyJwk,
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          false,
+          ['sign'],
+        );
+        return { publicKeyBase64: raw.publicKeyBase64, privateKey };
+      }
+    } catch {
+      // Corrupt/unreadable identity falls through to regeneration.
+    }
+  }
+
+  const { keyPair, publicKeyBase64 } = await generateIdentityKeyPair();
+  const privateKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
+
+  if (storage) {
+    try {
+      const toStore: StoredExtensionIdentity = {
+        version: 1,
+        privateKeyJwk,
+        publicKeyBase64,
+      };
+      await storage.set({ [IDENTITY_STORAGE_KEY]: toStore });
+    } catch {
+      // Persistence is best-effort; the in-memory key still works this session.
+    }
+  }
+
+  const privateKey = await crypto.subtle.importKey(
+    'jwk',
+    privateKeyJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  );
+  return { publicKeyBase64, privateKey };
+}
+
+/** Sign the pairing challenge nonce with the persistent identity key. */
+export async function signChallenge(
+  privateKey: CryptoKey,
+  challengeNonce: string,
+): Promise<string> {
+  const data = new TextEncoder().encode(challengeNonce);
+  const signature = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    privateKey,
+    data,
+  );
+  return arrayBufferToBase64(signature);
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket session keys (AES-GCM + HMAC, matching the main app)
+// ---------------------------------------------------------------------------
+
+/** Session keys derived from the WebSocket ECDH handshake. */
+export interface WsSessionKeys {
+  aesKey: CryptoKey;
+  hmacKey: CryptoKey;
+  hmacKeyBase64: string;
+}
+
+async function deriveSharedKeyBits(
+  privateKey: CryptoKey,
+  peerPublicKeyBase64: string,
+): Promise<ArrayBuffer> {
+  const peerPublicKey = await crypto.subtle.importKey(
+    'raw',
+    base64ToArrayBuffer(peerPublicKeyBase64),
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    [],
+  );
+  const sharedSecretBits = await crypto.subtle.deriveBits(
+    { name: 'ECDH', public: peerPublicKey },
+    privateKey,
+    256,
+  );
+  const hkdfKey = await crypto.subtle.importKey(
+    'raw',
+    sharedSecretBits,
+    { name: 'HKDF' },
+    false,
+    ['deriveBits'],
+  );
+  return crypto.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: HKDF_SALT,
+      info: new TextEncoder().encode(HKDF_INFO),
+    },
+    hkdfKey,
+    256,
+  );
+}
+
+/**
+ * Derive the AES-256-GCM key and the HMAC signing key used by WebSocket
+ * encrypted envelopes. Mirrors `deriveSharedKey()` + `deriveSessionSigningKey()`
+ * in the main app.
+ */
+export async function deriveWebSocketSessionKeys(
+  privateKey: CryptoKey,
+  peerPublicKeyBase64: string,
+): Promise<WsSessionKeys> {
+  const sharedKeyBits = await deriveSharedKeyBits(privateKey, peerPublicKeyBase64);
+
+  const aesKey = await crypto.subtle.importKey(
+    'raw',
+    sharedKeyBits,
+    { name: 'AES-GCM', length: AES_KEY_LENGTH },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+
+  const hkdfKey = await crypto.subtle.importKey(
+    'raw',
+    sharedKeyBits,
+    { name: 'HKDF' },
+    false,
+    ['deriveBits'],
+  );
+  const signingKeyBits = await crypto.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: HKDF_SALT,
+      info: new TextEncoder().encode(SESSION_SIGNING_INFO),
+    },
+    hkdfKey,
+    256,
+  );
+  const hmacKeyBase64 = arrayBufferToBase64(signingKeyBits);
+  const hmacKey = await importHMACKey(hmacKeyBase64);
+
+  return { aesKey, hmacKey, hmacKeyBase64 };
 }
 
 // ---------------------------------------------------------------------------
@@ -377,11 +604,37 @@ export function parseHandshakeComplete(
  * @param plaintextMessage - The message to encrypt.
  * @returns A complete EncryptedMessageEnvelope.
  */
+function buildEnvelopeSignInput(
+  type: string,
+  sessionId: string,
+  nonceBase64: string,
+  ciphertextBase64: string,
+): ArrayBuffer {
+  const encoder = new TextEncoder();
+  const typeBytes = encoder.encode(type);
+  const sessionBytes = encoder.encode(sessionId);
+  const nonceBytes = new Uint8Array(base64ToArrayBuffer(nonceBase64));
+  const ciphertextBytes = new Uint8Array(base64ToArrayBuffer(ciphertextBase64));
+  const combined = new Uint8Array(
+    typeBytes.length + sessionBytes.length + nonceBytes.length + ciphertextBytes.length,
+  );
+  let offset = 0;
+  combined.set(typeBytes, offset);
+  offset += typeBytes.length;
+  combined.set(sessionBytes, offset);
+  offset += sessionBytes.length;
+  combined.set(nonceBytes, offset);
+  offset += nonceBytes.length;
+  combined.set(ciphertextBytes, offset);
+  return combined.buffer;
+}
+
 export async function createEncryptedEnvelope(
   aesKey: CryptoKey,
   hmacKey: CryptoKey,
   sessionId: string,
   plaintextMessage: object,
+  sessionToken?: string,
 ): Promise<EncryptedMessageEnvelope> {
   const plaintext = new TextEncoder().encode(
     JSON.stringify(plaintextMessage),
@@ -392,8 +645,14 @@ export async function createEncryptedEnvelope(
     plaintext.buffer as ArrayBuffer,
   );
 
-  // Sign: HMAC-SHA256("ENCRYPTED_REQUEST" + sessionId + nonce + ciphertext)
-  const signInput = `ENCRYPTED_REQUEST${sessionId}${nonce}${ciphertext}`;
+  // Sign: HMAC-SHA256(type || sessionId || rawNonce || rawCiphertextBytes),
+  // matching the main app's decryptMessage() verification.
+  const signInput = buildEnvelopeSignInput(
+    HandshakeMessageType.ENCRYPTED_REQUEST,
+    sessionId,
+    nonce,
+    ciphertext,
+  );
   const signature = await signHMAC(hmacKey, signInput);
 
   return {
@@ -403,6 +662,7 @@ export async function createEncryptedEnvelope(
     nonce,
     authTag,
     ciphertext,
+    ...(sessionToken ? { sessionToken } : {}),
   };
 }
 
@@ -420,8 +680,13 @@ export async function decryptEnvelope(
   hmacKey: CryptoKey,
   envelope: EncryptedMessageEnvelope,
 ): Promise<unknown> {
-  // Verify HMAC signature
-  const signInput = `${envelope.type}${envelope.sessionId}${envelope.nonce}${envelope.ciphertext}`;
+  // Verify HMAC signature (raw-byte canonical form matching the main app)
+  const signInput = buildEnvelopeSignInput(
+    envelope.type,
+    envelope.sessionId,
+    envelope.nonce,
+    envelope.ciphertext,
+  );
   const valid = await verifyHMAC(hmacKey, envelope.signature, signInput);
 
   if (!valid) {

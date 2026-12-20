@@ -599,6 +599,27 @@ export interface TwoFactorCoverageSummary {
   favoritesWithoutTwoFactor: Array<{ itemId: string; title: string; url: string }>;
 }
 
+// --- Fitur 2: Kode alasan terstruktur password lemah (v0.13.0 Fase 0) ---
+
+export type WeakPasswordReasonCode =
+  | 'too_short_8'
+  | 'too_short_12'
+  | 'low_variety'
+  | 'common_password'
+  | 'l33t_common_pattern'
+  | 'keyboard_walk'
+  | 'sequence_or_repeat'
+  | 'contains_username_or_domain'
+  | 'low_entropy';
+
+export interface WeakPasswordEntry {
+  itemId: string;
+  title: string;
+  reason: string;
+  /** Opsional (aditif, backward-compatible) untuk i18n alasan lemah di UI. */
+  reasonCode?: WeakPasswordReasonCode;
+}
+
 export interface HealthReport {
   total: number;
   weak: number;
@@ -606,7 +627,7 @@ export interface HealthReport {
   old: number;
   strong: number;
   score: 'A' | 'B' | 'C' | 'D' | 'F';
-  weakPasswords: Array<{ itemId: string; title: string; reason: string }>;
+  weakPasswords: WeakPasswordEntry[];
   reusedPasswords: Array<{
     hash: string;
     count: number;
@@ -1469,6 +1490,11 @@ export type SecurityAuditEventType =
   | 'extension_credential_read'
   | 'extension_item_created'
   | 'extension_item_updated'
+  | 'extension_paired'
+  | 'extension_pairing_rejected'
+  | 'extension_revoked'
+  | 'extension_card_read'
+  | 'hibp_breach_check_completed'
   | 'audit_log_cleared';
 
 export interface SecurityAuditEvent {
@@ -1493,4 +1519,81 @@ export interface AuditLogQueryOptions {
 export interface AuditLogQueryResult {
   events: SecurityAuditEvent[];
   total: number;
+}
+
+// --- Fitur 1: Interactive Extension Pairing & Trust Service (v0.13.0) ---
+
+export type ExtensionBrowserId = 'chrome' | 'edge' | 'brave' | 'firefox' | 'other';
+
+/**
+ * Klien browser extension yang sudah dipercaya (recipient pairing).
+ * SECURITY: Hanya menyimpan PUBLIC identity key — tidak pernah private key,
+ * kredensial, atau material rahasia lain.
+ */
+export interface TrustedExtensionClient {
+  /** ID unik lokal untuk entri trust ini (nanoid). */
+  clientId: string;
+  /** Extension ID yang dilaporkan browser (chrome-extension://... atau UUID Firefox). */
+  extensionId: string;
+  /** Origin penuh terverifikasi saat pairing (mis. "chrome-extension://abcd..."). */
+  origin: string;
+  /** Nama ramah pengguna yang dikonfirmasi di dialog pairing (mis. "Chrome - Laptop"). */
+  label: string;
+  /** Identitas browser (chrome | edge | brave | firefox | other). */
+  browser: ExtensionBrowserId;
+  /** Public key statis/identitas extension (ECDSA P-256 SPKI base64). */
+  identityPublicKey: string;
+  /** 8 hex chars SHA-256(identityPublicKey) untuk tampilan UI & audit log. */
+  keyFingerprint: string;
+  /** Waktu pairing pertama (epoch ms). */
+  pairedAt: number;
+  /** Terakhir kali koneksi terverifikasi (epoch ms). */
+  lastSeenAt: number;
+}
+
+/** Permintaan pairing yang sedang menunggu keputusan user di desktop. */
+export interface PendingExtensionPairing {
+  pairingId: string;
+  extensionId: string;
+  origin: string;
+  browser: ExtensionBrowserId;
+  identityPublicKey: string;
+  keyFingerprint: string;
+  /** Kode SAS 6 karakter Crockford Base32 untuk dicocokkan user. */
+  sasCode: string;
+  /** Saran label default (mis. "Chrome Extension"). */
+  suggestedLabel: string;
+  /** Epoch ms saat permintaan kedaluwarsa. */
+  expiresAt: number;
+}
+
+/** Input dari renderer saat user menyetujui permintaan pairing. */
+export interface PairingApprovalPayload {
+  pairingId: string;
+  label: string;
+}
+
+/** Event push Main -> Renderer saat permintaan pairing selesai/dibatalkan. */
+export interface PairingResolvedEvent {
+  pairingId: string;
+  approved: boolean;
+  /** Alasan opsional non-sensitif (mis. "rejected", "expired", "timeout"). */
+  reason?: string;
+}
+
+// --- Fitur 2: Persistent HIBP Breach Cache (v0.13.0) ---
+
+export interface PersistedBreachEntry {
+  breachCount: number;
+  /** Snapshot `item.passwordUpdatedAt ?? item.updatedAt` saat cek dilakukan. */
+  passwordUpdatedAt: number;
+}
+
+export interface PersistedBreachCache {
+  version: 1;
+  checkedAt: number;
+  totalChecked: number;
+  failedCount: number;
+  /** Hanya menyimpan itemId yang terdeteksi bocor (breachCount > 0) untuk menjaga ukuran kecil. */
+  breachedItems: Record<string, PersistedBreachEntry>;
 }

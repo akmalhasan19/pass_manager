@@ -299,6 +299,14 @@ if (!gotTheLock) {
     // This allows the extension to connect even when Native Messaging is unavailable
     startWebSocketFallbackServer({
       onRequest: handleExtensionRequest,
+      onPairingRequest: (request) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send(IPC_CHANNELS.EXTENSION_PAIRING_REQUEST, request);
+      },
+      onPairingResolved: (event) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send(IPC_CHANNELS.EXTENSION_PAIRING_RESOLVED, event);
+      },
     })
       .then((wsPort) => {
         logger.info('WebSocket fallback server started', { wsPort });

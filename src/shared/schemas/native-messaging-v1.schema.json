@@ -37,7 +37,9 @@
         "UPDATE_ITEM",
         "SEARCH_ITEMS",
         "UPDATE_EXTENSION_SETTINGS",
-        "FOCUS_APP"
+        "FOCUS_APP",
+        "LIST_CARDS",
+        "GET_CARD_DETAILS"
       ],
       "description": "Message types sent from the browser extension TO the Electron host."
     },
@@ -54,6 +56,8 @@
         "SEARCH_ITEMS_RESPONSE",
         "EXTENSION_SETTINGS_RESPONSE",
         "FOCUS_APP_RESPONSE",
+        "CARDS_LIST_RESPONSE",
+        "CARD_DETAILS_RESPONSE",
         "HOST_SHUTDOWN",
         "ERROR"
       ],
@@ -75,7 +79,8 @@
         "CLIPBOARD_FAILED",
         "INTERNAL_ERROR",
         "RATE_LIMITED",
-        "UNAUTHORIZED"
+        "UNAUTHORIZED",
+        "CARD_NOT_FOUND"
       ],
       "description": "Standardized error codes for protocol-level errors."
     },
@@ -583,6 +588,159 @@
         }
       ]
     },
+    "CardSummaryMetadata": {
+      "type": "object",
+      "required": [
+        "itemId",
+        "title",
+        "cardholderName",
+        "brand",
+        "last4",
+        "expiryDisplay",
+        "isFavorite"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "cardholderName": {
+          "type": "string"
+        },
+        "brand": {
+          "type": "string",
+          "enum": ["visa", "mastercard", "amex", "jcb", "discover", "generic"]
+        },
+        "last4": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "expiryDisplay": {
+          "type": "string"
+        },
+        "isFavorite": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ListCardsRequest": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "LIST_CARDS"
+            }
+          }
+        }
+      ]
+    },
+    "GetCardDetailsRequest": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "itemId", "pageUrl"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "GET_CARD_DETAILS"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "pageUrl": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          }
+        }
+      ]
+    },
+    "CardsListResponse": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "cards"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "CARDS_LIST_RESPONSE"
+            },
+            "cards": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/CardSummaryMetadata" },
+              "maxItems": 50
+            }
+          }
+        }
+      ]
+    },
+    "CardDetailsResponse": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "itemId",
+            "cardholderName",
+            "cardNumber",
+            "expMonth",
+            "expYear",
+            "cvv",
+            "brand",
+            "expiryDisplay"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "CARD_DETAILS_RESPONSE"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "cardholderName": {
+              "type": "string"
+            },
+            "cardNumber": {
+              "type": "string"
+            },
+            "expMonth": {
+              "type": "string",
+              "pattern": "^(0[1-9]|1[0-2]|)$"
+            },
+            "expYear": {
+              "type": "string",
+              "pattern": "^([0-9]{4}|)$"
+            },
+            "cvv": {
+              "type": "string"
+            },
+            "brand": {
+              "type": "string",
+              "enum": ["visa", "mastercard", "amex", "jcb", "discover", "generic"]
+            },
+            "expiryDisplay": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
     "HostRequest": {
       "oneOf": [
         { "$ref": "#/definitions/GetCredentialsRequest" },
@@ -591,7 +749,9 @@
         { "$ref": "#/definitions/LockVaultRequest" },
         { "$ref": "#/definitions/UpdateItemRequest" },
         { "$ref": "#/definitions/SearchItemsRequest" },
-        { "$ref": "#/definitions/FocusAppRequest" }
+        { "$ref": "#/definitions/FocusAppRequest" },
+        { "$ref": "#/definitions/ListCardsRequest" },
+        { "$ref": "#/definitions/GetCardDetailsRequest" }
       ],
       "description": "Any message sent from the browser extension to the Electron host."
     },
@@ -605,6 +765,8 @@
         { "$ref": "#/definitions/UpdateItemResponse" },
         { "$ref": "#/definitions/SearchItemsResponse" },
         { "$ref": "#/definitions/FocusAppResponse" },
+        { "$ref": "#/definitions/CardsListResponse" },
+        { "$ref": "#/definitions/CardDetailsResponse" },
         { "$ref": "#/definitions/ErrorResponse" }
       ],
       "description": "Any message sent from the Electron host to the browser extension."

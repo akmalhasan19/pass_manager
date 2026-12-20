@@ -688,6 +688,93 @@ Detailed design and rationale: [DESIGN-AUTOLOCK-WATCHDOG-INLINE-GEN-KEYFILE-AUDI
   events, then wipes the candidate with `secureClearString()`. Existing
   Save/Update credential prompt bars activate normally on submit.
 
+## Extension Pairing, Health Engine & Card Autofill (v0.13.0)
+
+Detailed design and rationale: [DESIGN-EXTENSION-PAIRING-HEALTH-ENGINE-CARD-AUTOFILL.md](DESIGN-EXTENSION-PAIRING-HEALTH-ENGINE-CARD-AUTOFILL.md).
+
+### WebSocket Pairing & Trusted Browsers (`websocketServer.ts`, `extensionTrustService.ts`)
+
+- The discovery HTTP endpoint (`startDiscoveryServer`) validates the
+  requesting `Origin` against strict `chrome-extension://` /
+  `moz-extension://` patterns **before** writing any CORS header and echoes
+  only the validated origin. No wildcard origin is ever emitted. It returns
+  the WS port, protocol version, and a short-lived, origin-bound
+  `challengeNonce`.
+- The WebSocket upgrade validates handshake state, origin, challenge,
+  signature, and the client's ECDH P-256 public key, closing with code
+  `4003` on any failure. Each session stores its ECDH-derived shared key and
+  token-signing key in a `SessionContext` that is wiped with `secureClear()`
+  when the socket closes. Encrypted envelopes use the existing v1
+  `PROTOCOL_VERSION` (additive-only; Native Messaging Protocol v1 schema
+  remains compatible).
+- `extensionTrustService.ts` handles discovery/pairing state and persists
+  approved clients in `{userData}/trusted-extensions.json` (`version: 1`,
+  `clientId`, normalized `extensionId`/`origin`, `label`, `browser`,
+  `identityPublicKey`, `keyFingerprint`, `pairedAt`, `lastSeenAt`) via atomic
+  write; private keys are never persisted. Pairing approvals are surfaced by
+  `pairingId` and a deterministic 6-character Crockford Base32 SAS
+  (`computeSasCode`) shown in `ExtensionPairingModal`; `approvePendingPairing`
+  / `rejectPendingPairing` resolve pending connections, and
+  `revokeTrustedClient` removes the entry and runs registered revoke hooks to
+  close active sockets.
+- IPC: `extension:listTrusted`, `extension:revokeTrusted`,
+  `extension:approvePairing`, `extension:rejectPairing`, plus push events for
+  pending pairing requests. `SettingsView` renders the **Trusted Browsers**
+  card (Settings -> Security) with `ConfirmDialog`-guarded revocation;
+  approval/rejection/revocation append metadata-only audit events
+  (`extension_paired`, `extension_rejected`, `extension_revoked`).
+
+### Offline Strength Engine & Persistent HIBP Breach Status
+
+- `src/main/crypto/passwordHealth.ts` evaluates passwords locally with a
+  pattern/entropy analyzer (common words, l33t substitutions, keyboard walks,
+  sequences/repeats, username/domain inclusion, character variety, effective
+  entropy) producing reason codes `too_short_8`, `too_short_12`,
+  `low_variety`, `common_password`, `l33t_common_pattern`, `keyboard_walk`,
+  `sequence_or_repeat`, `contains_username_or_domain`, and `low_entropy`;
+  `PasswordHealthView` maps each to EN/ID i18n text.
+- `hibpService.ts` (`checkBreaches`) decrypts passwords transiently in Main,
+  computes SHA-1, groups by 5-character hex prefix, queries
+  `https://api.pwnedpasswords.com/range/<prefix>` with `Add-Padding: true`,
+  and wipes plaintext with `secureClearString()` in `finally`. Only prefixes
+  leave the device; failures/aborts never send full hashes.
+- `healthHandlers.ts` exposes `health:checkBreaches` (serialized by
+  `breachCheckInProgress`, progress via `health:breachProgress`),
+  `health:getCachedBreaches`, and `health:clearCachedBreaches`. Results are
+  stored metadata-only in the encrypted settings table under
+  `HIBP_CACHE_KEY` (`hibp_breach_cache_v1`: `version`, `checkedAt`,
+  `totalChecked`, `failedCount`, `breachedItems[itemId] = { breachCount,
+  passwordUpdatedAt }`). `getCachedBreaches` prunes entries whose item
+  password changed (timestamp mismatch or removed item); the cache survives
+  lock/unlock and is cleared explicitly by the user. Audit event
+  `hibp_breach_check_completed` records counts only.
+- `HomeView` renders a persistent breached-password banner (count + **Review
+  Breached Passwords**), `PasswordHealthView` shows saved breach results
+  (`health.breach.cachedNote`, **Clear Results**), and `ItemDetailView`
+  shows `item.breachWarning.message` with **Open Generator**.
+
+### Credit Card Autofill (`extensionService.ts`, `browser-extension/`)
+
+- `LIST_CARDS` returns metadata only (`id`, `label`, brand, `last4`, expiry
+  metadata, `isDefault`) and never decrypts full numbers or CVV.
+  `GET_CARD_DETAILS` validates the target URL (https only; public `http:` is
+  rejected with `INVALID_URL`), decrypts card fields only for the explicit
+  request, and wipes plaintext strings and buffers with
+  `secureClearString()` / `secureClear()` in `finally`. Each card read
+  records `extension_card_read` with normalized `domain` metadata, never card
+  data.
+- The browser extension detects payment forms (`card-detector.ts`) and fills
+  card inputs plus month/year `<select>` elements only after an explicit
+  user click (`card-autofill.ts`); there is no auto-fill on page load.
+  `offerCardAutofill` (default `true`) is configurable in popup settings.
+  Form detection keeps login forms classified as login, preventing card
+  prompts on credential forms.
+- Protocol surface: `LIST_CARDS` and `GET_CARD_DETAILS` are additive
+  Native Messaging v1 request types (mirrored in
+  `src/shared/protocols/nativeMessaging.ts`, runtime validators in
+  `src/shared/protocols/validation.ts`, and the v1 JSON schema), with
+  `PROTOCOL_VERSION` remaining `1`.
+
 ## Build Pipeline
 
 ```

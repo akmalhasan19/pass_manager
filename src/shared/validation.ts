@@ -549,3 +549,31 @@ export function sanitizeCustomFieldLabel(value: string): string {
 export function sanitizeCustomFieldValue(value: string): string {
   return sanitizeField('customFieldValue', value ?? '');
 }
+
+// ---------------------------------------------------------------------------
+// Credit card page URL policy (Fase 3)
+// ---------------------------------------------------------------------------
+
+const CARD_PAGE_URL_MAX_LENGTH = 2048;
+const LOCAL_HTTP_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Card autofill is HTTPS-only. Plain HTTP is accepted exclusively for
+ * localhost/loopback development and test servers.
+ */
+export function isAllowedCardPageUrl(url: string): boolean {
+  if (typeof url !== 'string' || url.length === 0 || url.length > CARD_PAGE_URL_MAX_LENGTH) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    if (!parsed.hostname) return false;
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:') {
+      return LOCAL_HTTP_HOSTS.has(parsed.hostname.toLowerCase());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}

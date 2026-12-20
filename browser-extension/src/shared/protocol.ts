@@ -29,6 +29,8 @@ export enum HostRequestType {
   SEARCH_ITEMS = 'SEARCH_ITEMS',
   UPDATE_EXTENSION_SETTINGS = 'UPDATE_EXTENSION_SETTINGS',
   FOCUS_APP = 'FOCUS_APP',
+  LIST_CARDS = 'LIST_CARDS',
+  GET_CARD_DETAILS = 'GET_CARD_DETAILS',
 }
 
 export enum ExtensionResponseType {
@@ -42,6 +44,8 @@ export enum ExtensionResponseType {
   SEARCH_ITEMS_RESPONSE = 'SEARCH_ITEMS_RESPONSE',
   EXTENSION_SETTINGS_RESPONSE = 'EXTENSION_SETTINGS_RESPONSE',
   FOCUS_APP_RESPONSE = 'FOCUS_APP_RESPONSE',
+  CARDS_LIST_RESPONSE = 'CARDS_LIST_RESPONSE',
+  CARD_DETAILS_RESPONSE = 'CARD_DETAILS_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
 }
@@ -65,6 +69,10 @@ export enum ErrorCode {
   INVALID_HANDSHAKE = 'INVALID_HANDSHAKE',
   INVALID_SESSION = 'INVALID_SESSION',
   DECRYPTION_FAILED = 'DECRYPTION_FAILED',
+  PAIRING_REQUIRED = 'PAIRING_REQUIRED',
+  PAIRING_REJECTED = 'PAIRING_REJECTED',
+  PAIRING_TIMEOUT = 'PAIRING_TIMEOUT',
+  CARD_NOT_FOUND = 'CARD_NOT_FOUND',
 }
 
 // ---------------------------------------------------------------------------
@@ -145,6 +153,28 @@ export interface UpdateExtensionSettingsRequest extends ProtocolMessage {
   };
 }
 
+export type CardBrand = 'visa' | 'mastercard' | 'amex' | 'jcb' | 'discover' | 'generic';
+
+export interface CardSummaryMetadata {
+  itemId: string;
+  title: string;
+  cardholderName: string;
+  brand: CardBrand;
+  last4: string;
+  expiryDisplay: string;
+  isFavorite: boolean;
+}
+
+export interface ListCardsRequest extends ProtocolMessage {
+  type: HostRequestType.LIST_CARDS;
+}
+
+export interface GetCardDetailsRequest extends ProtocolMessage {
+  type: HostRequestType.GET_CARD_DETAILS;
+  itemId: string;
+  pageUrl: string;
+}
+
 export type HostRequest =
   | GetCredentialsRequest
   | GetMatchingItemsRequest
@@ -154,7 +184,9 @@ export type HostRequest =
   | UpdateItemRequest
   | SearchItemsRequest
   | UpdateExtensionSettingsRequest
-  | FocusAppRequest;
+  | FocusAppRequest
+  | ListCardsRequest
+  | GetCardDetailsRequest;
 
 // ---------------------------------------------------------------------------
 // Response payloads (host → extension)
@@ -213,6 +245,23 @@ export interface ClipboardConfirmationResponse extends ProtocolMessage {
   type: ExtensionResponseType.CLIPBOARD_CONFIRMATION;
   field: 'username' | 'password' | 'otp';
   clearAfterSeconds: number;
+}
+
+export interface CardsListResponse extends ProtocolMessage {
+  type: ExtensionResponseType.CARDS_LIST_RESPONSE;
+  cards: CardSummaryMetadata[];
+}
+
+export interface CardDetailsResponse extends ProtocolMessage {
+  type: ExtensionResponseType.CARD_DETAILS_RESPONSE;
+  itemId: string;
+  cardholderName: string;
+  cardNumber: string;
+  expMonth: string;
+  expYear: string;
+  cvv: string;
+  brand: CardBrand;
+  expiryDisplay: string;
 }
 
 export interface ErrorResponse extends ProtocolMessage {
@@ -289,6 +338,8 @@ export type ExtensionResponse =
   | SearchItemsResponse
   | ExtensionSettingsResponse
   | FocusAppResponse
+  | CardsListResponse
+  | CardDetailsResponse
   | HostShutdownResponse
   | ErrorResponse;
 
@@ -333,6 +384,8 @@ export interface EncryptedMessageEnvelope {
   nonce: string;
   authTag: string;
   ciphertext: string;
+  /** Required on WebSocket envelopes (additive, v0.13.0). */
+  sessionToken?: string;
 }
 
 export interface TokenRefreshMessage extends HandshakeMessage {
@@ -353,3 +406,70 @@ export type AnyHandshakeMessage =
   | TokenRefreshedMessage;
 
 export type AnyProtocolMessage = AnyHandshakeMessage | EncryptedMessageEnvelope;
+
+// ---------------------------------------------------------------------------
+// WebSocket pairing protocol (additive, v0.13.0)
+// ---------------------------------------------------------------------------
+
+export const WS_PROTOCOL_VERSION = 1;
+export const WS_DISCOVERY_PATH = '/ws-config';
+
+export enum WsMessageType {
+  WS_HELLO = 'WS_HELLO',
+  WS_PAIRING_PENDING = 'WS_PAIRING_PENDING',
+  WS_HANDSHAKE_COMPLETE = 'WS_HANDSHAKE_COMPLETE',
+  WS_PAIRING_REJECTED = 'WS_PAIRING_REJECTED',
+  WS_PAIRING_TIMEOUT = 'WS_PAIRING_TIMEOUT',
+  WS_ERROR = 'WS_ERROR',
+}
+
+export interface WsDiscoveryConfig {
+  wsPort: number;
+  challengeNonce: string;
+  expiresInMs: number;
+  protocolVersion: number;
+}
+
+export interface WsHelloMessage {
+  type: WsMessageType.WS_HELLO;
+  extensionId: string;
+  browser: string;
+  identityPublicKey: string;
+  signature: string;
+  ecdhPublicKey: string;
+  challengeNonce: string;
+}
+
+export interface WsPairingPendingMessage {
+  type: WsMessageType.WS_PAIRING_PENDING;
+  pairingId: string;
+  sasCode: string;
+  expiresInMs: number;
+  protocolVersion: number;
+  timestamp: number;
+}
+
+export interface WsHandshakeCompleteMessage {
+  type: WsMessageType.WS_HANDSHAKE_COMPLETE;
+  hostEcdhPublicKey: string;
+  sessionId: string;
+  sessionToken: string;
+  protocolVersion: number;
+  timestamp: number;
+}
+
+export interface WsPairingRejectedMessage {
+  type: WsMessageType.WS_PAIRING_REJECTED | WsMessageType.WS_PAIRING_TIMEOUT;
+  pairingId?: string;
+  reason: string;
+  protocolVersion: number;
+  timestamp: number;
+}
+
+export interface WsErrorMessage {
+  type: WsMessageType.WS_ERROR;
+  code: string;
+  message: string;
+  protocolVersion: number;
+  timestamp: number;
+}

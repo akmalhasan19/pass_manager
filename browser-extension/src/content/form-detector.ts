@@ -70,6 +70,26 @@ export interface DetectedLoginForm {
   overallConfidence: ConfidenceScore;
 }
 
+/** A detected payment (credit card) form. Kept separate from login detection. */
+export interface DetectedPaymentForm {
+  /** The card-number input field (null if not present). */
+  cardNumberField: DetectedField | null;
+  /** The cardholder-name input field (null if not present). */
+  cardholderField: DetectedField | null;
+  /** A single combined MM/YY expiry input (null if split or absent). */
+  expiryField: DetectedField | null;
+  /** Split expiry month input or select (null if absent). */
+  expiryMonthField: HTMLInputElement | HTMLSelectElement | null;
+  /** Split expiry year input or select (null if absent). */
+  expiryYearField: HTMLInputElement | HTMLSelectElement | null;
+  /** The CVV/CVC input field (null if not present). */
+  cvvField: DetectedField | null;
+  /** The closest <form> element wrapping the card fields (null if standalone). */
+  formElement: HTMLFormElement | null;
+  /** Overall confidence that this is a payment form. */
+  overallConfidence: ConfidenceScore;
+}
+
 /** Configuration for the detector. */
 export interface DetectorConfig {
   /** Maximum DOM depth for shadow DOM traversal. */
@@ -442,7 +462,7 @@ export function scoreOtpField(input: HTMLInputElement): DetectedField {
  * @param input - The input element.
  * @returns The associated label text, or empty string if none found.
  */
-export function getAssociatedLabelText(input: HTMLInputElement): string {
+export function getAssociatedLabelText(input: HTMLInputElement | HTMLSelectElement): string {
   // 1. Explicit <label for="...">
   if (input.id) {
     // Use CSS.escape if available (browser), otherwise quote the id safely
@@ -479,7 +499,7 @@ export function getAssociatedLabelText(input: HTMLInputElement): string {
 /**
  * Get clean text from a label element, optionally excluding the input's own text.
  */
-function getCleanLabelText(label: Element, exclude?: HTMLInputElement): string {
+function getCleanLabelText(label: Element, exclude?: HTMLInputElement | HTMLSelectElement): string {
   const clone = label.cloneNode(true) as Element;
   if (exclude) {
     const clones = clone.querySelectorAll('input, textarea, select');
@@ -489,10 +509,24 @@ function getCleanLabelText(label: Element, exclude?: HTMLInputElement): string {
 }
 
 /**
+ * True when a preceding sibling belongs to a different form control: an
+ * explicit <label for="..."> (handled earlier for this input), a <label>
+ * wrapping another control, or a container/control element that holds one.
+ * Prevents a previous field's label from leaking into this input's label text.
+ */
+function isSiblingLabeledForAnotherControl(sibling: Element): boolean {
+  if (sibling.matches('input, select, textarea, button')) return true;
+  if (sibling.tagName.toLowerCase() === 'label') {
+    return sibling.hasAttribute('for') || sibling.querySelector('input, select, textarea') !== null;
+  }
+  return sibling.querySelector('input, select, textarea, button') !== null;
+}
+
+/**
  * Walk up the DOM looking for text nodes that might label this input.
  * Stops at form boundaries or after finding text.
  */
-function getNearestAncestorText(input: HTMLInputElement): string {
+function getNearestAncestorText(input: HTMLInputElement | HTMLSelectElement): string {
   let current: Element | null = input.parentElement;
   let distance = 0;
 
@@ -503,11 +537,11 @@ function getNearestAncestorText(input: HTMLInputElement): string {
 
     for (let i = Math.max(0, inputIndex - 3); i < inputIndex; i++) {
       const sibling = siblings[i];
-      if (sibling && sibling !== input) {
-        const text = (sibling.textContent || '').replace(/\s+/g, ' ').trim();
-        if (text.length > 0 && text.length < 100) {
-          return text;
-        }
+      if (!sibling || sibling === input) continue;
+      if (isSiblingLabeledForAnotherControl(sibling)) continue;
+      const text = (sibling.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text.length > 0 && text.length < 100) {
+        return text;
       }
     }
 
@@ -1100,6 +1134,407 @@ export function detectBestLoginForm(
   const standaloneOtp = detectStandaloneOtpForm(root, config);
   if (standaloneOtp) return standaloneOtp;
   return detectUsernameOnlyForm(root, config);
+}
+
+// ---------------------------------------------------------------------------
+// Payment form detector (Fase 3 v0.13.0)
+// ---------------------------------------------------------------------------
+
+type PaymentFieldKind =
+  | 'cardNumber'
+  | 'cardholder'
+  | 'expiry'
+  | 'expiryMonth'
+  | 'expiryYear'
+  | 'cvv';
+type PaymentFieldElement = HTMLInputElement | HTMLSelectElement;
+
+interface ScoredPaymentField {
+  element: PaymentFieldElement;
+  kind: PaymentFieldKind;
+  confidence: number;
+  reasons: string[];
+}
+
+const PAYMENT_AUTOCOMPLETE_MAP: Record<string, PaymentFieldKind> = {
+  'cc-number': 'cardNumber',
+  'cc-name': 'cardholder',
+  'cc-exp': 'expiry',
+  'cc-exp-month': 'expiryMonth',
+  'cc-exp-year': 'expiryYear',
+  'cc-csc': 'cvv',
+};
+
+const PAYMENT_KEYWORDS: Record<PaymentFieldKind, readonly string[]> = {
+  cardNumber: ['cardnumber', 'ccnumber', 'ccnum', 'nomorkartu', 'creditcardnumber', 'cardno'],
+  cardholder: ['cardholder', 'nameoncard', 'namapemegangkartu', 'cardname', 'ccname'],
+  expiry: [
+    'expirydate',
+    'expiry',
+    'expiration',
+    'expdate',
+    'exp',
+    'validthru',
+    'validuntil',
+    'mmyy',
+    'mmyyyy',
+    'berlakuh',
+    'kedaluwarsa',
+  ],
+  expiryMonth: [
+    'expmonth',
+    'expirymonth',
+    'cardmonth',
+    'ccexpmonth',
+    'bulankedaluwarsa',
+    'bulankartu',
+  ],
+  expiryYear: [
+    'expyear',
+    'expiryyear',
+    'cardyear',
+    'ccexpyear',
+    'tahunkedaluwarsa',
+    'tahunkartu',
+  ],
+  cvv: [
+    'cvv',
+    'cvc',
+    'csc',
+    'cvv2',
+    'cvc2',
+    'securitycode',
+    'cardverification',
+    'kodekeamanan',
+  ],
+};
+
+const MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+];
+
+const MONTH_SHORT_NAMES = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+];
+
+function compactPaymentText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function matchesPaymentKeyword(descriptor: string, compact: string, keyword: string): boolean {
+  // "exp" is too short for a substring match ("export", "experience"), so it
+  // only matches as a whole token or a token suffix (e.g. "cardexp", "ccexp").
+  if (keyword === 'exp') {
+    return descriptor
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .some((token) => token === keyword || token.endsWith(keyword));
+  }
+  return compact.includes(keyword);
+}
+
+function getPaymentFieldDescriptor(el: PaymentFieldElement): string {
+  const placeholder =
+    el instanceof HTMLInputElement ? el.placeholder : el.getAttribute('placeholder') || '';
+  return [
+    el.name || '',
+    el.id || '',
+    placeholder,
+    el.getAttribute('aria-label') || '',
+    getAssociatedLabelText(el),
+  ].join(' ');
+}
+
+function isSelectMonthLike(select: HTMLSelectElement): boolean {
+  const options = Array.from(select.options).filter((option) => option.value.trim() !== '');
+  if (options.length < 2) return false;
+  let monthLike = 0;
+  for (const option of options) {
+    const value = option.value.trim();
+    const text = (option.textContent || '').trim().toLowerCase();
+    const numeric = Number(value);
+    if (Number.isInteger(numeric) && numeric >= 1 && numeric <= 12) {
+      monthLike++;
+    } else if (
+      MONTH_NAMES.some((name) => text.startsWith(name)) ||
+      MONTH_SHORT_NAMES.some((name) => text.startsWith(name))
+    ) {
+      monthLike++;
+    }
+  }
+  return monthLike / options.length >= 0.7;
+}
+
+function isSelectYearLike(select: HTMLSelectElement): boolean {
+  const options = Array.from(select.options).filter((option) => option.value.trim() !== '');
+  if (options.length < 2) return false;
+  let yearLike = 0;
+  for (const option of options) {
+    const value = option.value.trim();
+    const text = (option.textContent || '').trim();
+    if (
+      /^(19|20)\d{2}$/.test(value) ||
+      /^\d{2}$/.test(value) ||
+      /\b(19|20)\d{2}\b/.test(text)
+    ) {
+      yearLike++;
+    }
+  }
+  return yearLike / options.length >= 0.7;
+}
+
+function classifyPaymentField(el: PaymentFieldElement): ScoredPaymentField | null {
+  if (el instanceof HTMLInputElement) {
+    const disallowed = [
+      'hidden',
+      'submit',
+      'button',
+      'checkbox',
+      'radio',
+      'password',
+      'file',
+      'email',
+      'url',
+    ];
+    if (disallowed.includes(el.type)) return null;
+  }
+
+  const reasons: string[] = [];
+  const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
+  for (const token of autocomplete.split(/\s+/).filter(Boolean)) {
+    const kind = PAYMENT_AUTOCOMPLETE_MAP[token];
+    if (!kind) continue;
+    const needsInput = kind !== 'expiryMonth' && kind !== 'expiryYear';
+    if (needsInput && !(el instanceof HTMLInputElement)) continue;
+    reasons.push(`autocomplete=${token}`);
+    return { element: el, kind, confidence: 0.95, reasons };
+  }
+
+  const descriptor = getPaymentFieldDescriptor(el);
+  const compact = compactPaymentText(descriptor);
+  if (!compact) return null;
+
+  if (el instanceof HTMLSelectElement) {
+    if (
+      compact.includes('expmonth') ||
+      compact.includes('expirymonth') ||
+      compact.includes('cardmonth') ||
+      compact.includes('bulan')
+    ) {
+      return {
+        element: el,
+        kind: 'expiryMonth',
+        confidence: 0.75,
+        reasons: ['select expiry month attribute'],
+      };
+    }
+    if (
+      compact.includes('expyear') ||
+      compact.includes('expiryyear') ||
+      compact.includes('cardyear') ||
+      compact.includes('tahun')
+    ) {
+      return {
+        element: el,
+        kind: 'expiryYear',
+        confidence: 0.75,
+        reasons: ['select expiry year attribute'],
+      };
+    }
+    if (
+      isSelectMonthLike(el) &&
+      /exp|card|kartu|valid|bulan|month|yy/.test(compact)
+    ) {
+      return {
+        element: el,
+        kind: 'expiryMonth',
+        confidence: 0.6,
+        reasons: ['select options look like months'],
+      };
+    }
+    if (
+      isSelectYearLike(el) &&
+      /exp|card|kartu|valid|tahun|year|yy/.test(compact)
+    ) {
+      return {
+        element: el,
+        kind: 'expiryYear',
+        confidence: 0.6,
+        reasons: ['select options look like years'],
+      };
+    }
+    return null;
+  }
+
+  const matches = new Map<PaymentFieldKind, string>();
+  for (const kind of Object.keys(PAYMENT_KEYWORDS) as PaymentFieldKind[]) {
+    for (const keyword of PAYMENT_KEYWORDS[kind]) {
+      if (matchesPaymentKeyword(descriptor, compact, keyword)) {
+        matches.set(kind, keyword);
+        break;
+      }
+    }
+  }
+  if (matches.size === 0) return null;
+
+  const priority: PaymentFieldKind[] = [
+    'cardNumber',
+    'cvv',
+    'cardholder',
+    'expiryMonth',
+    'expiryYear',
+    'expiry',
+  ];
+  let bestKind: PaymentFieldKind | null = null;
+  let bestKeyword = '';
+  for (const kind of priority) {
+    const keyword = matches.get(kind);
+    if (!keyword) continue;
+    bestKind = kind;
+    bestKeyword = keyword;
+    break;
+  }
+  if (!bestKind) return null;
+
+  return {
+    element: el,
+    kind: bestKind,
+    confidence: 0.5,
+    reasons: [`keyword match: "${bestKeyword}"`],
+  };
+}
+
+/**
+ * Detect a credit-card payment form. Separate from `detectBestLoginForm()` so
+ * login detection is never influenced by card fields.
+ *
+ * Heuristics: HTML `autocomplete="cc-*"` tokens first, then
+ * `name`/`id`/`placeholder`/`aria-label`/`<label>` keyword fallbacks.
+ */
+export function detectPaymentForm(
+  root: Element | Document | ShadowRoot = document,
+): DetectedPaymentForm | null {
+  const candidates: ScoredPaymentField[] = [];
+
+  for (const el of walkElements(root)) {
+    if (el instanceof HTMLInputElement) {
+      if (el.disabled || el.hidden) continue;
+      const scored = classifyPaymentField(el);
+      if (scored && scored.confidence >= 0.4) candidates.push(scored);
+    } else if (el instanceof HTMLSelectElement) {
+      if (el.disabled) continue;
+      const scored = classifyPaymentField(el);
+      if (scored && scored.confidence >= 0.4) candidates.push(scored);
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  let bestNumber: ScoredPaymentField | null = null;
+  for (const candidate of candidates) {
+    if (
+      candidate.kind === 'cardNumber' &&
+      (!bestNumber || candidate.confidence > bestNumber.confidence)
+    ) {
+      bestNumber = candidate;
+    }
+  }
+
+  const hasAutocompleteSignal = candidates.some((candidate) =>
+    candidate.reasons.some((reason) => reason.startsWith('autocomplete=')),
+  );
+  if (!bestNumber) {
+    const distinctKinds = new Set(candidates.map((candidate) => candidate.kind));
+    if (!(hasAutocompleteSignal && distinctKinds.size >= 2)) return null;
+  }
+
+  const anchorField =
+    bestNumber ??
+    candidates.find((candidate) =>
+      candidate.reasons.some((reason) => reason.startsWith('autocomplete=')),
+    ) ??
+    candidates[0];
+  const formElement = anchorField?.element.closest('form') ?? null;
+  const scoped = formElement
+    ? candidates.filter((candidate) => candidate.element.closest('form') === formElement)
+    : candidates;
+
+  const bestByKind = new Map<PaymentFieldKind, ScoredPaymentField>();
+  for (const candidate of scoped) {
+    const existing = bestByKind.get(candidate.kind);
+    if (!existing || candidate.confidence > existing.confidence) {
+      bestByKind.set(candidate.kind, candidate);
+    }
+  }
+
+  const toField = (field: ScoredPaymentField | undefined): DetectedField | null =>
+    field && field.element instanceof HTMLInputElement
+      ? { element: field.element, confidence: field.confidence, reasons: field.reasons }
+      : null;
+
+  const cardNumberField = toField(bestByKind.get('cardNumber'));
+  const cardholderField = toField(bestByKind.get('cardholder'));
+  const expiryField = toField(bestByKind.get('expiry'));
+  const cvvField = toField(bestByKind.get('cvv'));
+  const monthScored = bestByKind.get('expiryMonth');
+  const yearScored = bestByKind.get('expiryYear');
+  const expiryMonthField = monthScored ? monthScored.element : null;
+  const expiryYearField = yearScored ? yearScored.element : null;
+
+  if (
+    !cardNumberField &&
+    !cardholderField &&
+    !expiryField &&
+    !expiryMonthField &&
+    !expiryYearField &&
+    !cvvField
+  ) {
+    return null;
+  }
+
+  const confidences: number[] = [];
+  for (const field of [cardNumberField, cardholderField, expiryField, cvvField]) {
+    if (field) confidences.push(field.confidence);
+  }
+  if (monthScored) confidences.push(monthScored.confidence);
+  if (yearScored) confidences.push(yearScored.confidence);
+  const overallConfidence =
+    confidences.length > 0
+      ? Math.min(confidences.reduce((sum, score) => sum + score, 0) / confidences.length, 1)
+      : 0;
+
+  return {
+    cardNumberField,
+    cardholderField,
+    expiryField,
+    expiryMonthField,
+    expiryYearField,
+    cvvField,
+    formElement: formElement ?? cardNumberField?.element.closest('form') ?? null,
+    overallConfidence,
+  };
 }
 
 /**

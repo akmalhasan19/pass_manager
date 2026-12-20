@@ -192,6 +192,42 @@
     .status-dot.disconnected { background: var(--danger); }
     .status-dot.connecting { background: var(--warning); }
 
+    .pairing-banner {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border-color);
+      background: var(--accent-light);
+      color: var(--text-primary);
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .pairing-banner-title {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .pairing-banner-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+
+    .pairing-code {
+      margin: 8px 0 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: 0.22em;
+      color: var(--accent);
+      user-select: all;
+    }
+
+    .pairing-banner-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
     .match-count {
       min-width: 22px;
       padding: 2px 7px;
@@ -201,6 +237,32 @@
       text-align: center;
       font-size: 12px;
       font-weight: 700;
+    }
+
+    .popup-tabs {
+      display: flex;
+      gap: 6px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border-color);
+      background: var(--bg-primary);
+      flex-shrink: 0;
+    }
+
+    .popup-tab {
+      flex: 1;
+      min-height: 30px;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .popup-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
     }
 
     .search-wrapper {
@@ -648,6 +710,79 @@
       gap: 8px;
     }
 
+    .card-row {
+      display: grid;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .card-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .card-brand {
+      flex-shrink: 0;
+      min-width: 54px;
+      padding: 4px 6px;
+      border-radius: 4px;
+      background: var(--accent-light);
+      color: var(--accent);
+      text-align: center;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+    }
+
+    .card-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .card-number {
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 18px;
+    }
+
+    .card-meta {
+      margin-top: 1px;
+      color: var(--text-muted);
+      font-size: 11px;
+      line-height: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 6px;
+    }
+
+    .card-actions .action-btn {
+      width: 100%;
+      padding: 6px 4px;
+    }
+
+    .action-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .card-hint {
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border-color);
+      color: var(--text-muted);
+      font-size: 11px;
+      line-height: 15px;
+    }
+
     .vault-search-results {
       border-top: 1px solid var(--border-color);
     }
@@ -692,6 +827,18 @@
     <span class="match-count" id="matchCount" style="display:none;">0</span>
   </div>
 
+  <nav class="popup-tabs" role="tablist" aria-label="Popup sections">
+    <button type="button" class="popup-tab active" id="tabPasswords" role="tab" aria-selected="true" aria-controls="content">Passwords</button>
+    <button type="button" class="popup-tab" id="tabCards" role="tab" aria-selected="false" aria-controls="cardsContent">Cards</button>
+  </nav>
+
+  <div class="pairing-banner" id="pairingBanner" style="display:none;" role="alert" aria-live="assertive">
+    <div class="pairing-banner-title">Pair this browser</div>
+    <div class="pairing-banner-desc">Match this 6-character code with the one shown in SecurePass Manager on your desktop, then approve the request:</div>
+    <div class="pairing-code" id="pairingCode">------</div>
+    <div class="pairing-banner-meta" id="pairingMeta"></div>
+  </div>
+
   <div class="search-wrapper" id="searchWrapper" style="display:none;">
     <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
       <circle cx="11" cy="11" r="8"></circle>
@@ -709,6 +856,8 @@
       <div class="state-desc">Establishing secure connection to desktop app.</div>
     </div>
   </main>
+
+  <section class="content" id="cardsContent" style="display:none;" role="tabpanel" aria-label="Saved cards"></section>
 
   <section class="generator-section" id="generatorSection" style="display:none;" aria-label="Password generator">
     <div class="generator-tabs" role="tablist" aria-label="Generator mode">

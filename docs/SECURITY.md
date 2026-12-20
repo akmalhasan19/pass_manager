@@ -393,6 +393,110 @@ idempotently `v6 -> v7`.
 
 ---
 
+## Extension Pairing, Health Engine & Card Autofill Security (v0.13.0)
+
+Detailed design and invariants: [DESIGN-EXTENSION-PAIRING-HEALTH-ENGINE-CARD-AUTOFILL.md](DESIGN-EXTENSION-PAIRING-HEALTH-ENGINE-CARD-AUTOFILL.md).
+
+### Threat Model: Extension Origin Spoofing & Plaintext WebSocket
+
+- **Threat addressed:** a malicious local process or arbitrary extension
+  connecting to the legacy WebSocket server, spoofing `extensionId`, or
+  reading plaintext messages on the loopback socket.
+- **Discovery hardening:** the HTTP discovery endpoint validates `Origin`
+  against strict `chrome-extension://` / `moz-extension://` forms and
+  rejects non-matching requests with `403` **before** emitting any CORS
+  header; only the validated origin is echoed. Wildcard
+  `Access-Control-Allow-Origin: *` is never emitted.
+- **Handshake hardening:** WebSocket upgrades require a valid origin-bound
+  `challengeNonce` issued by discovery, a signed challenge, and an ECDH
+  P-256 key exchange. Missing/invalid state, origin mismatch, bad challenge
+  or signature, expired sessions, and rejected pairings close the socket
+  with code `4003` and a generic reason. Session shared keys and token
+  signing keys live in a `SessionContext` and are wiped with
+  `secureClear()` on close; no zero/static session key is ever allocated.
+- **Interactive pairing (SAS):** first-time clients enter a pending state
+  and display a deterministic 6-character Crockford Base32 SAS
+  (`computeSasCode`, derived from the ECDH transcript) in
+  `ExtensionPairingModal`. The user must explicitly approve before the
+  client is trusted; approval/rejection is enforced on the main process.
+- **Trusted Browsers store:** `{userData}/trusted-extensions.json` stores
+  only public metadata (`clientId`, normalized `origin`/`extensionId`,
+  label, browser, `identityPublicKey`, `keyFingerprint`, timestamps) and is
+  written atomically with `0o600` on POSIX. Private keys never leave the
+  extension. `extension:listTrusted` returns metadata only;
+  `extension:revokeTrusted` removes the entry, invokes revoke hooks to close
+  active sockets (`4003`), and records an `extension_revoked` audit event.
+  Settings -> Security renders the Trusted Browsers card with a
+  `ConfirmDialog`-guarded revoke action.
+
+### Privacy-Preserving Breach Check (HIBP k-Anonymity)
+
+- The breach audit is strictly **opt-in** (guarded by `ConfirmDialog` in
+  `PasswordHealthView`) and runs only on explicit user action; no automatic
+  network calls occur on unlock or item changes.
+- `hibpService.ts` decrypts each password transiently in Main, computes
+  SHA-1, and sends only the first 5 hex characters (`/range/<prefix>`) with
+  `Add-Padding: true`; full hashes and plaintext passwords never leave the
+  device. Plaintext strings are wiped with `secureClearString()` in
+  `finally` before any network request is issued. All other 2.5K+ possible
+  range suffixes remain indistinguishable due to padding.
+- Persisted results are metadata-only, stored inside the SPDB-encrypted
+  settings table under `HIBP_CACHE_KEY` (`hibp_breach_cache_v1`):
+  `breachCount` and `passwordUpdatedAt` per breached item, never passwords,
+  hashes, or titles (titles are looked up from the live vault when showing
+  results). The cache is pruned automatically when an item's password
+  changes (`passwordUpdatedAt` mismatch) or the item is deleted, survives
+  lock/unlock only while the vault DB is open, and is removed by
+  `health:clearCachedBreaches`. Audit `hibp_breach_check_completed` stores
+  only counts (`itemCount`, `breachedCount`, `failedCount`).
+- Breached indicators are persistent in `HomeView` (banner + **Review
+  Breached Passwords**), `PasswordHealthView` (saved results with a
+  cached-note), and `ItemDetailView` (warning + **Open Generator**).
+
+### Browser Extension Card Autofill (Metadata-Only & Explicit On-Click)
+
+- `LIST_CARDS` returns only metadata (label, brand, `last4`, expiry
+  metadata) - full card numbers and CVV are never decrypted or transmitted
+  in listings.
+- `GET_CARD_DETAILS` decrypts card fields only for the explicit request
+  after validating the destination URL: only `https:` URLs are accepted and
+  public `http:` URLs are rejected with `INVALID_URL`. Every plaintext
+  string and buffer is wiped with `secureClearString()` / `secureClear()`
+  in `finally`. `extension_card_read` audit events record only normalized
+  `domain` metadata, never card data.
+- The extension fills card inputs and month/year `<select>` elements only
+  after an explicit user click; there is **no** auto-fill on page load.
+  `offerCardAutofill` (default `true`) can be disabled in popup settings,
+  and form detection includes guards so login forms are never misclassified
+  as payment forms.
+- `LIST_CARDS` / `GET_CARD_DETAILS` are additive Native Messaging
+  Protocol v1 request types (validated by the shared runtime validators and
+  JSON schema; `PROTOCOL_VERSION` stays `1`). Trusted-browsers and pairing
+  IPC channels are typed in `src/renderer/electron.d.ts`; no schema
+  migration was required (`schema_version` stays 7) and no new dependencies
+  were added.
+
+### v0.13.0 Invariant Verification
+
+Audit confirmed: zero `Access-Control-Allow-Origin: *`; no
+`Buffer.alloc(32, 0)` used as a WebSocket session key; no sensitive
+`console.log`/`console.info` in main-process extension/health services;
+all plaintext decrypt paths in `extensionService.ts`, `hibpService.ts`,
+`healthHandlers.ts`, and pairing sessions wipe material via
+`secureClear()`/`secureClearString()` in `finally`;
+`tests/unit/i18n/localeParity.test.ts` passes (100% EN/ID parity).
+Verified by integration suites
+`tests/integration/extensionPairingAndCardsFlow.test.ts` and
+`tests/integration/hibpBreachCacheLifecycle.test.ts`, Playwright
+`tests/e2e/v13-pairing-health-cards.spec.ts`, full desktop quality gates
+(`typecheck`/`lint`/`format:check` 0 errors; 155 files / 2515 tests; E2E 79
+passed / 1 skipped), and browser-extension tests/builds for Chrome, Firefox,
+and Edge (15 files / 266 tests). Zero schema migration
+(`schema_version` stays 7); zero new dependencies; Native Messaging Protocol
+v1 remains additive-only (`PROTOCOL_VERSION = 1`).
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**

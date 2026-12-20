@@ -143,6 +143,7 @@ export default function ItemDetailView({
   const customFieldsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [breachedCount, setBreachedCount] = useState<number | null>(null);
 
   const itemTags = useMemo(() => {
     if (!item?.tags) return [];
@@ -188,6 +189,37 @@ export default function ItemDetailView({
     document.addEventListener('mousedown', handleClick);
     return () => document.removeEventListener('mousedown', handleClick);
   }, [isTagDropdownOpen]);
+
+  // v0.13.0 Fase 2: show an inline breach warning when this item is in the
+  // persisted HIBP cache. The cache auto-invalidates when the password
+  // changes, so reloading on the password snapshot hides the banner after save.
+  const itemId = item?.id ?? null;
+  const itemPasswordSnapshot = item ? (item.passwordUpdatedAt ?? item.updatedAt) : null;
+  useEffect(() => {
+    if (!itemId || isNewItem) {
+      setBreachedCount(null);
+      return;
+    }
+    let cancelled = false;
+    const loadCachedBreaches = async () => {
+      try {
+        const result = await window.electron.health.getCachedBreaches?.();
+        if (cancelled) return;
+        if (result?.success && result.data) {
+          const entry = result.data.breachedItems.find((e) => e.itemId === itemId);
+          setBreachedCount(entry && entry.breachCount > 0 ? entry.breachCount : null);
+        } else {
+          setBreachedCount(null);
+        }
+      } catch {
+        if (!cancelled) setBreachedCount(null);
+      }
+    };
+    void loadCachedBreaches();
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, itemPasswordSnapshot, isNewItem]);
 
   const markDirty = useCallback((_field: string) => {
     // Dirty tracking is handled by auto-save debouncing
@@ -893,6 +925,22 @@ export default function ItemDetailView({
                 >
                   {strength.label}
                 </p>
+              </div>
+            )}
+
+            {!isNewItem && item && breachedCount !== null && breachedCount > 0 && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200">
+                <span>
+                  <span aria-hidden="true">🚨</span>{' '}
+                  {t('item.breachWarning.message', { count: breachedCount.toLocaleString() })}
+                </span>
+                <button
+                  type="button"
+                  className="notion-button-primary h-7 shrink-0 text-xs"
+                  onClick={() => setPasswordGeneratorOpen(true)}
+                >
+                  {t('item.breachWarning.action')}
+                </button>
               </div>
             )}
 

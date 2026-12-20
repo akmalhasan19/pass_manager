@@ -10,7 +10,7 @@ import {
   PASSPHRASE_DEFAULTS,
 } from '../../../shared/constants';
 import { generatePassphrase } from '../../../shared/passwordGenerator';
-import { useTranslation } from '../../i18n/useTranslation';
+import { useTranslation, t as translate } from '../../i18n/useTranslation';
 import { useExtensionStatus } from '../../hooks/useExtensionStatus';
 import ImportDialog from '../import-export/ImportDialog';
 import ExportDialog from '../import-export/ExportDialog';
@@ -27,6 +27,7 @@ import type {
   PassphraseSeparator,
   SecurityAuditEvent,
   KeyfileStatus,
+  TrustedExtensionClient,
 } from '../../../shared/types';
 
 const AUDIT_PAGE_SIZE = 50;
@@ -149,6 +150,13 @@ export default function SettingsView(): React.ReactElement {
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
   const [auditSearch, setAuditSearch] = useState('');
   const [showClearAuditConfirm, setShowClearAuditConfirm] = useState(false);
+  const [trustedClients, setTrustedClients] = useState<TrustedExtensionClient[]>([]);
+  const [trustedLoading, setTrustedLoading] = useState(false);
+  const [trustedError, setTrustedError] = useState('');
+  const [trustedBusyId, setTrustedBusyId] = useState<string | null>(null);
+  const [trustedRevokeTarget, setTrustedRevokeTarget] = useState<TrustedExtensionClient | null>(
+    null,
+  );
   const passwordErrorId = useId();
 
   // Optional Keyfile 2FA (v0.12.0): security card state.
@@ -342,6 +350,60 @@ export default function SettingsView(): React.ReactElement {
       void loadKeyfileStatus();
     }
   }, [activeSection, loadKeyfileStatus]);
+
+  const loadTrustedClients = useCallback(async () => {
+    setTrustedLoading(true);
+    setTrustedError('');
+    try {
+      const extensionApi = window.electron?.extension;
+      if (!extensionApi || typeof extensionApi.listTrusted !== 'function') {
+        setTrustedClients([]);
+        return;
+      }
+      const result = await extensionApi.listTrusted();
+      if (result?.success && Array.isArray(result.data)) {
+        setTrustedClients(result.data);
+      } else {
+        setTrustedError(translate('settings.security.trustedBrowsers.loadError'));
+      }
+    } catch {
+      setTrustedError(translate('settings.security.trustedBrowsers.loadError'));
+    } finally {
+      setTrustedLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'security') {
+      void loadTrustedClients();
+    }
+  }, [activeSection, loadTrustedClients]);
+
+  const handleConfirmRevokeTrusted = useCallback(async () => {
+    const target = trustedRevokeTarget;
+    if (!target) return;
+    setTrustedBusyId(target.clientId);
+    setTrustedError('');
+    try {
+      const extensionApi = window.electron?.extension;
+      if (!extensionApi || typeof extensionApi.revokeTrusted !== 'function') {
+        setTrustedError(translate('settings.security.trustedBrowsers.revokeError'));
+        return;
+      }
+      const result = await extensionApi.revokeTrusted(target.clientId);
+      if (!result?.success) {
+        setTrustedError(
+          result?.error || translate('settings.security.trustedBrowsers.revokeError'),
+        );
+      }
+      await loadTrustedClients();
+    } catch {
+      setTrustedError(translate('settings.security.trustedBrowsers.revokeError'));
+    } finally {
+      setTrustedBusyId(null);
+      setTrustedRevokeTarget(null);
+    }
+  }, [trustedRevokeTarget, loadTrustedClients]);
 
   const resetKeyfileFields = useCallback(() => {
     setKeyfilePassword('');
@@ -1526,6 +1588,84 @@ export default function SettingsView(): React.ReactElement {
                 {lifecycleError && <p className="text-xs text-danger-500">{lifecycleError}</p>}
               </div>
 
+              {/* Trusted Browsers (v0.13.0 extension pairing) */}
+              <div className="mt-8 rounded-lg border border-surface-200 p-4 dark:border-surface-700">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-50">
+                      {t('settings.security.trustedBrowsers.title')}
+                    </h3>
+                    <p className="mt-1 text-xs text-surface-400 dark:text-surface-500">
+                      {t('settings.security.trustedBrowsers.description')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="notion-button-ghost h-8 text-xs"
+                    onClick={() => void loadTrustedClients()}
+                    disabled={trustedLoading}
+                  >
+                    {t('settings.security.trustedBrowsers.refresh')}
+                  </button>
+                </div>
+
+                {trustedError && (
+                  <p className="mt-2 text-xs text-danger-500" role="alert">
+                    {trustedError}
+                  </p>
+                )}
+
+                <div className="mt-3">
+                  {trustedLoading && trustedClients.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-surface-400 dark:text-surface-500">
+                      {t('settings.security.trustedBrowsers.loading')}
+                    </p>
+                  ) : trustedClients.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-surface-400 dark:text-surface-500">
+                      {t('settings.security.trustedBrowsers.empty')}
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+                      {trustedClients.map((client) => (
+                        <li
+                          key={client.clientId}
+                          className="flex items-start justify-between gap-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-sm font-medium text-surface-900 dark:text-surface-50">
+                                {client.label}
+                              </span>
+                              <span className="rounded bg-surface-100 px-1.5 py-0.5 text-[10px] font-medium text-surface-600 dark:bg-surface-800 dark:text-surface-300">
+                                {t(`extension.pairing.browser.${client.browser}`)}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 font-mono text-[11px] text-surface-500 dark:text-surface-400">
+                              {t('settings.security.trustedBrowsers.fingerprint', {
+                                fingerprint: client.keyFingerprint,
+                              })}
+                            </p>
+                            <p className="text-[11px] text-surface-400 dark:text-surface-500">
+                              {t('settings.security.trustedBrowsers.lastSeen', {
+                                date: formatAuditFullDate(client.lastSeenAt, locale),
+                              })}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            className="notion-button-ghost hover:text-danger-700 h-8 shrink-0 text-xs text-danger-600 dark:text-danger-400"
+                            onClick={() => setTrustedRevokeTarget(client)}
+                            disabled={trustedBusyId === client.clientId}
+                          >
+                            {t('settings.security.trustedBrowsers.revoke')}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
               {/* Security Activity Log */}
               <div className="mt-8 rounded-lg border border-surface-200 p-4 dark:border-surface-700">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2415,6 +2555,20 @@ export default function SettingsView(): React.ReactElement {
           void handleClearAuditLog();
         }}
         onCancel={() => setShowClearAuditConfirm(false)}
+      />
+      <ConfirmDialog
+        isOpen={trustedRevokeTarget !== null}
+        title={t('settings.security.trustedBrowsers.revokeConfirmTitle')}
+        message={t('settings.security.trustedBrowsers.revokeConfirmMessage', {
+          label: trustedRevokeTarget?.label ?? '',
+        })}
+        confirmLabel={t('settings.security.trustedBrowsers.revokeConfirmButton')}
+        cancelLabel={t('settings.security.trustedBrowsers.cancel')}
+        variant="danger"
+        onConfirm={() => {
+          void handleConfirmRevokeTrusted();
+        }}
+        onCancel={() => setTrustedRevokeTarget(null)}
       />
     </div>
   );

@@ -18,6 +18,7 @@ import LinkPortableVaultDialog from '../components/lock-screen/LinkPortableVault
 import type { ImportFormat } from '../../shared/types';
 import { generatePassphrase } from '../../shared/passwordGenerator';
 import RecoveryKitModal from '../components/security/RecoveryKitModal';
+import ExtensionPairingModal from '../components/extension/ExtensionPairingModal';
 import type { GeneratedRecoveryKit } from '../../shared/types';
 
 export default function LockScreenPage(): React.ReactElement {
@@ -1270,6 +1271,8 @@ export default function LockScreenPage(): React.ReactElement {
           void checkAuth();
         }}
       />
+
+      <ExtensionPairingModal />
     </div>
   );
 }

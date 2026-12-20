@@ -45,6 +45,24 @@ import {
   type SessionState,
 } from '../crypto/handshake';
 import { getActiveAuthVaultId } from '../ipc/authHandlers';
+import { isExtensionTrusted } from '../services/extensionTrustService';
+
+// ---------------------------------------------------------------------------
+// Authorization policy (static whitelist + interactively paired clients)
+// ---------------------------------------------------------------------------
+
+function isExtensionAuthorized(extensionId: string): boolean {
+  if (isExtensionIdAuthorized(extensionId)) return true;
+  try {
+    return isExtensionTrusted(extensionId);
+  } catch {
+    return false;
+  }
+}
+
+const handshakeValidationOptions = {
+  isExtensionAuthorized,
+};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -224,8 +242,8 @@ function handleHandshakeInit(initMessage: HandshakeInitMessage, state: Connectio
     extensionId: initMessage.extensionId,
   });
 
-  // Validate extension ID against whitelist (defense in depth — also checked in validation.ts)
-  if (!isExtensionIdAuthorized(initMessage.extensionId)) {
+  // Validate extension ID against whitelist/trust store (defense in depth — also checked in validation.ts)
+  if (!isExtensionAuthorized(initMessage.extensionId)) {
     const errorResponse = createErrorResponse(
       initMessage.requestId,
       ErrorCode.UNAUTHORIZED,
@@ -305,7 +323,7 @@ function handleEncryptedMessage(
 
   try {
     const plaintext = decryptMessage(envelope, state.session);
-    const route = routeIncomingMessage(plaintext);
+    const route = routeIncomingMessage(plaintext, handshakeValidationOptions);
 
     switch (route.kind) {
       case 'request': {
@@ -436,7 +454,7 @@ async function handleMessage(
     return;
   }
 
-  const route = routeIncomingMessage(rawData);
+  const route = routeIncomingMessage(rawData, handshakeValidationOptions);
 
   switch (route.kind) {
     case 'handshake_init':

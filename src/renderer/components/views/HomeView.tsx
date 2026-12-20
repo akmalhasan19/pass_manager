@@ -10,6 +10,7 @@ import { useSecureClipboard } from '../../hooks/useSecureClipboard';
 import { InlineFormField } from '../ui/FormField';
 import type {
   AutoBackupSnapshotInfo,
+  BreachCheckReport,
   Folder,
   HealthReport,
   Item,
@@ -68,6 +69,7 @@ export default function HomeView(): React.ReactElement {
   const [favorites, setFavorites] = useState<Item[]>([]);
   const [allItems, setAllItems] = useState<Item[]>([]);
   const [health, setHealth] = useState<HealthReport | null>(null);
+  const [breachReport, setBreachReport] = useState<BreachCheckReport | null>(null);
   const [recovery, setRecovery] = useState<RecoveryKitInfo | null>(null);
   const [snapshots, setSnapshots] = useState<AutoBackupSnapshotInfo[]>([]);
   const [snapshotsLoaded, setSnapshotsLoaded] = useState(false);
@@ -101,13 +103,16 @@ export default function HomeView(): React.ReactElement {
           window.electron.items.getFavorites(),
           window.electron.items.getAll(),
           window.electron.health.analyze(),
+          window.electron.health.getCachedBreaches?.() ??
+            Promise.resolve({ success: true, data: null }),
           window.electron.auth.getRecoveryStatus(),
           window.electron.backup.listSnapshots(),
           window.electron.vaults.getActive(),
         ]);
         if (cancelled) return;
 
-        const [favoritesRes, allRes, healthRes, recoveryRes, snapshotsRes, activeRes] = results;
+        const [favoritesRes, allRes, healthRes, breachRes, recoveryRes, snapshotsRes, activeRes] =
+          results;
 
         if (favoritesRes.status === 'fulfilled' && favoritesRes.value?.success) {
           setFavorites(favoritesRes.value.data ?? []);
@@ -117,6 +122,9 @@ export default function HomeView(): React.ReactElement {
         }
         if (healthRes.status === 'fulfilled' && healthRes.value?.success) {
           setHealth(healthRes.value.data ?? null);
+        }
+        if (breachRes.status === 'fulfilled' && breachRes.value?.success) {
+          setBreachReport(breachRes.value.data ?? null);
         }
         if (recoveryRes.status === 'fulfilled' && recoveryRes.value?.success) {
           setRecovery(recoveryRes.value.data ?? null);
@@ -427,6 +435,29 @@ export default function HomeView(): React.ReactElement {
                 title={t('home.banner.dismiss')}
               >
                 ✕
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Persistent breached-password warning from cached HIBP results (v0.13.0) */}
+        {breachReport && breachReport.breachedCount > 0 && (
+          <section className="mb-6 rounded-xl border border-red-200 bg-red-50/80 p-4 dark:border-red-500/30 dark:bg-red-500/10">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm text-red-800 dark:text-red-200">
+                <span aria-hidden="true">🚨</span>
+                <span>
+                  {t('home.breachBanner.title', {
+                    count: breachReport.breachedCount.toLocaleString(),
+                  })}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="notion-button-primary h-7 px-2.5 text-xs"
+                onClick={() => setActiveView('health')}
+              >
+                {t('home.breachBanner.action')}
               </button>
             </div>
           </section>

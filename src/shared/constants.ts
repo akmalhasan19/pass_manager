@@ -339,3 +339,32 @@ export const SECURITY_AUDIT_LOG_CONFIG = {
   /** Batas maksimum ukuran JSON metadata per event (bytes). */
   MAX_METADATA_BYTES: 1024,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Extension Pairing, Card Autofill & Persistent HIBP Cache (v0.13.0)
+// ---------------------------------------------------------------------------
+
+/** Konfigurasi interactive browser extension pairing (v0.13.0 Fase 0). */
+export const EXTENSION_PAIRING_CONFIG = {
+  /** Panjang kode verifikasi SAS (Short Authentication String) berbasis Crockford Base32. */
+  SAS_CODE_LENGTH: 6,
+  /** Timeout menunggu konfirmasi user di dialog pairing desktop (ms). */
+  PAIRING_TIMEOUT_MS: 60_000,
+  /** Maksimum klien extension trusted yang diizinkan per mesin. */
+  MAX_TRUSTED_CLIENTS: 20,
+  /** Maksimum permintaan pairing bersamaan yang mengantre. */
+  MAX_PENDING_PAIRINGS: 3,
+  /** Batas panjang label nama browser. */
+  MAX_LABEL_LENGTH: 64,
+} as const;
+
+/** Konfigurasi credit card autofill pada browser extension (v0.13.0). */
+export const CARD_AUTOFILL_CONFIG = {
+  /** Batas maksimum kartu yang dikembalikan LIST_CARDS. */
+  MAX_CARDS_LIST: 50,
+  /** Panjang digit terakhir yang aman ditampilkan pada metadata-only list. */
+  LAST4_LENGTH: 4,
+} as const;
+
+/** Key `settings` untuk cache status HIBP breach yang tersimpan terenkripsi di SPDB. */
+export const HIBP_CACHE_KEY = 'hibp_breach_cache_v1';

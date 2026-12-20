@@ -32,10 +32,14 @@ import {
 } from './searchIndexService';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { MAX_FIELD_LENGTHS, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
-import { sanitizeField, validateCharacters } from '../../shared/validation';
+import {
+  CARD_AUTOFILL_CONFIG,
+  MAX_FIELD_LENGTHS,
+  PASSWORD_HISTORY_MAX_ENTRIES,
+} from '../../shared/constants';
+import { isAllowedCardPageUrl, sanitizeField, validateCharacters } from '../../shared/validation';
 import { PROTOCOL_MAX_MATCHING_ITEMS, ErrorCode } from '../../shared/protocols/nativeMessaging';
-import type { Item } from '../../shared/types';
+import type { CustomField, Item } from '../../shared/types';
 import type { SessionState } from '../crypto/handshake';
 import type {
   HostRequest,
@@ -52,6 +56,10 @@ import type {
   FocusAppResponse,
   EncryptedCredentialItem,
   SearchItemMetadata,
+  ListCardsRequest,
+  GetCardDetailsRequest,
+  CardBrand,
+  CardSummaryMetadata,
 } from '../../shared/protocols/nativeMessaging';
 import { HostRequestType, ExtensionResponseType } from '../../shared/protocols/nativeMessaging';
 import { logger } from '../../shared/logger';
@@ -548,6 +556,391 @@ function buildEncryptedCredential(
   }
 
   return credential;
+}
+
+// ---------------------------------------------------------------------------
+// Credit Card Helpers & Handlers (Fase 3)
+// ---------------------------------------------------------------------------
+
+/** Card fields extracted transiently from an item's custom fields. */
+export interface ExtractedCardFields {
+  cardholderName: string;
+  cardNumber: string;
+  expiryDate: string;
+  cvv: string;
+}
+
+/** Parsed card expiry with 2-digit month and 4-digit year. */
+export interface ParsedCardExpiry {
+  expMonth: string;
+  expYear: string;
+}
+
+const CARD_LABEL_MAP: ReadonlyArray<{
+  key: keyof ExtractedCardFields;
+  labels: readonly string[];
+}> = [
+  {
+    key: 'cardholderName',
+    labels: ['cardholder name', 'name on card', 'nama pemegang kartu'],
+  },
+  {
+    key: 'cardNumber',
+    labels: ['card number', 'nomor kartu', 'cc number'],
+  },
+  {
+    key: 'expiryDate',
+    labels: ['expiry date', 'expiration', 'exp date', 'berlaku hingga'],
+  },
+  {
+    key: 'cvv',
+    labels: ['cvv / pin', 'cvv', 'cvc', 'security code', 'csc'],
+  },
+];
+
+function normalizeCardLabel(label: string): string {
+  return label.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function matchCardFieldKey(label: string): keyof ExtractedCardFields | null {
+  const normalized = normalizeCardLabel(label);
+  for (const entry of CARD_LABEL_MAP) {
+    if (entry.labels.includes(normalized)) return entry.key;
+  }
+  return null;
+}
+
+/**
+ * Map an item's custom fields to the four card fields used by the `card`
+ * preset, matching labels case-insensitively. Values are decrypted only for
+ * matched card labels and their ciphertext buffers are wiped immediately.
+ */
+export function extractCardFields(
+  customFields: ReadonlyArray<Pick<CustomField, 'label' | 'valueEncrypted'>>,
+  masterKey: Buffer,
+): ExtractedCardFields {
+  const result: ExtractedCardFields = {
+    cardholderName: '',
+    cardNumber: '',
+    expiryDate: '',
+    cvv: '',
+  };
+
+  for (const field of customFields) {
+    const key = matchCardFieldKey(field.label);
+    if (!key || result[key]) continue;
+
+    const valueBuf = Buffer.from(field.valueEncrypted);
+    let plaintext: string | null = null;
+    try {
+      plaintext = decryptString(valueBuf, masterKey);
+      const trimmed = plaintext.trim();
+      if (trimmed) {
+        result[key] = trimmed;
+      }
+    } catch {
+      // Skip undecryptable card fields.
+    } finally {
+      if (plaintext) secureClearString(plaintext);
+      secureClear(valueBuf);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Detect a card brand locally from the IIN prefix.
+ */
+export function detectCardBrand(digits: string): CardBrand {
+  const clean = (digits ?? '').replace(/\D/g, '');
+  if (!clean) return 'generic';
+
+  if (clean.startsWith('4')) return 'visa';
+  if (/^3[47]/.test(clean)) return 'amex';
+  if (clean.startsWith('35')) return 'jcb';
+  if (clean.startsWith('6011') || clean.startsWith('65')) return 'discover';
+
+  if (clean.length >= 2) {
+    const firstTwo = Number(clean.slice(0, 2));
+    if (firstTwo >= 51 && firstTwo <= 55) return 'mastercard';
+  }
+  if (clean.length >= 4) {
+    const firstFour = Number(clean.slice(0, 4));
+    if (firstFour >= 2221 && firstFour <= 2720) return 'mastercard';
+  }
+
+  return 'generic';
+}
+
+/**
+ * Normalize common expiry formats (`YYYY-MM-DD`, `YYYY-MM`, `MM/YY`,
+ * `MM/YYYY`, `MM-YY`, `MM-YYYY`) to `{ expMonth: 'MM', expYear: 'YYYY' }`.
+ * Returns empty strings when the input cannot be parsed.
+ */
+export function parseCardExpiry(raw: string): ParsedCardExpiry {
+  const invalid = (): ParsedCardExpiry => ({ expMonth: '', expYear: '' });
+  if (typeof raw !== 'string') return invalid();
+  const value = raw.trim();
+  if (!value) return invalid();
+
+  const build = (monthRaw: string, yearRaw: string): ParsedCardExpiry => {
+    const month = Number(monthRaw);
+    if (!Number.isInteger(month) || month < 1 || month > 12) return invalid();
+    if (yearRaw.length !== 2 && yearRaw.length !== 4) return invalid();
+    const year = yearRaw.length === 2 ? 2000 + Number(yearRaw) : Number(yearRaw);
+    if (!Number.isInteger(year)) return invalid();
+    return {
+      expMonth: String(month).padStart(2, '0'),
+      expYear: String(year).padStart(4, '0'),
+    };
+  };
+
+  const iso = /^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/.exec(value);
+  if (iso) {
+    return build(iso[2]!, iso[1]!);
+  }
+
+  const compact = /^(\d{1,2})\s*[/-]\s*(\d{4}|\d{2})$/.exec(value);
+  if (compact) {
+    return build(compact[1]!, compact[2]!);
+  }
+
+  return invalid();
+}
+
+function buildExpiryDisplay(expMonth: string, expYear: string): string {
+  if (!expMonth || !expYear || expYear.length < 2) return '';
+  return `${expMonth}/${expYear.slice(-2)}`;
+}
+
+/**
+ * Handle LIST_CARDS: metadata-only card summaries.
+ *
+ * SECURITY: Decrypts card numbers transiently only long enough to derive the
+ * last 4 digits and brand. Full card numbers and CVVs are never returned and
+ * all plaintext references/buffers are wiped in `finally`.
+ */
+function handleListCards(request: ListCardsRequest, _session: SessionState): ExtensionResponse {
+  if (!isDatabaseOpen()) {
+    return createVaultLockedResponse(request);
+  }
+
+  const masterKey = getMasterKey();
+  if (!masterKey) {
+    return createVaultLockedResponse(request);
+  }
+
+  try {
+    const candidates: Array<{ summary: CardSummaryMetadata; updatedAt: number }> = [];
+
+    for (const item of itemRepo.getAll()) {
+      let fields: CustomField[];
+      try {
+        fields = customFieldRepo.getByItemId(item.id);
+      } catch {
+        continue;
+      }
+      if (fields.length === 0) continue;
+
+      const extracted = extractCardFields(fields, masterKey);
+      try {
+        if (
+          !extracted.cardholderName &&
+          !extracted.cardNumber &&
+          !extracted.expiryDate &&
+          !extracted.cvv
+        ) {
+          continue;
+        }
+
+        const digits = extracted.cardNumber.replace(/\D/g, '');
+        const brand = detectCardBrand(digits);
+        const last4 = digits ? digits.slice(-CARD_AUTOFILL_CONFIG.LAST4_LENGTH) : '';
+        const parsed = parseCardExpiry(extracted.expiryDate);
+        const expiryDisplay = buildExpiryDisplay(parsed.expMonth, parsed.expYear);
+
+        candidates.push({
+          summary: {
+            itemId: item.id,
+            title: item.title,
+            cardholderName: extracted.cardholderName,
+            brand,
+            last4,
+            expiryDisplay,
+            isFavorite: item.isFavorite,
+          },
+          updatedAt: item.updatedAt,
+        });
+      } finally {
+        extracted.cardholderName = secureClearString(extracted.cardholderName);
+        extracted.cardNumber = secureClearString(extracted.cardNumber);
+        extracted.expiryDate = secureClearString(extracted.expiryDate);
+        extracted.cvv = secureClearString(extracted.cvv);
+      }
+    }
+
+    candidates.sort((a, b) => {
+      if (a.summary.isFavorite !== b.summary.isFavorite) {
+        return a.summary.isFavorite ? -1 : 1;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+
+    const cards = candidates
+      .slice(0, CARD_AUTOFILL_CONFIG.MAX_CARDS_LIST)
+      .map((candidate) => candidate.summary);
+
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.CARDS_LIST_RESPONSE,
+      cards,
+    };
+  } catch (cause) {
+    logger.error('Failed to list cards for extension', {
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INTERNAL_ERROR,
+      message: `Failed to list cards: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  }
+}
+
+function createCardNotFoundResponse(request: {
+  requestId: string;
+  itemId: string;
+}): ExtensionResponse {
+  return {
+    requestId: request.requestId,
+    timestamp: Date.now(),
+    protocolVersion: 1,
+    type: ExtensionResponseType.ERROR,
+    code: ErrorCode.CARD_NOT_FOUND,
+    message: `Card not found: ${request.itemId}`,
+  };
+}
+
+/**
+ * Handle GET_CARD_DETAILS: explicit on-click retrieval of full card fields.
+ *
+ * SECURITY:
+ * - Requires an unlocked vault and an active ECDH session.
+ * - `pageUrl` must be https: (http: only for localhost/loopback).
+ * - Decrypts card fields transiently and wipes buffers/plaintext in `finally`.
+ * - Audit metadata contains only the normalized domain (never card data).
+ */
+function handleGetCardDetails(
+  request: GetCardDetailsRequest,
+  session: SessionState,
+): ExtensionResponse {
+  if (!isDatabaseOpen()) {
+    return createVaultLockedResponse(request);
+  }
+
+  const masterKey = getMasterKey();
+  if (!masterKey) {
+    return createVaultLockedResponse(request);
+  }
+
+  if (!session || !Buffer.isBuffer(session.sharedKey) || session.sharedKey.length !== 32) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INVALID_SESSION,
+      message: 'An active encrypted session is required to read card details.',
+    };
+  }
+
+  if (!isAllowedCardPageUrl(request.pageUrl)) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INVALID_URL,
+      message: 'pageUrl must use https: (http: is only allowed for localhost).',
+    };
+  }
+
+  try {
+    const item = itemRepo.getById(request.itemId);
+    if (!item) {
+      return createCardNotFoundResponse(request);
+    }
+
+    const fields = customFieldRepo.getByItemId(item.id);
+    if (fields.length === 0) {
+      return createCardNotFoundResponse(request);
+    }
+
+    const extracted = extractCardFields(fields, masterKey);
+    let cardholderName = extracted.cardholderName;
+    let cardNumber = extracted.cardNumber.replace(/\D/g, '');
+    let cvv = extracted.cvv;
+
+    try {
+      if (!cardholderName && !cardNumber && !extracted.expiryDate && !cvv) {
+        return createCardNotFoundResponse(request);
+      }
+
+      const parsed = parseCardExpiry(extracted.expiryDate);
+      const brand = detectCardBrand(cardNumber);
+      const expiryDisplay = buildExpiryDisplay(parsed.expMonth, parsed.expYear);
+
+      const auditDomain = getNormalizedAuditDomain(request.pageUrl);
+      recordAuditEvent({
+        eventType: 'extension_card_read',
+        severity: 'info',
+        source: 'extension',
+        metadata: auditDomain ? { domain: auditDomain } : null,
+      });
+
+      return {
+        requestId: request.requestId,
+        timestamp: Date.now(),
+        protocolVersion: 1,
+        type: ExtensionResponseType.CARD_DETAILS_RESPONSE,
+        itemId: item.id,
+        cardholderName,
+        cardNumber,
+        expMonth: parsed.expMonth,
+        expYear: parsed.expYear,
+        cvv,
+        brand,
+        expiryDisplay,
+      };
+    } finally {
+      extracted.cardholderName = secureClearString(extracted.cardholderName);
+      extracted.cardNumber = secureClearString(extracted.cardNumber);
+      extracted.expiryDate = secureClearString(extracted.expiryDate);
+      extracted.cvv = secureClearString(extracted.cvv);
+      cardholderName = secureClearString(cardholderName);
+      cardNumber = secureClearString(cardNumber);
+      cvv = secureClearString(cvv);
+    }
+  } catch (cause) {
+    logger.error('Failed to read card details for extension', {
+      itemId: request.itemId,
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INTERNAL_ERROR,
+      message: `Failed to read card details: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1426,6 +1819,12 @@ export function handleExtensionRequest(
 
     case HostRequestType.FOCUS_APP:
       return handleFocusApp(request, session);
+
+    case HostRequestType.LIST_CARDS:
+      return handleListCards(request as ListCardsRequest, session);
+
+    case HostRequestType.GET_CARD_DETAILS:
+      return handleGetCardDetails(request as GetCardDetailsRequest, session);
 
     default: {
       const _exhaustive: never = request;
