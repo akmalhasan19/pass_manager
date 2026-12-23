@@ -85,35 +85,9 @@ function normalizeDomain(domain: string): string {
     .trim();
 }
 
-/**
- * Extract the registrable domain (eTLD+1) from a hostname.
- * For example: "login.paypal.com" -> "paypal.com", "sub.example.co.uk" -> "example.co.uk"
- *
- * This is a simplified implementation. In production, use the Public Suffix List.
- */
-function extractRegistrableDomain(hostname: string): string {
-  const parts = hostname.split('.');
-  if (parts.length <= 2) return hostname;
-
-  // Known two-part TLDs (simplified list)
-  const twoPartTlds = new Set([
-    'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'net.uk', 'nhs.uk',
-    'com.au', 'net.au', 'org.au', 'gov.au', 'edu.au',
-    'co.nz', 'net.nz', 'org.nz',
-    'co.jp', 'ne.jp', 'or.jp',
-    'com.br', 'org.br', 'net.br', 'gov.br',
-    'com.cn', 'net.cn', 'org.cn', 'gov.cn',
-  ]);
-
-  // Check last 2 parts for two-part TLD
-  const lastTwo = parts.slice(-2).join('.');
-  if (twoPartTlds.has(lastTwo) && parts.length >= 3) {
-    return parts.slice(-3).join('.');
-  }
-
-  // Default: return last 2 parts
-  return parts.slice(-2).join('.');
-}
+// eTLD+1 extraction is shared with the desktop app so both surfaces use the
+// same curated multi-part TLD + multi-tenant suffix list.
+import { extractRegistrableDomain } from '@app-shared/urlMatching';
 
 /**
  * Strict domain match: check if two domains match after normalization.

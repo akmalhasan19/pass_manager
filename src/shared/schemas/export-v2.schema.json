@@ -83,6 +83,10 @@
         "username": { "type": "string" },
         "password": { "type": ["string", "null"] },
         "url": { "type": "string" },
+        "urlMatchMode": {
+          "type": "string",
+          "enum": ["base_domain", "host", "host_port", "exact", "never"]
+        },
         "notes": { "type": ["string", "null"] },
         "emoji": { "type": ["string", "null"] },
         "coverImage": { "type": ["string", "null"] },

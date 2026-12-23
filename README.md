@@ -2,7 +2,7 @@
 
 A zero-knowledge desktop password manager with a Notion-like interface. Built with Electron, React, TypeScript, and Tailwind CSS.
 
-> **Version 0.14.0** — Command palette with inline quick-copy, one-click auto-backup snapshot verification & restore, and browser-extension right-click context menu fallback.
+> **Version 0.15.0** — Concealed clipboard (OS history & cloud sync protection), precision URL matching with per-item match rules, and side-by-side duplicate login merge in Password Health.
 
 ---
 
@@ -14,7 +14,9 @@ A zero-knowledge desktop password manager with a Notion-like interface. Built wi
 - **Auto-Backup Snapshots**: Scheduled local `.spmv` v2 snapshots with read-only integrity verification (SHA-256), one-click restore as a new vault, or overwrite the active vault with Master Password re-authentication and an automatic `pre_restore` safety snapshot.
 - **Browser Extension**: Chrome/Firefox/Edge extension with Native Messaging + ECDH WebSocket pairing, anti-phishing, TOTP & credit-card autofill, and a right-click context menu fallback (unlock, password generator, fill login/OTP/card).
 - **Password Generator**: Cryptographically secure generation with customizable length and character sets.
-- **Password Health Dashboard**: Audits passwords for weakness, reuse, and age with visual scoring.
+- **Password Health Dashboard**: Audits passwords for weakness, reuse, and age with visual scoring, including side-by-side merging of duplicate logins (password history archiving, TOTP/notes/tags/attachments union, duplicates moved to Trash).
+- **Concealed Clipboard**: Copied passwords, OTP codes, and recovery keys are marked with OS concealment formats so Windows Clipboard History/cloud sync, macOS clipboard managers, and Linux/KDE managers skip them (Settings → Security toggle, on by default).
+- **Precision URL Matching**: Correct multi-part TLD handling (`.co.id`, `.go.id`, …) and multi-tenant cloud hosts (`*.vercel.app`, `*.github.io`) with per-item match rules (`base_domain`, `host`, `host_port`, `exact`, `never`) for autofill precision.
 - **Rich Text Notes (TipTap)**: Markdown-like editing with slash commands for code blocks, checklists, and links.
 - **Auto-Lock**: Configurable idle timer that locks the app and wipes encryption keys from memory.
 - **Dark Mode**: Full dark theme support with light/dark/system preference.

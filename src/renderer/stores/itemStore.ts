@@ -8,6 +8,7 @@ import type {
   ItemDuplicateOptions,
   Tag,
   TotpConfig,
+  UrlMatchMode,
 } from '../../shared/types';
 
 export interface ItemState {
@@ -27,6 +28,7 @@ export interface ItemState {
       username?: string;
       password?: string | null;
       url?: string;
+      urlMatchMode?: UrlMatchMode;
       notes?: string | null;
       emoji?: string | null;
       coverImage?: string | null;
@@ -42,6 +44,7 @@ export interface ItemState {
       username?: string;
       password?: string | null;
       url?: string;
+      urlMatchMode?: UrlMatchMode;
       notes?: string | null;
       emoji?: string | null;
       coverImage?: string | null;

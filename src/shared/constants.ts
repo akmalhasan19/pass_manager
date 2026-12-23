@@ -1,3 +1,5 @@
+import type { UrlMatchMode } from './types';
+
 export const APP_NAME = 'SecurePass Manager';
 export const APP_VERSION = '0.1.0';
 
@@ -22,6 +24,23 @@ export const QUICK_FIND_CONFIG = {
   COMMAND_PREFIX: '>',
   /** Batas maksimum item hasil pencarian + command yang ditampilkan bersamaan. */
   MAX_VISIBLE_COMMANDS: 12,
+} as const;
+
+/** Valid per-item URL match strategies (v0.15.0 Fase 2). */
+export const URL_MATCH_MODES: readonly UrlMatchMode[] = [
+  'base_domain',
+  'host',
+  'host_port',
+  'exact',
+  'never',
+] as const;
+
+export const DEFAULT_URL_MATCH_MODE: UrlMatchMode = 'base_domain';
+
+/** Konfigurasi side-by-side duplicate login merge (v0.15.0 Fase 3). */
+export const DUPLICATE_MERGE_CONFIG = {
+  MIN_ITEMS: 2,
+  MAX_ITEMS: 10,
 } as const;
 
 export const MAX_FIELD_LENGTHS = {

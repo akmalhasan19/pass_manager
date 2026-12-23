@@ -104,6 +104,8 @@ export const IPC_CHANNELS = {
   HEALTH_BREACH_PROGRESS: 'health:breachProgress',
   HEALTH_GET_CACHED_BREACHES: 'health:getCachedBreaches',
   HEALTH_CLEAR_CACHED_BREACHES: 'health:clearCachedBreaches',
+  HEALTH_PREVIEW_DUPLICATE_MERGE: 'health:previewDuplicateMerge',
+  HEALTH_MERGE_DUPLICATES: 'health:mergeDuplicates',
 
   TAG_GET_ALL: 'tag:getAll',
   TAG_GET_ALL_WITH_COUNTS: 'tag:getAllWithCounts',

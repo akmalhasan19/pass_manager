@@ -9,6 +9,7 @@ import type {
   VaultMergePreview,
 } from '../../shared/types';
 import { PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
+import { DEFAULT_URL_MATCH_MODE, isValidUrlMatchMode } from '../../shared/urlMatching';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { decryptString } from '../crypto/encryption';
 import { openEphemeralDiskDatabase } from '../database/connection';
@@ -40,6 +41,7 @@ interface ItemRow {
   passwordEncrypted: BlobValue;
   passwordUpdatedAt: number | null;
   url: string;
+  urlMatchMode: string;
   notesEncrypted: BlobValue;
   emoji: string | null;
   coverImage: string | null;
@@ -156,10 +158,19 @@ function loadVaultSnapshot(db: SqlJsDatabase): VaultSnapshot {
     color: asString(row.color, '#6366f1'),
   }));
 
+  // Older disk databases (pre-v8) have no `url_match_mode` column; fall back
+  // to the default so a smart merge never fails on schema mismatch.
+  const hasUrlMatchColumn = queryRows(db, 'PRAGMA table_info(items)').some(
+    (row) => row.name === 'url_match_mode',
+  );
+  const urlMatchColumnExpr = hasUrlMatchColumn
+    ? 'url_match_mode'
+    : `'${DEFAULT_URL_MATCH_MODE}' AS url_match_mode`;
+
   const items: ItemRow[] = queryRows(
     db,
     `SELECT id, folder_id, title, username, password_encrypted, password_updated_at,
-            url, notes_encrypted, emoji, cover_image, created_at, updated_at,
+            url, ${urlMatchColumnExpr}, notes_encrypted, emoji, cover_image, created_at, updated_at,
             is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm
      FROM items`,
   ).map((row) => ({
@@ -170,6 +181,9 @@ function loadVaultSnapshot(db: SqlJsDatabase): VaultSnapshot {
     passwordEncrypted: asBlob(row.password_encrypted),
     passwordUpdatedAt: asNullableNumber(row.password_updated_at),
     url: asString(row.url),
+    urlMatchMode: isValidUrlMatchMode(row.url_match_mode)
+      ? row.url_match_mode
+      : DEFAULT_URL_MATCH_MODE,
     notesEncrypted: asBlob(row.notes_encrypted),
     emoji: asNullableString(row.emoji),
     coverImage: asNullableString(row.cover_image),
@@ -310,6 +324,7 @@ function differingFieldsForItems(
   if (local.title !== disk.title) diff.push('title');
   if (local.username !== disk.username) diff.push('username');
   if (local.url !== disk.url) diff.push('url');
+  if (local.urlMatchMode !== disk.urlMatchMode) diff.push('urlMatchMode');
   if ((local.folderId ?? null) !== (disk.folderId ?? null)) diff.push('folderId');
   if ((local.emoji ?? null) !== (disk.emoji ?? null)) diff.push('emoji');
   if ((local.coverImage ?? null) !== (disk.coverImage ?? null)) diff.push('coverImage');
@@ -728,10 +743,10 @@ function insertItem(
 ): void {
   db.run(
     `INSERT INTO items
-      (id, folder_id, title, username, password_encrypted, password_updated_at, url,
+      (id, folder_id, title, username, password_encrypted, password_updated_at, url, url_match_mode,
        notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order,
        otp_secret, otp_period, otp_digits, otp_algorithm)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       folderId,
@@ -740,6 +755,7 @@ function insertItem(
       copyBlob(source.passwordEncrypted),
       source.passwordUpdatedAt,
       source.url,
+      source.urlMatchMode,
       copyBlob(source.notesEncrypted),
       source.emoji,
       source.coverImage,
@@ -759,7 +775,7 @@ function updateItemFromRow(db: SqlJsDatabase, source: ItemRow, folderId: string 
   db.run(
     `UPDATE items SET
        folder_id = ?, title = ?, username = ?, password_encrypted = ?, password_updated_at = ?,
-       url = ?, notes_encrypted = ?, emoji = ?, cover_image = ?, created_at = ?, updated_at = ?,
+       url = ?, url_match_mode = ?, notes_encrypted = ?, emoji = ?, cover_image = ?, created_at = ?, updated_at = ?,
        is_favorite = ?, sort_order = ?, otp_secret = ?, otp_period = ?, otp_digits = ?, otp_algorithm = ?
      WHERE id = ?`,
     [
@@ -769,6 +785,7 @@ function updateItemFromRow(db: SqlJsDatabase, source: ItemRow, folderId: string 
       copyBlob(source.passwordEncrypted),
       source.passwordUpdatedAt,
       source.url,
+      source.urlMatchMode,
       copyBlob(source.notesEncrypted),
       source.emoji,
       source.coverImage,

@@ -5,8 +5,14 @@ import type {
   Tag,
   Attachment,
   TotpConfig,
+  UrlMatchMode,
 } from '../../../shared/types';
-import { MAX_FIELD_LENGTHS, ATTACHMENT_PREVIEW_LIMITS } from '../../../shared/constants';
+import {
+  MAX_FIELD_LENGTHS,
+  ATTACHMENT_PREVIEW_LIMITS,
+  URL_MATCH_MODES,
+  DEFAULT_URL_MATCH_MODE,
+} from '../../../shared/constants';
 import { validateField as validateFieldUtil, sanitizeField } from '../../../shared/validation';
 import PasswordGenerator from '../widgets/PasswordGenerator';
 import RichTextEditor from '../editor/RichTextEditor';
@@ -56,6 +62,14 @@ const FIELD_NAME_MAP: Record<string, 'itemTitle' | 'username' | 'password' | 'ur
   password: 'password',
   url: 'url',
   notes: 'notes',
+};
+
+const URL_MATCH_MODE_LABEL_KEYS: Record<UrlMatchMode, string> = {
+  base_domain: 'item.urlMatchMode.baseDomain',
+  host: 'item.urlMatchMode.host',
+  host_port: 'item.urlMatchMode.hostPort',
+  exact: 'item.urlMatchMode.exact',
+  never: 'item.urlMatchMode.never',
 };
 
 function sanitizeInputValue(field: string, value: string): string {
@@ -118,6 +132,9 @@ export default function ItemDetailView({
   const [username, setUsername] = useState(item?.username || '');
   const [password, setPassword] = useState(item?.password || '');
   const [url, setUrl] = useState(item?.url || '');
+  const [urlMatchMode, setUrlMatchMode] = useState<UrlMatchMode>(
+    item?.urlMatchMode ?? DEFAULT_URL_MATCH_MODE,
+  );
   const [showPassword, setShowPassword] = useState(false);
   const [showPasswordHistory, setShowPasswordHistory] = useState(false);
   const [notes, setNotes] = useState(item?.notes || '');
@@ -156,6 +173,7 @@ export default function ItemDetailView({
     setUsername(item.username || '');
     setPassword(item.password || '');
     setUrl(item.url || '');
+    setUrlMatchMode(item.urlMatchMode ?? DEFAULT_URL_MATCH_MODE);
     setNotes(item.notes || '');
     setEmoji(item.emoji || '');
     setCoverImage(item.coverImage || '');
@@ -338,6 +356,16 @@ export default function ItemDetailView({
       scheduleAutoSave(field, sanitized);
     },
     [markDirty, scheduleAutoSave, validateField],
+  );
+
+  const handleUrlMatchModeChange = useCallback(
+    (mode: UrlMatchMode) => {
+      setUrlMatchMode(mode);
+      if (item) {
+        void onUpdate(item.id, { urlMatchMode: mode });
+      }
+    },
+    [item, onUpdate],
   );
 
   const handleOtpChange = useCallback(
@@ -752,7 +780,25 @@ export default function ItemDetailView({
                   </svg>
                 </button>
               )}
+              {(editMode || url) && (
+                <select
+                  aria-label={t('item.urlMatchMode.label')}
+                  title={t('item.urlMatchMode.hint')}
+                  value={urlMatchMode}
+                  onChange={(e) => handleUrlMatchModeChange(e.target.value as UrlMatchMode)}
+                  className="focus:border-primary ml-2 shrink-0 rounded border border-surface-200 bg-transparent px-2 py-1 text-xs text-surface-600 focus:outline-none dark:border-surface-700 dark:text-surface-300"
+                >
+                  {URL_MATCH_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {t(URL_MATCH_MODE_LABEL_KEYS[mode])}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
+            {(editMode || url) && (
+              <p className="text-[11px] text-surface-400">{t('item.urlMatchMode.hint')}</p>
+            )}
           </div>
 
           {/* Username */}

@@ -81,6 +81,22 @@ export class FileAttachmentRepository {
     return attachments;
   }
 
+  /**
+   * Moves every attachment record owned by `fromItemId` to `toItemId`.
+   * Encrypted `.enc` files on disk stay untouched (same vault DEK), so this
+   * is instant and rollback-safe inside an enclosing transaction.
+   * Returns the number of attachment rows that were re-parented.
+   */
+  reparentItemAttachments(fromItemId: string, toItemId: string): number {
+    assertValidId(fromItemId, 'item');
+    assertValidId(toItemId, 'item');
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+
+    db.run('UPDATE attachments SET item_id = ? WHERE item_id = ?', [toItemId, fromItemId]);
+    return db.getRowsModified();
+  }
+
   delete(id: string): Attachment | null {
     assertValidId(id, 'attachment');
     const attachment = this.getById(id);

@@ -106,6 +106,7 @@ describe('appLifecycleService preferences persistence', () => {
       launchAtStartup: true,
       locale: 'en',
       contentProtection: false,
+      concealClipboard: true,
     });
 
     expect(written).toEqual({
@@ -114,6 +115,7 @@ describe('appLifecycleService preferences persistence', () => {
       launchAtStartup: true,
       locale: 'en',
       contentProtection: false,
+      concealClipboard: true,
     });
     expect(readLifecyclePreferences()).toEqual(written);
 
@@ -124,6 +126,7 @@ describe('appLifecycleService preferences persistence', () => {
     >;
     expect(Object.keys(raw).sort()).toEqual([
       'closeToTray',
+      'concealClipboard',
       'contentProtection',
       'launchAtStartup',
       'locale',
@@ -148,7 +151,33 @@ describe('appLifecycleService preferences persistence', () => {
       launchAtStartup: true,
       locale: 'en',
       contentProtection: true,
+      concealClipboard: true,
     });
+  });
+
+  it('defaults concealClipboard to true and stays backward-compatible with legacy files', () => {
+    expect(DEFAULT_LIFECYCLE_PREFERENCES.concealClipboard).toBe(true);
+
+    // Legacy app-preferences.json without the concealClipboard field.
+    const legacy = parseLifecyclePreferences({
+      closeToTray: false,
+      startMinimized: true,
+      launchAtStartup: false,
+      locale: 'id',
+      contentProtection: true,
+    });
+    expect(legacy.concealClipboard).toBe(true);
+
+    expect(parseLifecyclePreferences({ concealClipboard: false }).concealClipboard).toBe(false);
+    expect(parseLifecyclePreferences({ concealClipboard: 'no' }).concealClipboard).toBe(true);
+
+    expect(sanitizeLifecyclePreferencePatch({ concealClipboard: false })).toEqual({
+      concealClipboard: false,
+    });
+    expect(
+      // @ts-expect-error runtime garbage must be dropped
+      sanitizeLifecyclePreferencePatch({ concealClipboard: 'off' }),
+    ).toEqual({});
   });
 
   it('defaults contentProtection to true and stays backward-compatible with legacy files', () => {
@@ -176,12 +205,14 @@ describe('appLifecycleService preferences persistence', () => {
         launchAtStartup: true,
         locale: 'id',
         contentProtection: false,
+        concealClipboard: false,
       }),
     ).toEqual({
       closeToTray: false,
       launchAtStartup: true,
       locale: 'id',
       contentProtection: false,
+      concealClipboard: false,
     });
 
     expect(
@@ -211,6 +242,7 @@ describe('appLifecycleService preferences persistence', () => {
       launchAtStartup: false,
       locale: 'id',
       contentProtection: true,
+      concealClipboard: true,
     });
     expect(written.locale).toBe('id');
     expect(readLifecyclePreferences().locale).toBe('id');
@@ -224,6 +256,7 @@ describe('appLifecycleService preferences persistence', () => {
       launchAtStartup: false,
       locale: 'en',
       contentProtection: true,
+      concealClipboard: true,
     });
     hoisted.getLoginItemSettings.mockReturnValue({ openAtLogin: true });
 
@@ -241,6 +274,7 @@ describe('syncLoginItemSettings', () => {
       launchAtStartup: true,
       locale: 'en',
       contentProtection: true,
+      concealClipboard: true,
     });
 
     expect(hoisted.setLoginItemSettings).toHaveBeenCalledWith({
@@ -259,6 +293,7 @@ describe('syncLoginItemSettings', () => {
       launchAtStartup: false,
       locale: 'en',
       contentProtection: true,
+      concealClipboard: true,
     });
 
     expect(hoisted.setLoginItemSettings).toHaveBeenCalledWith({
@@ -286,6 +321,7 @@ describe('syncLoginItemSettings', () => {
         launchAtStartup: true,
         locale: 'en',
         contentProtection: true,
+        concealClipboard: true,
       }),
     ).not.toThrow();
     expect(existsSync(autostartPath)).toBe(true);
@@ -298,6 +334,7 @@ describe('syncLoginItemSettings', () => {
         launchAtStartup: false,
         locale: 'en',
         contentProtection: true,
+        concealClipboard: true,
       }),
     ).not.toThrow();
     expect(existsSync(autostartPath)).toBe(false);

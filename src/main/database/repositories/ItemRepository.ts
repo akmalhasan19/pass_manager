@@ -1,6 +1,7 @@
 import { getDatabase } from '../connection';
 import { Item } from '../../../shared/types';
 import { OTP_DEFAULTS } from '../../../shared/constants';
+import { DEFAULT_URL_MATCH_MODE, isValidUrlMatchMode } from '../../../shared/urlMatching';
 import { nanoid } from 'nanoid';
 import { normalizeForComparison } from '../../../shared/validation';
 import { assertValidId, prepareLikePattern } from '../../../shared/sqlSafety';
@@ -19,6 +20,7 @@ export class ItemRepository {
        */
       passwordUpdatedAt?: number | null;
       url?: string;
+      urlMatchMode?: Item['urlMatchMode'];
       notesEncrypted?: ArrayBuffer | null;
       emoji?: string | null;
       coverImage?: string | null;
@@ -52,8 +54,8 @@ export class ItemRepository {
           : null;
 
     db.run(
-      `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, notes_encrypted, emoji, cover_image, created_at, updated_at, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, url_match_mode, notes_encrypted, emoji, cover_image, created_at, updated_at, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         folderId,
@@ -62,6 +64,7 @@ export class ItemRepository {
         fields.passwordEncrypted ?? null,
         passwordUpdatedAt,
         fields.url ?? '',
+        isValidUrlMatchMode(fields.urlMatchMode) ? fields.urlMatchMode : DEFAULT_URL_MATCH_MODE,
         fields.notesEncrypted ?? null,
         fields.emoji ?? null,
         fields.coverImage ?? null,
@@ -127,6 +130,7 @@ export class ItemRepository {
        */
       passwordUpdatedAt: number | null;
       url: string;
+      urlMatchMode: Item['urlMatchMode'];
       notesEncrypted: ArrayBuffer | null;
       emoji: string | null;
       coverImage: string | null;
@@ -165,6 +169,12 @@ export class ItemRepository {
     if (fields.url !== undefined) {
       sets.push('url = ?');
       params.push(fields.url);
+    }
+    if (fields.urlMatchMode !== undefined) {
+      sets.push('url_match_mode = ?');
+      params.push(
+        isValidUrlMatchMode(fields.urlMatchMode) ? fields.urlMatchMode : DEFAULT_URL_MATCH_MODE,
+      );
     }
     if (fields.notesEncrypted !== undefined) {
       sets.push('notes_encrypted = ?');
@@ -405,6 +415,9 @@ export class ItemRepository {
       username: (row.username as string) ?? '',
       passwordEncrypted: (row.password_encrypted as ArrayBuffer) ?? null,
       url: (row.url as string) ?? '',
+      urlMatchMode: isValidUrlMatchMode(row.url_match_mode)
+        ? row.url_match_mode
+        : DEFAULT_URL_MATCH_MODE,
       notesEncrypted: (row.notes_encrypted as ArrayBuffer) ?? null,
       emoji: (row.emoji as string) ?? null,
       coverImage: (row.cover_image as string) ?? null,

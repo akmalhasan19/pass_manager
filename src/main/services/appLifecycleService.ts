@@ -20,6 +20,7 @@ export const DEFAULT_LIFECYCLE_PREFERENCES: AppLifecyclePreferences = {
   launchAtStartup: false,
   locale: 'en',
   contentProtection: true,
+  concealClipboard: true,
 };
 
 const LINUX_AUTOSTART_FILE_NAME = 'securepass-manager.desktop';
@@ -56,6 +57,9 @@ export function parseLifecyclePreferences(raw: unknown): AppLifecyclePreferences
     contentProtection: isBoolean(obj.contentProtection)
       ? obj.contentProtection
       : DEFAULT_LIFECYCLE_PREFERENCES.contentProtection,
+    concealClipboard: isBoolean(obj.concealClipboard)
+      ? obj.concealClipboard
+      : DEFAULT_LIFECYCLE_PREFERENCES.concealClipboard,
   };
 }
 
@@ -69,6 +73,7 @@ export function sanitizeLifecyclePreferencePatch(
   if (isBoolean(patch.launchAtStartup)) sanitized.launchAtStartup = patch.launchAtStartup;
   if (isSupportedLocale(patch.locale)) sanitized.locale = patch.locale;
   if (isBoolean(patch.contentProtection)) sanitized.contentProtection = patch.contentProtection;
+  if (isBoolean(patch.concealClipboard)) sanitized.concealClipboard = patch.concealClipboard;
   return sanitized;
 }
 

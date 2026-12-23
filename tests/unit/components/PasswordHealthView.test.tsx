@@ -3,6 +3,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
 import PasswordHealthView from '../../../src/renderer/components/views/PasswordHealthView';
 
+// uiStore reads matchMedia at module init; jsdom does not provide it.
+// (PasswordHealthView imports uiStore since the v0.15.0 duplicate-merge
+// refresh, so the suite needs the same stub as Sidebar/FolderView tests.)
+vi.hoisted(() => {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+});
+
 const analyzeMock = vi.fn();
 const checkBreachesMock = vi.fn();
 const onBreachProgressMock = vi.fn();

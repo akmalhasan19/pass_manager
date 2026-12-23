@@ -8,6 +8,7 @@ import {
 } from '../../shared/constants';
 import { assertValidId } from '../../shared/sqlSafety';
 import { normalizeForComparison } from '../../shared/validation';
+import { DEFAULT_URL_MATCH_MODE, isValidUrlMatchMode } from '../../shared/urlMatching';
 import type {
   CustomFieldType,
   TrashEntry,
@@ -517,8 +518,8 @@ function restoreItem(
   const now = Date.now();
   try {
     db.run(
-      `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, url_match_mode, notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         itemId,
         folderId,
@@ -527,6 +528,7 @@ function restoreItem(
         passwordEncrypted,
         typeof payload.passwordUpdatedAt === 'number' ? payload.passwordUpdatedAt : null,
         typeof payload.url === 'string' ? payload.url : '',
+        isValidUrlMatchMode(payload.urlMatchMode) ? payload.urlMatchMode : DEFAULT_URL_MATCH_MODE,
         notesEncrypted,
         typeof payload.emoji === 'string' ? payload.emoji : null,
         typeof payload.coverImage === 'string' ? payload.coverImage : null,

@@ -21,6 +21,9 @@ import type {
   AuditLogQueryResult,
   VaultLockReason,
   BreachCheckReport,
+  DuplicateMergePreview,
+  DuplicateMergeRequest,
+  DuplicateMergeResult,
   TrustedExtensionClient,
   PendingExtensionPairing,
   PairingApprovalPayload,
@@ -245,6 +248,7 @@ const api = {
         username?: string;
         passwordEncrypted?: ArrayBuffer | null;
         url?: string;
+        urlMatchMode?: 'base_domain' | 'host' | 'host_port' | 'exact' | 'never';
         notesEncrypted?: ArrayBuffer | null;
         emoji?: string | null;
         coverImage?: string | null;
@@ -257,6 +261,7 @@ const api = {
         username?: string;
         passwordEncrypted?: ArrayBuffer | null;
         url?: string;
+        urlMatchMode?: 'base_domain' | 'host' | 'host_port' | 'exact' | 'never';
         notesEncrypted?: ArrayBuffer | null;
         emoji?: string | null;
         coverImage?: string | null;
@@ -376,6 +381,18 @@ const api = {
     clearCachedBreaches: () =>
       ipcRenderer.invoke(IPC_CHANNELS.HEALTH_CLEAR_CACHED_BREACHES) as Promise<{
         success: boolean;
+        error?: string;
+      }>,
+    previewDuplicateMerge: (itemIds: string[]) =>
+      ipcRenderer.invoke(IPC_CHANNELS.HEALTH_PREVIEW_DUPLICATE_MERGE, { itemIds }) as Promise<{
+        success: boolean;
+        data?: DuplicateMergePreview;
+        error?: string;
+      }>,
+    mergeDuplicates: (request: DuplicateMergeRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.HEALTH_MERGE_DUPLICATES, request) as Promise<{
+        success: boolean;
+        data?: DuplicateMergeResult;
         error?: string;
       }>,
     onBreachProgress: (callback: (progress: { completed: number; total: number }) => void) =>

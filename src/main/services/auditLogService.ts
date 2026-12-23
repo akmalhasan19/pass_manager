@@ -47,6 +47,8 @@ const ALLOWED_METADATA_KEYS = [
   'keyFingerprint',
   'breachedCount',
   'restoreMode',
+  'itemId',
+  'mergedCount',
 ] as const;
 
 const MAX_METADATA_STRING_LENGTH = 128;
@@ -100,6 +102,7 @@ const DEFAULT_SUMMARIES: Record<SecurityAuditEventType, string> = {
   extension_revoked: 'Browser extension access revoked',
   extension_card_read: 'Card details read by browser extension',
   hibp_breach_check_completed: 'Breached password check completed',
+  items_merged: 'Duplicate items merged',
   audit_log_cleared: 'Audit log cleared',
 };
 

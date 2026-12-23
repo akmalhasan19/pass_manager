@@ -12,7 +12,7 @@ import {
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 7;
+const CURRENT_VERSION = 8;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -87,6 +87,27 @@ function runQueryOnDb(sql: string, params: unknown[] = [], db?: SqlJsDatabase): 
   }
   stmt.free();
   return null;
+}
+
+/**
+ * Returns true when `table` already has a column named `column`
+ * (used for idempotent ALTER TABLE migrations).
+ */
+function hasTableColumn(targetDb: SqlJsDatabase, table: string, column: string): boolean {
+  const stmt = targetDb.prepare(`PRAGMA table_info(${table})`);
+  let found = false;
+  try {
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as { name?: string };
+      if (row.name === column) {
+        found = true;
+        break;
+      }
+    }
+  } finally {
+    stmt.free();
+  }
+  return found;
 }
 
 /**
@@ -271,6 +292,17 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
         'CREATE INDEX IF NOT EXISTS idx_security_audit_log_type ON security_audit_log(event_type)',
       );
       targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '7')");
+    }
+
+    if (currentVersion < 8) {
+      // v7 -> v8: per-item URL match strategy for precision autofill.
+      // Idempotent: check pragma table_info before ALTER TABLE.
+      if (!hasTableColumn(targetDb, 'items', 'url_match_mode')) {
+        targetDb.run(
+          "ALTER TABLE items ADD COLUMN url_match_mode TEXT NOT NULL DEFAULT 'base_domain'",
+        );
+      }
+      targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '8')");
     }
 
     targetDb.run('UPDATE settings SET value = ? WHERE key = ?', [

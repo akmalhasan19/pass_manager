@@ -38,6 +38,7 @@ import {
   PASSWORD_HISTORY_MAX_ENTRIES,
 } from '../../shared/constants';
 import { isAllowedCardPageUrl, sanitizeField, validateCharacters } from '../../shared/validation';
+import { matchesUrlWithMode } from '../../shared/urlMatching';
 import { PROTOCOL_MAX_MATCHING_ITEMS, ErrorCode } from '../../shared/protocols/nativeMessaging';
 import type { CustomField, Item } from '../../shared/types';
 import type { SessionState } from '../crypto/handshake';
@@ -215,34 +216,6 @@ function normalizeDomain(domain: string): string {
     normalized = normalized.slice(4);
   }
   return normalized;
-}
-
-/**
- * Check if an item's URL matches the given domain.
- *
- * Performs matching at multiple levels:
- * 1. Exact hostname match
- * 2. Subdomain match (item domain is a parent of request domain)
- * 3. Reverse subdomain match (request domain is a parent of item domain)
- *
- * @param itemUrl - The URL stored in the vault item.
- * @param targetDomain - The domain to match against.
- * @returns true if the item's URL matches the target domain.
- */
-function matchesDomain(itemUrl: string, targetDomain: string): boolean {
-  if (!itemUrl || !targetDomain) return false;
-
-  const itemDomain = extractDomain(itemUrl);
-  if (!itemDomain) return false;
-
-  const normalizedItem = normalizeDomain(itemDomain);
-  const normalizedTarget = normalizeDomain(targetDomain);
-
-  if (normalizedItem === normalizedTarget) return true;
-  if (normalizedItem.endsWith(`.${normalizedTarget}`)) return true;
-  if (normalizedTarget.endsWith(`.${normalizedItem}`)) return true;
-
-  return false;
 }
 
 /** Returns the normalized hostname for metadata-only audit entries. */
@@ -1070,11 +1043,13 @@ function handleGetMatchingItems(
       PROTOCOL_MAX_MATCHING_ITEMS,
     );
 
+    const targetUrl = request.url || request.domain || '';
     const matched: Array<{ item: Item; matchedUrl: string; additionalUrls: string[] }> = [];
     for (const item of allItems) {
       if (matched.length >= limit) break;
       const matchableUrls = getItemMatchableUrls(item, masterKey);
-      const matchedUrl = matchableUrls.find((url) => matchesDomain(url, targetDomain));
+      const matchMode = item.urlMatchMode ?? 'base_domain';
+      const matchedUrl = matchableUrls.find((url) => matchesUrlWithMode(url, targetUrl, matchMode));
       if (!matchedUrl) continue;
       const additionalUrls = matchableUrls
         .filter((url) => url !== item.url)

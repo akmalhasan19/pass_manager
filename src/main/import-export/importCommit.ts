@@ -348,6 +348,7 @@ function createItem(
       // otherwise create() stamps "now" for items with a password.
       passwordUpdatedAt: item.passwordUpdatedAt ?? undefined,
       url: item.url,
+      urlMatchMode: item.urlMatchMode,
       notesEncrypted,
       emoji: item.emoji ?? null,
       coverImage: item.coverImage ?? null,
@@ -419,6 +420,7 @@ function replaceItem(
       title: item.title,
       username: item.username,
       url: item.url,
+      ...(item.urlMatchMode ? { urlMatchMode: item.urlMatchMode } : {}),
       ...(passwordEncrypted
         ? { passwordEncrypted, passwordUpdatedAt: item.passwordUpdatedAt ?? Date.now() }
         : {}),

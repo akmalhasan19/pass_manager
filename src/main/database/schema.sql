@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS items (
     password_encrypted BLOB,
     password_updated_at INTEGER,
     url TEXT DEFAULT '',
+    url_match_mode TEXT NOT NULL DEFAULT 'base_domain'
+        CHECK (url_match_mode IN ('base_domain', 'host', 'host_port', 'exact', 'never')),
     notes_encrypted BLOB,
     emoji TEXT,
     cover_image TEXT,
@@ -160,6 +162,6 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseWords', '5
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseSeparator', '-');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseCapitalize', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '7');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '8');
 
 

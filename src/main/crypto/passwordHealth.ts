@@ -11,6 +11,7 @@ import type {
   WeakPasswordEntry,
 } from '../../shared/types';
 import { EXPIRY_TRACKING_CONFIG } from '../../shared/constants';
+import { normalizeHostname } from '../../shared/urlMatching';
 import { evaluatePasswordStrengthDetailed } from './passwordStrengthEngine';
 
 export interface PasswordHealthOptions {
@@ -145,7 +146,7 @@ export function detectDuplicateLogins(items: Item[]): DuplicateLoginGroup[] {
       continue;
     }
 
-    let host = parsed.hostname.toLowerCase();
+    let host = normalizeHostname(parsed.hostname);
     if (host.startsWith('www.')) host = host.slice(4);
     if (!host) continue;
 

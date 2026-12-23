@@ -211,6 +211,7 @@ function exportItemV2ToImportItem(exportItem: ExportItemV2): ImportItem {
     username: exportItem.username,
     password: exportItem.password ?? '',
     url: exportItem.url,
+    ...(exportItem.urlMatchMode ? { urlMatchMode: exportItem.urlMatchMode } : {}),
     notes: exportItem.notes ?? null,
     emoji: exportItem.emoji ?? null,
     coverImage: exportItem.coverImage ?? null,

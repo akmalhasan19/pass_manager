@@ -1,12 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type {
   BreachCheckReport,
+  DuplicateLoginGroup,
   HealthReport,
   ExpiringCredentialEntry,
 } from '../../../shared/types';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useItemStore } from '../../stores/itemStore';
+import { useFolderStore } from '../../stores/folderStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import DuplicateMergeModal from '../health/DuplicateMergeModal';
 
 interface PasswordHealthViewProps {
   onSelectItem?: (id: string) => void;
@@ -185,6 +190,7 @@ export default function PasswordHealthView({
   );
   const [breachError, setBreachError] = useState<string | null>(null);
   const [showBreachConfirm, setShowBreachConfirm] = useState(false);
+  const [mergeGroup, setMergeGroup] = useState<DuplicateLoginGroup | null>(null);
   const { settings } = useSettingsStore();
   const { t } = useTranslation();
   // useTranslation returns a new function per render; keep the latest in a ref
@@ -239,6 +245,22 @@ export default function PasswordHealthView({
     },
     [onSelectItem],
   );
+
+  // v0.15.0 Fase 3: after a duplicate merge, reload the health report and
+  // refresh item/folder state so sidebar badges (trash, health) update too.
+  const handleMerged = useCallback(() => {
+    void loadReport();
+    const itemState = useItemStore.getState();
+    const { activeView, selectedTagId } = useUIStore.getState();
+    if (activeView === 'favorites') {
+      void itemState.loadFavorites();
+    } else if (activeView === 'tag' && selectedTagId) {
+      void itemState.loadItemsByTag(selectedTagId);
+    } else if (itemState.currentFolderId) {
+      void itemState.loadItems(itemState.currentFolderId);
+    }
+    void useFolderStore.getState().loadTree();
+  }, [loadReport]);
 
   // SECURITY: Breach results are transient UI state only. Clear them on
   // unmount and when the OS lock-screen event signals a vault lock, and
@@ -835,6 +857,16 @@ export default function PasswordHealthView({
                   <span className="text-xs text-surface-400 dark:text-surface-500">
                     {t('health.duplicateLogins.sameAccount', { count: group.count })}
                   </span>
+                  <button
+                    type="button"
+                    className="notion-button-ghost ml-auto h-7 shrink-0 text-xs"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMergeGroup(group);
+                    }}
+                  >
+                    {t('health.duplicateMerge.merge')}
+                  </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {group.items.map((dupItem) => (
@@ -936,6 +968,15 @@ export default function PasswordHealthView({
             ))}
           </div>
         </div>
+      )}
+
+      {mergeGroup && (
+        <DuplicateMergeModal
+          isOpen
+          itemIds={mergeGroup.items.map((item) => item.itemId)}
+          onClose={() => setMergeGroup(null)}
+          onMerged={handleMerged}
+        />
       )}
 
       <ConfirmDialog

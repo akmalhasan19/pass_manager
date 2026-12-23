@@ -22,7 +22,8 @@
     "src/**/*",
     "../src/shared/passwordGenerator.ts",
     "../src/shared/wordlists/effShortWordlist.ts",
-    "../src/shared/constants.ts"
+    "../src/shared/constants.ts",
+    "../src/shared/urlMatching.ts"
   ],
   "exclude": ["node_modules", "dist", "tests"]
 }

@@ -7,6 +7,7 @@ import {
   checkMultiDomainMatch,
   isCommonlyPhishedDomain,
 } from '../src/shared/anti-phishing';
+import { extractRegistrableDomain } from '@app-shared/urlMatching';
 
 // ---------------------------------------------------------------------------
 // isExactDomainMatch
@@ -278,5 +279,43 @@ describe('isCommonlyPhishedDomain', () => {
   it('should return false for unknown domains', () => {
     expect(isCommonlyPhishedDomain('my-random-site.org')).toBe(false);
     expect(isCommonlyPhishedDomain('totally-not-phishing.net')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-part TLD & multi-tenant suffix regressions (v0.15.0 Fase 2)
+// ---------------------------------------------------------------------------
+
+describe('multi-part TLD and multi-tenant suffix regressions', () => {
+  it('treats different .co.id registrable domains as unrelated', () => {
+    // Previously both resolved to the bare suffix "co.id" and looked same-site
+    expect(detectTypoSquatting('a.co.id', 'b.co.id').isSuspicious).toBe(true);
+    expect(detectTypoSquatting('ibank.bca.co.id', 'login.bca.co.id').isSuspicious).toBe(false);
+  });
+
+  it('handles .go.id correctly', () => {
+    expect(detectTypoSquatting('a.go.id', 'b.go.id').isSuspicious).toBe(true);
+    expect(detectTypoSquatting('sso.bps.go.id', 'bps.go.id').isSuspicious).toBe(false);
+  });
+
+  it('treats separate vercel.app tenants as unrelated', () => {
+    expect(detectTypoSquatting('tenant-a.vercel.app', 'tenant-b.vercel.app').isSuspicious).toBe(
+      true,
+    );
+    expect(detectTypoSquatting('my-app.vercel.app', 'login.my-app.vercel.app').isSuspicious).toBe(
+      false,
+    );
+  });
+
+  it('treats separate github.io tenants as unrelated', () => {
+    expect(detectTypoSquatting('user-a.github.io', 'user-b.github.io').isSuspicious).toBe(true);
+    expect(detectTypoSquatting('alice.github.io', 'alice.github.io').isSuspicious).toBe(false);
+  });
+
+  it('delegates extractRegistrableDomain to the shared urlMatching module', () => {
+    expect(extractRegistrableDomain('ibank.bca.co.id')).toBe('bca.co.id');
+    expect(extractRegistrableDomain('login.ugm.ac.id')).toBe('ugm.ac.id');
+    expect(extractRegistrableDomain('my-app.vercel.app')).toBe('my-app.vercel.app');
+    expect(extractRegistrableDomain('user.github.io')).toBe('user.github.io');
   });
 });

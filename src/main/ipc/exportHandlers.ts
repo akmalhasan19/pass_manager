@@ -833,6 +833,7 @@ export function buildPortableExportPayload(
       username: item.username,
       password,
       url: item.url,
+      urlMatchMode: item.urlMatchMode,
       notes,
       emoji: item.emoji,
       coverImage: item.coverImage,

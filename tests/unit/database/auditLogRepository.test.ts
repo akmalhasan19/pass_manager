@@ -300,7 +300,7 @@ describe('AuditLogRepository', () => {
       ]);
 
       const version = db.exec("SELECT value FROM settings WHERE key = 'schema_version'");
-      expect(version[0].values[0][0]).toBe('7');
+      expect(version[0].values[0][0]).toBe('8');
     });
 
     it('re-running the v7 migration is idempotent and preserves existing rows', () => {
@@ -322,7 +322,7 @@ describe('AuditLogRepository', () => {
       expect(result.events[0].summary).toBe('Preserved event');
 
       const version = db.exec("SELECT value FROM settings WHERE key = 'schema_version'");
-      expect(version[0].values[0][0]).toBe('7');
+      expect(version[0].values[0][0]).toBe('8');
     });
   });
 });

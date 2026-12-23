@@ -56,6 +56,9 @@ export interface TotpConfig {
   algorithm: string;
 }
 
+/** Per-item URL match strategy (v0.15.0 Fase 2). */
+export type UrlMatchMode = 'base_domain' | 'host' | 'host_port' | 'exact' | 'never';
+
 export interface Item {
   id: string;
   folderId: string;
@@ -63,6 +66,7 @@ export interface Item {
   username: string;
   passwordEncrypted: ArrayBuffer | null;
   url: string;
+  urlMatchMode: UrlMatchMode;
   notesEncrypted: ArrayBuffer | null;
   emoji: string | null;
   coverImage: string | null;
@@ -87,6 +91,7 @@ export interface ItemDecrypted {
   username: string;
   password: string;
   url: string;
+  urlMatchMode: UrlMatchMode;
   notes: string | null;
   emoji: string | null;
   coverImage: string | null;
@@ -448,6 +453,8 @@ export interface AppLifecyclePreferences {
   locale: AppLocale;
   /** Lindungi Main Window & Quick Picker dari screen capture / screen sharing (default: true). */
   contentProtection: boolean;
+  /** Kecualikan nilai sensitif yang disalin dari OS clipboard history & cloud sync (default: true). */
+  concealClipboard: boolean;
 }
 
 // --- Fitur 5: Passphrase & Unified Generator (v0.4.0) ---
@@ -661,6 +668,71 @@ export interface HealthReport {
   expiringCredentials: ExpirySummary;
 }
 
+// --- Fitur 3 (v0.15.0): Side-by-Side Duplicate Login Merge ---
+
+export interface DuplicateMergeItemSummary {
+  id: string;
+  folderId: string;
+  folderName: string;
+  title: string;
+  username: string;
+  url: string;
+  urlMatchMode: UrlMatchMode;
+  emoji: string | null;
+  isFavorite: boolean;
+  createdAt: number;
+  updatedAt: number;
+  passwordUpdatedAt: number | null;
+  hasPassword: boolean;
+  /** Non-reversible 8-hex prefix of SHA-256(password) for equality comparison only. */
+  passwordFingerprint: string | null;
+  hasOtp: boolean;
+  hasNotes: boolean;
+  notesPreviewLength: number;
+  tags: Tag[];
+  customFieldLabels: string[];
+  attachmentCount: number;
+}
+
+export interface DuplicateMergePreview {
+  items: DuplicateMergeItemSummary[];
+  /** True jika terdapat minimal dua item dengan password non-kosong yang berbeda. */
+  hasDifferingPasswords: boolean;
+  /** Rekomendasi ID item utama (paling lengkap: punya TOTP / paling baru diubah). */
+  recommendedPrimaryId: string;
+}
+
+export type DuplicateNotesMergeStrategy = 'keep_primary' | 'append_others';
+
+export interface DuplicateMergeOptions {
+  /** ID item sumber password yang dipertahankan (default: primaryItemId). */
+  keepPasswordFromItemId?: string;
+  /** ID item sumber TOTP yang dipertahankan (default: primary bila ada, atau duplikat pertama yang punya OTP). */
+  keepOtpFromItemId?: string;
+  notesStrategy: DuplicateNotesMergeStrategy;
+  mergeTags: boolean;
+  mergeCustomFields: boolean;
+  mergeAdditionalUrls: boolean;
+  moveAttachments: boolean;
+  preserveFavorite: boolean;
+}
+
+export interface DuplicateMergeRequest {
+  primaryItemId: string;
+  duplicateItemIds: string[];
+  options: DuplicateMergeOptions;
+}
+
+export interface DuplicateMergeResult {
+  primaryItemId: string;
+  mergedCount: number;
+  trashedItemIds: string[];
+  archivedPasswordCount: number;
+  movedAttachmentCount: number;
+  addedTagCount: number;
+  addedCustomFieldCount: number;
+}
+
 // --- Fitur 1: Credential & Secret Expiry Tracking (v0.9.0) ---
 
 export type ExpiryStatus = 'expired' | 'expiring_soon';
@@ -831,6 +903,7 @@ export interface ExportItemV2 {
   username: string;
   password: string | null;
   url: string;
+  urlMatchMode?: UrlMatchMode;
   notes: string | null;
   emoji?: string | null;
   coverImage?: string | null;
@@ -1063,6 +1136,8 @@ export interface ImportItem {
   username: string;
   password: string;
   url: string;
+  /** Optional; older payloads default to 'base_domain'. */
+  urlMatchMode?: UrlMatchMode;
   notes: string | null;
   emoji: string | null;
   coverImage: string | null;
@@ -1555,6 +1630,7 @@ export type SecurityAuditEventType =
   | 'extension_revoked'
   | 'extension_card_read'
   | 'hibp_breach_check_completed'
+  | 'items_merged'
   | 'audit_log_cleared';
 
 export interface SecurityAuditEvent {

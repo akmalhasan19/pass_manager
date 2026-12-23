@@ -4,6 +4,8 @@ import { HIBP_CACHE_KEY } from '../../shared/constants';
 import type {
   BreachCheckReport,
   BreachedPasswordEntry,
+  DuplicateMergeRequest,
+  DuplicateMergeResult,
   Item,
   PersistedBreachCache,
   PersistedBreachEntry,
@@ -21,6 +23,12 @@ import {
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { checkVaultBreaches, HIBP_NETWORK_UNAVAILABLE } from '../services/hibpService';
 import { recordAuditEvent } from '../services/auditLogService';
+import { recordVaultActivity } from '../services/autoLockService';
+import { upsertIndexedItem, removeIndexedItem } from '../services/searchIndexService';
+import {
+  buildDuplicateMergePreview,
+  executeDuplicateMerge,
+} from '../services/duplicateMergeService';
 
 const itemRepo = new ItemRepository();
 const customFieldRepo = new CustomFieldRepository();
@@ -340,6 +348,75 @@ export function registerHealthHandlers(): void {
       db.run('DELETE FROM settings WHERE key = ?', [HIBP_CACHE_KEY]);
       saveDatabase();
       return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.HEALTH_PREVIEW_DUPLICATE_MERGE,
+    (_event, { itemIds }: { itemIds: string[] } = { itemIds: [] }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+        const preview = buildDuplicateMergePreview(itemIds, key);
+        return { success: true, data: preview };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.HEALTH_MERGE_DUPLICATES, (_event, request: DuplicateMergeRequest) => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+      const key = getMasterKey();
+      if (!key) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+      const result: DuplicateMergeResult = executeDuplicateMerge(request, key);
+
+      saveDatabase();
+
+      try {
+        for (const mergedId of result.trashedItemIds) {
+          removeIndexedItem(mergedId);
+        }
+        upsertIndexedItem(result.primaryItemId, key);
+      } catch {
+        // Best-effort search index refresh; repository search stays correct.
+      }
+
+      recordVaultActivity('desktop');
+
+      try {
+        // Prune stale HIBP cache entries for the removed/changed items.
+        readAndValidateBreachCache(itemRepo.getAll());
+      } catch {
+        // Cache prune is best-effort and must never fail the merge.
+      }
+
+      recordAuditEvent({
+        eventType: 'items_merged',
+        severity: 'info',
+        source: 'desktop',
+        metadata: { itemId: result.primaryItemId, mergedCount: result.mergedCount },
+      });
+
+      return { success: true, data: result };
     } catch (error) {
       return {
         success: false,

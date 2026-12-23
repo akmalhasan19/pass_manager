@@ -82,9 +82,9 @@ describe('Per-vault migration', () => {
     // Database file should now exist with the schema applied
     expect(existsSync(vault.databasePath)).toBe(true);
 
-    // Schema version should be set to CURRENT_VERSION (7)
+    // Schema version should be set to CURRENT_VERSION (8)
     const version = readSchemaVersion(vault.id);
-    expect(version).toBe(7);
+    expect(version).toBe(8);
   });
 
   it('creates all expected tables in the vault database', () => {
@@ -146,11 +146,11 @@ describe('Per-vault migration', () => {
       expect(row.value).toBe('custom_value');
       stmt.free();
 
-      // Schema version should still be 7
+      // Schema version should still be 8
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(7);
+      expect(parseInt(versionRow.value, 10)).toBe(8);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -165,9 +165,9 @@ describe('Per-vault migration', () => {
     migrateVaultDatabase(personal.id);
     migrateVaultDatabase(work.id);
 
-    // Both should have schema version 7
-    expect(readSchemaVersion(personal.id)).toBe(7);
-    expect(readSchemaVersion(work.id)).toBe(7);
+    // Both should have schema version 8
+    expect(readSchemaVersion(personal.id)).toBe(8);
+    expect(readSchemaVersion(work.id)).toBe(8);
 
     // Insert vault-specific data into Personal
     openDatabaseForVault(personal.id);
@@ -328,11 +328,11 @@ describe('Per-vault migration', () => {
       expect(row.otp_digits).toBe(6);
       expect(row.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version was updated to CURRENT_VERSION (7)
+      // Verify schema_version was updated to CURRENT_VERSION (8)
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(7);
+      expect(parseInt(versionRow.value, 10)).toBe(8);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -404,11 +404,11 @@ describe('Per-vault migration', () => {
       expect(otpRow.otp_digits).toBe(6);
       expect(otpRow.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version is set to 7
+      // Verify schema_version is set to 8
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(7);
+      expect(parseInt(versionRow.value, 10)).toBe(8);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -433,6 +433,77 @@ describe('Per-vault migration', () => {
     }
 
     db.close();
+  });
+
+  it('migrates a version-7 database to v8: adds url_match_mode with base_domain default (idempotent)', () => {
+    const vault = createVaultMetadata({ name: 'Legacy v7' });
+
+    // Simulate a version-7 database: items table without url_match_mode.
+    openDatabaseForVault(vault.id);
+    try {
+      const db = getDatabase();
+      db.run(`CREATE TABLE IF NOT EXISTS items (
+        id TEXT PRIMARY KEY,
+        folder_id TEXT,
+        title TEXT NOT NULL,
+        username TEXT DEFAULT '',
+        password_encrypted BLOB,
+        password_updated_at INTEGER,
+        url TEXT DEFAULT '',
+        notes_encrypted BLOB,
+        emoji TEXT,
+        cover_image TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        is_favorite INTEGER DEFAULT 0,
+        sort_order INTEGER DEFAULT 0,
+        otp_secret BLOB,
+        otp_period INTEGER DEFAULT 30,
+        otp_digits INTEGER DEFAULT 6,
+        otp_algorithm TEXT DEFAULT 'SHA1'
+      )`);
+      db.run(`CREATE TABLE IF NOT EXISTS folders (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        name TEXT NOT NULL,
+        emoji TEXT,
+        cover_image TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        sort_order INTEGER DEFAULT 0
+      )`);
+      db.run(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      db.run(`INSERT INTO settings (key, value) VALUES ('schema_version', '7')`);
+      db.run(
+        "INSERT INTO items (id, title, url, created_at, updated_at) VALUES ('v7-item', 'V7 Item', 'https://example.com', 1, 2)",
+      );
+    } finally {
+      closeDatabase();
+    }
+
+    migrateVaultDatabase(vault.id);
+    // Idempotent: a second run must not fail or change the stored value.
+    migrateVaultDatabase(vault.id);
+
+    openDatabaseForVault(vault.id);
+    try {
+      const db = getDatabase();
+
+      const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
+      expect(versionStmt.step()).toBe(true);
+      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(8);
+      versionStmt.free();
+
+      const stmt = db.prepare('SELECT title, url_match_mode FROM items WHERE id = ?');
+      stmt.bind(['v7-item']);
+      expect(stmt.step()).toBe(true);
+      const row = stmt.getAsObject() as { title: string; url_match_mode: string };
+      stmt.free();
+      expect(row.title).toBe('V7 Item');
+      expect(row.url_match_mode).toBe('base_domain');
+    } finally {
+      closeDatabase();
+    }
   });
 
   it('migrates a version-3 database to v4: backfills password_updated_at and preserves existing data', () => {
@@ -494,10 +565,10 @@ describe('Per-vault migration', () => {
     try {
       const db = getDatabase();
 
-      // Schema version upgraded to 7
+      // Schema version upgraded to 8
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
-      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(7);
+      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(8);
       versionStmt.free();
 
       // Existing data preserved; password_updated_at backfilled from updated_at

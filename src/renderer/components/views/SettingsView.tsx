@@ -148,6 +148,7 @@ export default function SettingsView(): React.ReactElement {
     launchAtStartup: false,
     locale: 'en',
     contentProtection: true,
+    concealClipboard: true,
   });
   const [lifecycleError, setLifecycleError] = useState('');
   const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
@@ -1612,6 +1613,26 @@ export default function SettingsView(): React.ReactElement {
                   {t('settings.security.contentProtection.platformNote')}
                 </p>
                 {lifecycleError && <p className="text-xs text-danger-500">{lifecycleError}</p>}
+              </div>
+
+              {/* Concealed clipboard (v0.15.0): block OS clipboard history & cloud sync */}
+              <div className="mt-6 space-y-1">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={lifecyclePrefs.concealClipboard}
+                    onChange={(e) =>
+                      void handleLifecycleToggle('concealClipboard', e.target.checked)
+                    }
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  <span className="text-sm font-medium">
+                    {t('settings.security.concealClipboard.label')}
+                  </span>
+                </label>
+                <p className="text-xs text-surface-400 dark:text-surface-500">
+                  {t('settings.security.concealClipboard.description')}
+                </p>
               </div>
 
               {/* Trusted Browsers (v0.13.0 extension pairing) */}

@@ -22,6 +22,9 @@ import {
   AppSettings,
   SearchResultItem,
   HealthReport,
+  DuplicateMergePreview,
+  DuplicateMergeRequest,
+  DuplicateMergeResult,
   PasswordHistoryEntryDecrypted,
   BreachCheckReport,
   ImportFormat,
@@ -184,6 +187,7 @@ export interface ElectronItemsAPI {
       username?: string;
       password?: string | null;
       url?: string;
+      urlMatchMode?: 'base_domain' | 'host' | 'host_port' | 'exact' | 'never';
       notes?: string | null;
       emoji?: string | null;
       coverImage?: string | null;
@@ -198,6 +202,7 @@ export interface ElectronItemsAPI {
       username?: string;
       password?: string | null;
       url?: string;
+      urlMatchMode?: 'base_domain' | 'host' | 'host_port' | 'exact' | 'never';
       notes?: string | null;
       emoji?: string | null;
       coverImage?: string | null;
@@ -343,6 +348,8 @@ export interface ElectronHealthAPI {
   checkBreaches(): Promise<IpcResult<BreachCheckReport>>;
   getCachedBreaches(): Promise<IpcResult<BreachCheckReport | null>>;
   clearCachedBreaches(): Promise<{ success: boolean; error?: string }>;
+  previewDuplicateMerge(itemIds: string[]): Promise<IpcResult<DuplicateMergePreview>>;
+  mergeDuplicates(request: DuplicateMergeRequest): Promise<IpcResult<DuplicateMergeResult>>;
   onBreachProgress(callback: (progress: { completed: number; total: number }) => void): void;
   removeBreachProgressListener(): void;
 }

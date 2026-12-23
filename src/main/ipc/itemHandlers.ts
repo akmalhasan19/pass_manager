@@ -21,6 +21,7 @@ import {
 } from '../../shared/validation';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { assertValidId } from '../../shared/sqlSafety';
+import { DEFAULT_URL_MATCH_MODE, isValidUrlMatchMode } from '../../shared/urlMatching';
 import type {
   BulkOperationResult,
   CustomFieldDecrypted,
@@ -30,6 +31,7 @@ import type {
   ItemDecrypted,
   ItemDuplicateOptions,
   PasswordHistoryEntryDecrypted,
+  UrlMatchMode,
   TagUpdateInput,
   TotpConfig,
 } from '../../shared/types';
@@ -423,6 +425,7 @@ function decryptItem(item: Item, key: Buffer): ItemDecrypted {
     username: item.username,
     password,
     url: item.url,
+    urlMatchMode: item.urlMatchMode ?? DEFAULT_URL_MATCH_MODE,
     notes,
     emoji: item.emoji,
     coverImage: item.coverImage,
@@ -518,6 +521,7 @@ function serializeItemForTrash(item: Item): string {
     passwordEncrypted: passwordBase64,
     passwordUpdatedAt: item.passwordUpdatedAt ?? null,
     url: item.url,
+    urlMatchMode: item.urlMatchMode ?? DEFAULT_URL_MATCH_MODE,
     notesEncrypted: notesBase64,
     emoji: item.emoji,
     coverImage: item.coverImage,
@@ -681,6 +685,7 @@ export function registerItemHandlers(): void {
         username?: string;
         password?: string | null;
         url?: string;
+        urlMatchMode?: UrlMatchMode;
         notes?: string | null;
         emoji?: string | null;
         coverImage?: string | null;
@@ -754,6 +759,12 @@ export function registerItemHandlers(): void {
             return { success: false, error: 'URL contains invalid characters.' };
           }
         }
+        if (fields.urlMatchMode !== undefined && !isValidUrlMatchMode(fields.urlMatchMode)) {
+          return { success: false, error: 'Invalid URL match mode.' };
+        }
+        const normalizedUrlMatchMode = isValidUrlMatchMode(fields.urlMatchMode)
+          ? fields.urlMatchMode
+          : DEFAULT_URL_MATCH_MODE;
         if (fields.notes && fields.notes.length > MAX_FIELD_LENGTHS.NOTES) {
           return {
             success: false,
@@ -826,6 +837,7 @@ export function registerItemHandlers(): void {
           username: sanitizedUsername ?? '',
           passwordEncrypted,
           url: sanitizedUrl ?? '',
+          urlMatchMode: normalizedUrlMatchMode,
           notesEncrypted,
           emoji: fields.emoji ?? null,
           coverImage: fields.coverImage ?? null,
@@ -986,6 +998,7 @@ export function registerItemHandlers(): void {
             passwordUpdatedAt:
               opts.includePassword && sourceItem.passwordEncrypted ? Date.now() : null,
             url: sourceItem.url,
+            urlMatchMode: sourceItem.urlMatchMode,
             notesEncrypted: newNotesEncrypted,
             emoji: sourceItem.emoji,
             coverImage: sourceItem.coverImage,
@@ -1046,6 +1059,7 @@ export function registerItemHandlers(): void {
         username?: string;
         password?: string | null;
         url?: string;
+        urlMatchMode?: UrlMatchMode;
         notes?: string | null;
         emoji?: string | null;
         coverImage?: string | null;
@@ -1076,6 +1090,7 @@ export function registerItemHandlers(): void {
           passwordEncrypted: ArrayBuffer | null;
           passwordUpdatedAt: number | null;
           url: string;
+          urlMatchMode: UrlMatchMode;
           notesEncrypted: ArrayBuffer | null;
           emoji: string | null;
           coverImage: string | null;
@@ -1097,6 +1112,12 @@ export function registerItemHandlers(): void {
             : null;
         }
         if (fields.url !== undefined) updateFields.url = sanitizeField('url', fields.url);
+        if (fields.urlMatchMode !== undefined) {
+          if (!isValidUrlMatchMode(fields.urlMatchMode)) {
+            return { success: false, error: 'Invalid URL match mode.' };
+          }
+          updateFields.urlMatchMode = fields.urlMatchMode;
+        }
         if (fields.notes !== undefined) {
           updateFields.notesEncrypted = fields.notes
             ? (encryptString(fields.notes, key) as unknown as ArrayBuffer)
@@ -1576,8 +1597,8 @@ export function registerItemHandlers(): void {
 
       const now = Date.now();
       db.run(
-        `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO items (id, folder_id, title, username, password_encrypted, password_updated_at, url, url_match_mode, notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           itemData.id,
           itemData.folderId,
@@ -1586,6 +1607,9 @@ export function registerItemHandlers(): void {
           itemData.passwordEncrypted,
           itemData.passwordUpdatedAt ?? null,
           itemData.url ?? '',
+          isValidUrlMatchMode(itemData.urlMatchMode)
+            ? itemData.urlMatchMode
+            : DEFAULT_URL_MATCH_MODE,
           itemData.notesEncrypted,
           itemData.emoji,
           itemData.coverImage,
