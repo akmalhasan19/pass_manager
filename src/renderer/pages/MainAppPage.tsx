@@ -11,12 +11,23 @@ import OtpOnboardingBanner from '../components/otp/OtpOnboardingBanner';
 import ExtensionSetupBanner from '../components/extension/ExtensionSetupBanner';
 import ExtensionPairingModal from '../components/extension/ExtensionPairingModal';
 import UpdateBanner from '../components/ui/UpdateBanner';
+import PasswordGenerator from '../components/widgets/PasswordGenerator';
 import { useUpdateStore } from '../stores/updateStore';
 import { useAutoLock } from '../hooks/useAutoLock';
+import { useSecureClipboard } from '../hooks/useSecureClipboard';
+import { useToast } from '../hooks/useToast';
+import { useAuthStore } from '../stores/authStore';
 import { useItemStore } from '../stores/itemStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFolderStore } from '../stores/folderStore';
 import { useTranslation } from '../i18n/useTranslation';
+import {
+  buildPresetCustomFields,
+  getCustomFieldPreset,
+  getItemTemplate,
+  type ItemTemplateId,
+} from '../utils/customFieldPresets';
+import type { Folder } from '../../shared/types';
 import type {
   VaultConflictInfo,
   VaultConflictResolution,
@@ -24,6 +35,13 @@ import type {
   VaultMergePreview,
   SmartMergeCommitPayload,
 } from '../../shared/types';
+
+function flattenFolders(list: Folder[]): Folder[] {
+  return list.flatMap((folder) => [
+    folder,
+    ...(folder.children ? flattenFolders(folder.children) : []),
+  ]);
+}
 
 export default function MainAppPage(): React.ReactElement {
   const { timeRemaining, showWarning, extendTimer, isEnabled } = useAutoLock();
@@ -35,6 +53,9 @@ export default function MainAppPage(): React.ReactElement {
   const [externalChange, setExternalChange] = useState<VaultExternalChangeInfo | null>(null);
   const [isReloadingExternal, setIsReloadingExternal] = useState(false);
   const [externalReloadError, setExternalReloadError] = useState<string | null>(null);
+  const [passwordGeneratorOpen, setPasswordGeneratorOpen] = useState(false);
+  const { copySecure } = useSecureClipboard();
+  const { showError } = useToast();
 
   // Listen for cloud-drive sync conflicts pushed from the main process.
   useEffect(() => {
@@ -209,6 +230,74 @@ export default function MainAppPage(): React.ReactElement {
     setConflictError(null);
   }, []);
 
+  const handleCreateItemFromTemplate = useCallback(
+    async (templateId: ItemTemplateId) => {
+      const template = getItemTemplate(templateId);
+      if (!template) return;
+
+      const folderState = useFolderStore.getState();
+      const targetFolderId =
+        useItemStore.getState().currentFolderId ??
+        folderState.selectedFolderId ??
+        flattenFolders(folderState.folders)[0]?.id ??
+        null;
+      if (!targetFolderId) return;
+
+      try {
+        const baseTitle = t(template.defaultTitleKey);
+        const customFields = template.presetId
+          ? buildPresetCustomFields(getCustomFieldPreset(template.presetId)!, 0)
+          : undefined;
+        const itemState = useItemStore.getState();
+
+        let title = baseTitle;
+        let newItem = await itemState.createItem(targetFolderId, {
+          title,
+          emoji: template.emoji,
+          ...(customFields ? { customFields } : {}),
+        });
+        if (!newItem) {
+          let counter = 2;
+          while (counter <= 100) {
+            title = `${baseTitle} (${counter})`;
+            newItem = await itemState.createItem(targetFolderId, {
+              title,
+              emoji: template.emoji,
+              ...(customFields ? { customFields } : {}),
+            });
+            if (newItem) break;
+            counter++;
+          }
+        }
+
+        if (newItem) {
+          folderState.setSelectedFolder(targetFolderId);
+          useItemStore.getState().setSelectedItem(newItem.id);
+          useUIStore.getState().setActiveView('item');
+          await useItemStore.getState().loadItems(targetFolderId);
+        } else {
+          showError(t('item.createFromTemplateFailed'));
+        }
+      } catch {
+        showError(t('item.createFromTemplateFailed'));
+      }
+    },
+    [showError, t],
+  );
+
+  const handleSwitchVault = useCallback(async (vaultId: string) => {
+    useAuthStore.getState().setSelectedVaultId(vaultId);
+    await useAuthStore.getState().lock();
+  }, []);
+
+  const handleUseGeneratedPassword = useCallback(
+    async (password: string) => {
+      await copySecure(password, 'password');
+      setPasswordGeneratorOpen(false);
+    },
+    [copySecure],
+  );
+
   const formatTime = (ms: number): string => {
     if (ms === Infinity) return '';
     const seconds = Math.ceil(ms / 1000);
@@ -259,7 +348,17 @@ export default function MainAppPage(): React.ReactElement {
         <Sidebar />
         <MainPanel />
       </div>
-      <QuickFind />
+      <QuickFind
+        onOpenPasswordGenerator={() => setPasswordGeneratorOpen(true)}
+        onCreateItemFromTemplate={handleCreateItemFromTemplate}
+        onSwitchVault={handleSwitchVault}
+      />
+      {passwordGeneratorOpen && (
+        <PasswordGenerator
+          onUsePassword={(password) => void handleUseGeneratedPassword(password)}
+          onClose={() => setPasswordGeneratorOpen(false)}
+        />
+      )}
       <VaultConflictDialog
         info={mergePreview ? null : conflictInfo}
         onResolve={handleResolveConflict}

@@ -15,12 +15,15 @@ import { useExtensionStatus } from '../../hooks/useExtensionStatus';
 import ImportDialog from '../import-export/ImportDialog';
 import ExportDialog from '../import-export/ExportDialog';
 import ShortcutRecorder from '../settings/ShortcutRecorder';
+import SnapshotRestoreDialog from '../settings/SnapshotRestoreDialog';
 import RecoveryKitModal from '../security/RecoveryKitModal';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import { useToast } from '../../hooks/useToast';
 import type {
   GeneratedRecoveryKit,
   RecoveryKitInfo,
   AutoBackupSnapshotInfo,
+  SnapshotRestoreResult,
   AppLifecyclePreferences,
   AppLocale,
   GeneratorMode,
@@ -100,7 +103,8 @@ type ThemeOption = 'light' | 'dark' | 'system';
 
 export default function SettingsView(): React.ReactElement {
   const { settings, loadSettings, updateSetting } = useSettingsStore();
-  const { changePassword, activeVaultName } = useAuthStore();
+  const { changePassword, activeVaultName, loadVaults, refreshActiveVaultName } = useAuthStore();
+  const { showSuccess } = useToast();
   const { t, locale, setLocale } = useTranslation();
   const { status: extStatus, isLoading: extLoading, install, openStore } = useExtensionStatus();
   const updateStatus = useUpdateStore((state) => state.status);
@@ -134,6 +138,10 @@ export default function SettingsView(): React.ReactElement {
   const [snapshots, setSnapshots] = useState<AutoBackupSnapshotInfo[]>([]);
   const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
   const [snapshotError, setSnapshotError] = useState('');
+  const [restoreTarget, setRestoreTarget] = useState<AutoBackupSnapshotInfo | null>(null);
+  const [deleteSnapshotTarget, setDeleteSnapshotTarget] = useState<AutoBackupSnapshotInfo | null>(
+    null,
+  );
   const [lifecyclePrefs, setLifecyclePrefs] = useState<AppLifecyclePreferences>({
     closeToTray: true,
     startMinimized: false,
@@ -753,9 +761,8 @@ export default function SettingsView(): React.ReactElement {
     }
   }, [loadSnapshots, t, updateSetting]);
 
-  const handleDeleteSnapshot = useCallback(
+  const handleConfirmDeleteSnapshot = useCallback(
     async (filePath: string) => {
-      if (!confirm(t('settings.autoBackup.deleteConfirm'))) return;
       setSnapshotError('');
       try {
         const result = await window.electron.backup.deleteSnapshot(filePath);
@@ -771,25 +778,44 @@ export default function SettingsView(): React.ReactElement {
     [loadSnapshots, t],
   );
 
-  const handleRestoreSnapshot = useCallback(
-    async (snapshot: AutoBackupSnapshotInfo) => {
-      const defaultName = `${activeVaultName ?? 'Vault'} (${new Date(snapshot.createdAt).toLocaleDateString()})`;
-      const name = prompt(t('settings.autoBackup.restorePrompt'), defaultName);
-      if (!name || !name.trim()) return;
+  const handleRestoreSnapshot = useCallback((snapshot: AutoBackupSnapshotInfo) => {
+    setSnapshotError('');
+    setRestoreTarget(snapshot);
+  }, []);
+
+  const handleRevealSnapshot = useCallback(
+    async (filePath: string) => {
       setSnapshotError('');
       try {
-        const result = await window.electron.vaults.restore({
-          filePath: snapshot.filePath,
-          name: name.trim(),
-        });
+        const result = await window.electron.backup.revealSnapshot(filePath);
         if (!result.success) {
-          setSnapshotError(result.error || t('settings.autoBackup.restoreFailed'));
+          setSnapshotError(result.error || t('settings.autoBackup.openFolderFailed'));
         }
       } catch {
-        setSnapshotError(t('settings.autoBackup.restoreFailed'));
+        setSnapshotError(t('settings.autoBackup.openFolderFailed'));
       }
     },
-    [activeVaultName, t],
+    [t],
+  );
+
+  const handleSnapshotRestored = useCallback(
+    (result: SnapshotRestoreResult) => {
+      setSnapshotError('');
+      if (result.mode === 'new_vault') {
+        showSuccess(t('settings.autoBackup.restore.successNewVault', { name: result.vaultName }));
+        void loadSnapshots();
+        void loadVaults()
+          .then(() => {
+            refreshActiveVaultName();
+          })
+          .catch(() => {
+            // Keep the previous vault list on failure.
+          });
+      }
+      // overwrite_active: the main process locks the vault and emits
+      // AUTH_LOCKED, so the lock screen transition proceeds without extra UI.
+    },
+    [loadSnapshots, loadVaults, refreshActiveVaultName, showSuccess, t],
   );
 
   const loadShortcutBindings = useCallback(async () => {
@@ -2344,20 +2370,29 @@ export default function SettingsView(): React.ReactElement {
                               })}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            className="notion-button-ghost h-7 shrink-0 text-xs"
-                            onClick={() => handleRestoreSnapshot(snapshot)}
-                          >
-                            {t('settings.autoBackup.restore')}
-                          </button>
-                          <button
-                            type="button"
-                            className="notion-button-danger h-7 shrink-0 text-xs"
-                            onClick={() => handleDeleteSnapshot(snapshot.filePath)}
-                          >
-                            {t('settings.autoBackup.deleteSnapshot')}
-                          </button>
+                          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              className="notion-button-ghost h-7 text-xs"
+                              onClick={() => void handleRevealSnapshot(snapshot.filePath)}
+                            >
+                              {t('settings.autoBackup.openFolder')}
+                            </button>
+                            <button
+                              type="button"
+                              className="notion-button-ghost h-7 text-xs"
+                              onClick={() => handleRestoreSnapshot(snapshot)}
+                            >
+                              {t('settings.autoBackup.restore')}
+                            </button>
+                            <button
+                              type="button"
+                              className="notion-button-danger h-7 text-xs"
+                              onClick={() => setDeleteSnapshotTarget(snapshot)}
+                            >
+                              {t('settings.autoBackup.deleteSnapshot')}
+                            </button>
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -2569,6 +2604,27 @@ export default function SettingsView(): React.ReactElement {
           void handleConfirmRevokeTrusted();
         }}
         onCancel={() => setTrustedRevokeTarget(null)}
+      />
+      <ConfirmDialog
+        isOpen={deleteSnapshotTarget !== null}
+        title={t('settings.autoBackup.deleteConfirmTitle')}
+        message={t('settings.autoBackup.deleteConfirm')}
+        confirmLabel={t('settings.autoBackup.deleteSnapshot')}
+        cancelLabel={t('settings.autoBackup.restore.cancel')}
+        variant="danger"
+        onConfirm={() => {
+          if (deleteSnapshotTarget) {
+            void handleConfirmDeleteSnapshot(deleteSnapshotTarget.filePath);
+          }
+        }}
+        onCancel={() => setDeleteSnapshotTarget(null)}
+      />
+      <SnapshotRestoreDialog
+        isOpen={restoreTarget !== null}
+        snapshot={restoreTarget}
+        activeVaultName={activeVaultName}
+        onClose={() => setRestoreTarget(null)}
+        onRestored={handleSnapshotRestored}
       />
     </div>
   );

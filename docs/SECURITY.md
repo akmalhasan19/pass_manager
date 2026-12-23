@@ -9,26 +9,25 @@ SecurePass Manager implements a zero-knowledge architecture: the master password
 ```
 User Input (Master Password)
     ↓
-PBKDF2-SHA512 (600,000 iterations)
+Argon2id KEK (default m=65536 KiB = 64 MiB, t=3, p=4; 32-byte random salt)
+  (PBKDF2-SHA512 600,000 iterations fallback when native Argon2id is unavailable)
     ↓
-32-byte Random Salt (generated at setup, stored in auth.json as base64)
+Wraps / unwraps a random 256-bit Data Encryption Key (DEK) — masterKeySlot
     ↓
-256-bit Master Key
-    ↓
-    ├── Database Key → Encrypts SQLite database at rest
-    ├── Item Encryption Key → AES-256-GCM for individual fields (password, notes)
-    └── File Encryption Key → AES-256-GCM for file attachments (streaming)
+    ├── Database Key → HKDF-SHA256 DB subkey of DEK encrypts SPDB database at rest
+    ├── Item Encryption Key → DEK used with AES-256-GCM for individual fields
+    └── File Encryption Key → DEK used with AES-256-GCM for file attachments (streaming)
 ```
 
 ### Authentication
 
-1. **Setup (first launch)**: Master password → PBKDF2 → 256-bit key → SHA-256 hash stored in `auth.json` alongside the salt. The raw key and password are **never persisted**.
+1. **Setup (first launch)**: A random 256-bit **Data Encryption Key (DEK)** is generated and wrapped (AES-256-GCM, vault-bound AAD) by a KEK derived from the master password via Argon2id (`deriveMasterKeyWithFallback`; PBKDF2-SHA512 600,000 iterations fallback). The wrapped DEK (`masterKeySlot`), KDF params/salt, and verification metadata are written to `auth.json`. The raw key and password are **never persisted**.
 
-2. **Unlock (subsequent launches)**: Master password + stored salt → PBKDF2 → derive key → compare SHA-256 hash against `auth.json`. Constant-time comparison via `timingSafeEqual`.
+2. **Unlock (subsequent launches)**: Master password + stored salt/params → Argon2id (or PBKDF2 fallback) → KEK → unwrap the DEK slot → derive the DB subkey and open the SPDB database. Verification failures are compared in constant time where applicable (`timingSafeEqual`). Legacy flat-KDF vaults are promoted transparently on first unlock (the derived key becomes the initial DEK and a master slot is written atomically).
 
-3. **Lock**: All keys (`masterKey`, `currentSalt`) are nullified in memory. The database handle is closed. All BrowserWindows receive a lock notification.
+3. **Lock**: All keys (`masterKey`/DEK, subkeys, `currentSalt`) are nullified and wiped in memory (`secureClear()`). The database handle is closed. All BrowserWindows receive a lock notification.
 
-4. **Password Change**: Old password verified → all items decrypted with old key → re-encrypted with new key → old key buffer zeroed with `.fill(0)` → new auth metadata written.
+4. **Password Change**: Old password verified → DEK unwrapped → new KEK derived from the new password wraps the same DEK in a new master slot (new salt) → old key material wiped. No vault contents are re-encrypted.
 
 ### Data at Rest
 
@@ -82,7 +81,7 @@ This ensures that even if an attacker obtains a memory dump, the key material ha
 
 | Vector | Mitigation |
 |--------|-----------|
-| **Physical disk access** | All data AES-256-GCM encrypted. Auth metadata contains only hash (not key). Brute-force requires >600K PBKDF2 iterations per attempt. |
+| **Physical disk access** | All data AES-256-GCM encrypted (SPDB envelope + field-level). `auth.json` contains only wrapped key slots, KDF parameters/salts, and verification metadata — never raw keys. Brute-force requires a memory-hard Argon2id derivation (64 MiB, t=3, p=4) per attempt, or 600K PBKDF2-SHA512 iterations on fallback. |
 | **Memory dump / cold boot** | Keys held in memory only while unlocked. Auto-lock clears keys. `oldKey.fill(0)` on password change. |
 | **Malware on host** | No defense against OS-level keyloggers or memory scrapers (inherent to all password managers). Recommend OS-level security. |
 | **Supply chain (dependencies)** | Dependencies pinned with `^` ranges. `npm audit` run routinely. Critical deps: `sql.js`, `electron`, `react`. |
@@ -91,7 +90,7 @@ This ensures that even if an attacker obtains a memory dump, the key material ha
 | **SQL injection** | All queries use parameterized `?` placeholders. Zero string concatenation with user input in SQL. Column names in dynamic queries are hardcoded. |
 | **CSP bypass** | `script-src 'self'` only. No `unsafe-inline` or `unsafe-eval`. `frame-ancestors 'none'`. `form-action 'none'`. `base-uri 'self'`. |
 | **Electron vulnerability exploitation** | Electron 33+, `webSecurity: true`, `sandbox: true`, auto-updater for prompt patching. |
-| **Brute-force unlock** | PBKDF2 with 600K iterations per attempt. Strong master password policy enforced (score ≥ 2). Since v0.8.0, the IPC unlock layer applies **per-vault exponential-backoff throttling** (RAM-only state in the main process, `unlockThrottleService`): after 4 consecutive failures, attempts are rejected *before* KDF with increasing cooldowns (1s → 2s → 4s → … capped at 60s) while a throttle is active; state resets on success. The lock screen shows a live countdown (`auth.throttle.*`). Throttle state is per-vault and does not persist across app restarts, so it complements — not replaces — the high KDF cost and password-strength policy. |
+| **Brute-force unlock** | Argon2id KEK derivation (64 MiB memory, 3 iterations, 4 lanes; PBKDF2-SHA512 600K fallback) per attempt. Strong master password policy enforced (score ≥ 2). Since v0.8.0, the IPC unlock layer applies **per-vault exponential-backoff throttling** (RAM-only state in the main process, `unlockThrottleService`): after 4 consecutive failures, attempts are rejected *before* KDF with increasing cooldowns (1s → 2s → 4s → … capped at 60s) while a throttle is active; state resets on success. The lock screen shows a live countdown (`auth.throttle.*`). Throttle state is per-vault and does not persist across app restarts, so it complements — not replaces — the high KDF cost and password-strength policy. |
 
 ### What We Cannot Protect Against
 
@@ -115,10 +114,11 @@ This ensures that even if an attacker obtains a memory dump, the key material ha
 - **Authenticated encryption**: GCM provides both confidentiality and integrity. Tampered ciphertext is detected (decryption fails with authentication error).
 - **No padding oracle attacks**: Unlike CBC, GCM doesn't require padding.
 
-### Why PBKDF2 (not Argon2)?
+### Why Argon2id with a PBKDF2 Fallback?
 
-- **Node.js native support**: PBKDF2 is built into `node:crypto`. Argon2 requires an additional native dependency (`argon2` npm package).
-- **Future-proof**: The codebase has a stub for `deriveKeyArgon2id()` ready when the dependency is added.
+- **Memory-hard default**: Argon2id (default `m=65536 KiB` / 64 MiB, `t=3`, `p=4`) raises the cost of GPU/ASIC offline guessing compared with PBKDF2 alone.
+- **Resilience**: `deriveMasterKeyWithFallback()` falls back to PBKDF2-SHA512 (600,000 iterations) when the native Argon2id binding cannot be loaded (with checksum verification of the binary/WASM in `argon2-checksums.json`), and the slot records which algorithm/params were actually used so unlock always matches.
+- **Transparent upgrade**: Existing vaults keep working; new and changed master/recovery slots use the current default Argon2id parameters.
 
 ---
 
@@ -129,7 +129,7 @@ The following hardening landed on top of the architecture above. Full design rat
 ### Envelope Encryption (DEK/KEK)
 
 - Each vault owns a random **Data Encryption Key (DEK)** generated at vault creation. The DEK encrypts the database and all item fields; it is **never derived directly from the master password**.
-- The DEK is wrapped (AES-256-GCM) by a **Key Encryption Key (KEK)** derived from the master password with Argon2id (`m=47 MiB, t=1, p=1`, PBKDF2 fallback). The wrapped pair is stored as `masterKeySlot` in the per-vault `auth.json`. Changing the master password only re-wraps the DEK (new slot, new salt) — **zero re-encryption** of vault contents.
+- The DEK is wrapped (AES-256-GCM) by a **Key Encryption Key (KEK)** derived from the master password with Argon2id (`m=65536 KiB` / 64 MiB, `t=3`, `p=4`; PBKDF2-SHA512 600,000-iteration fallback). The wrapped DEK is stored as `masterKeySlot` in the per-vault `auth.json`. Changing the master password only re-wraps the DEK (new slot, new salt) — **zero re-encryption** of vault contents.
 - AAD binds each slot to its vault: `dek:v1:{vaultId}:master` / `dek:v1:{vaultId}:recovery`.
 - Legacy vaults (flat KDF, key = derived key) are promoted transparently on first unlock: the derived key becomes the initial DEK and a master slot is written atomically.
 - Key material handling is unchanged and strict: DEK/KEK buffers are wiped with `secureClear()` on lock, on slot creation, and on every verification path. Nothing sensitive is ever logged (enforced by `tests/unit/security/vaultHardeningSecurity.test.ts`).
@@ -494,6 +494,40 @@ passed / 1 skipped), and browser-extension tests/builds for Chrome, Firefox,
 and Edge (15 files / 266 tests). Zero schema migration
 (`schema_version` stays 7); zero new dependencies; Native Messaging Protocol
 v1 remains additive-only (`PROTOCOL_VERSION = 1`).
+
+---
+
+## Command Palette, Snapshot Restore & Extension Context Menu Security (v0.14.0)
+
+Detailed design and invariants: [DESIGN-COMMAND-PALETTE-SNAPSHOT-RESTORE-CONTEXT-MENU.md](DESIGN-COMMAND-PALETTE-SNAPSHOT-RESTORE-CONTEXT-MENU.md).
+
+### Inline Quick-Copy (`ITEM_QUICK_COPY`)
+
+- `ITEM_SEARCH` never returns secrets; it exposes only `hasPassword` / `hasOtp` presence flags for the quick-copy buttons.
+- `ITEM_QUICK_COPY` (IPC) requires an open database and active master key, validates `itemId` (`assertValidId`) and `field` against an allow-list (`username` | `password` | `otp`), and decrypts **only the requested field** transiently.
+- Copying goes through `clipboardService` (`writeToClipboard`) with the user's configured auto-clear (`getConfiguredClipboardAutoClearSeconds()`); the IPC response contains only `{ field, autoClearSeconds }` metadata — never the secret.
+- Every transient buffer/string (`passwordEncrypted` copy buffer, decrypted password, OTP secret, generated code) is wiped with `secureClear()` / `secureClearString()` in `finally`, and nothing sensitive is logged.
+
+### Read-Only Snapshot Verification & One-Click Restore
+
+- `verifyVaultSnapshot()` is **read-only and key-free**: it validates path containment within the backup directory (`isValidBackupSnapshotPath`), file size limits, `.spmv` v1/v2 format magic/version, auth metadata shape, SQLite/SPDB header, and SHA-256 checksums for the database and every attachment. No master key is requested and nothing is decrypted. Failures record `snapshot_verify_failed`.
+- `backup:restoreSnapshot` validates the snapshot path and runs `verifyVaultSnapshot()` before any mutation:
+  - `new_vault` imports via `restoreBackupAsNewVault()` and records `snapshot_restored` (source `desktop`, metadata `restoreMode: 'new_vault'`) via the pre-unlock audit buffer.
+  - `overwrite_active` requires an unlocked active vault and **re-authenticates the Master Password** (`verifyActiveVaultMasterPassword`), wiping the submitted password string in `finally`. A `snapshot_restored` audit event with `restoreMode: 'overwrite_active'` is recorded; then the vault is locked (`lockCurrentVault('snapshot_restored')`) and the renderer is notified.
+  - Overwrite flow safety: a `pre_restore` safety snapshot is created first (restore aborts if it fails), the active DB is closed without saving, DB/auth writes use atomic temp+rename with a temporary rollback copy of the old DB/auth, and attachments are basename-sanitized with best-effort rollback of newly created files on failure.
+- Renderer `SnapshotRestoreDialog` verifies on open, displays checksum/format/size/timestamp metadata, and wipes password state on close/submit/unmount. Settings snapshot deletion uses the shared `ConfirmDialog` (no native `confirm()`).
+
+### Browser Extension Context Menu Fallback
+
+- Both `manifest.json` (MV3) and `manifest-v2.json` (MV2) declare the `contextMenus` permission. Menus are built from metadata only (`shared/contextMenu.ts`): sensitive values (passwords, TOTP secrets, card numbers/CVV) are never placed in menu labels, item entries are capped, and IDs are parsed by `parseContextMenuId()` (cold-start safe).
+- `sp-login:<itemId>` / `sp-otp:<itemId>` require an `http:`/`https:` page URL, run `checkMultiDomainMatch()` (anti-phishing) and `checkRateLimit()`, request credentials with `GET_CREDENTIALS { itemId, url, includeOtp: true }`, and send fill messages to the active tab.
+- `sp-card:<itemId>` enforces an **HTTPS-only** destination URL and rate limit, requests `GET_CARD_DETAILS { itemId, pageUrl }`, and fills only after parsing valid card details.
+- Every secret/plaintext sent to the content script is wiped with `secureClearString()` in `finally` in the background service; no new Native Messaging Protocol request types are introduced (`PROTOCOL_VERSION` stays `1`).
+- The content script tracks the right-clicked editable target via `WeakRef` (`composedPath()[0]`, editable/disabled/readOnly checks, 30 s TTL, target values are never stored) and fills via native value setters + `input`/`change` events for `CONTEXT_FILL_VALUE`, `CONTEXT_FILL_LOGIN`, and `CONTEXT_FILL_CARD`.
+
+### v0.14.0 Invariant Verification
+
+Audit confirmed: zero schema migration (`schema_version` stays 7); zero new dependencies; Native Messaging Protocol v1 unchanged (`PROTOCOL_VERSION = 1`); `tests/unit/i18n/localeParity.test.ts` passes (100% EN/ID parity); all quick-copy/context-menu/restore secret paths wipe material via `secureClear()`/`secureClearString()` in `finally`; snapshot verification performs no decryption; no sensitive logging added. Verified by integration suite `tests/integration/snapshotRestoreLifecycleFlow.test.ts`, Playwright `tests/e2e/v14-command-palette-snapshot-restore.spec.ts`, unit suites (`quickFindCommands`, `itemQuickCopy`, `snapshotVerifyAndRestore`, `localeParity`), full desktop quality gates (`typecheck`/`lint`/`format:check` 0 errors; 159 files / 2539 tests; E2E 81 passed / 1 skipped), and browser-extension tests/builds for Chrome, Firefox, and Edge (17 files / 299 tests).
 
 ---
 

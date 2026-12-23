@@ -1,15 +1,30 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import type { SearchResultItem, Folder } from '../../shared/types';
+import type {
+  SearchResultItem,
+  Folder,
+  QuickCopyField,
+  ItemQuickCopyResult,
+} from '../../shared/types';
 import { FolderRepository } from '../database/repositories/FolderRepository';
 import { ItemRepository } from '../database/repositories/ItemRepository';
 import { TagRepository } from '../database/repositories/TagRepository';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
 import { querySearchIndex, readSearchSettingsFromDb } from '../services/searchIndexService';
+import { getMasterKey } from './authHandlers';
+import { decryptString } from '../crypto/encryption';
+import { writeToClipboard } from '../services/clipboardService';
+import { getConfiguredClipboardAutoClearSeconds } from './settingsHandlers';
+import { generateTOTP } from '../services/totpService';
+import { recordVaultActivity } from '../services/autoLockService';
+import { assertValidId } from '../../shared/sqlSafety';
+import { secureClear, secureClearString } from '../../shared/secureMemory';
 
 const folderRepo = new FolderRepository();
 const itemRepo = new ItemRepository();
 const tagRepo = new TagRepository();
+
+const QUICK_COPY_FIELDS: readonly QuickCopyField[] = ['username', 'password', 'otp'];
 
 function buildBreadcrumb(folderId: string | null, flatFolders: Map<string, Folder>): string {
   const parts: string[] = [];
@@ -84,6 +99,9 @@ export function registerSearchHandlers(): void {
           subtitle: item.username || item.url || 'No details',
           emoji: item.emoji,
           breadcrumb: buildBreadcrumb(item.folderId, folderMap),
+          hasPassword: Boolean(item.passwordEncrypted),
+          hasOtp: Boolean(item.otpSecretEncrypted),
+          username: item.username || undefined,
         });
       }
 
@@ -106,6 +124,106 @@ export function registerSearchHandlers(): void {
       };
     }
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_QUICK_COPY,
+    (_event, request: { itemId: string; field: QuickCopyField }) => {
+      let passwordBuf: Buffer | null = null;
+      let otpBuf: Buffer | null = null;
+      let plaintext: string | null = null;
+      let otpSecret: string | null = null;
+      let otpCode: string | null = null;
+
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const masterKey = getMasterKey();
+        if (!masterKey) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const itemId = request?.itemId;
+        const field = request?.field;
+        assertValidId(itemId, 'itemId');
+
+        if (!field || !QUICK_COPY_FIELDS.includes(field)) {
+          return { success: false, error: 'Invalid quick-copy field.' };
+        }
+
+        const item = itemRepo.getById(itemId);
+        if (!item) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        let clipboardResult: { clearAfterSeconds: number };
+        let type: 'username' | 'password' | 'otp' = 'username';
+
+        if (field === 'username') {
+          const username = item.username ?? '';
+          if (!username) {
+            return { success: false, error: 'Item has no username.' };
+          }
+          type = 'username';
+          clipboardResult = writeToClipboard(username, {
+            type,
+            clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
+            showToast: true,
+          });
+        } else if (field === 'password') {
+          if (!item.passwordEncrypted) {
+            return { success: false, error: 'Item has no password.' };
+          }
+          passwordBuf = Buffer.from(item.passwordEncrypted);
+          plaintext = decryptString(passwordBuf, masterKey);
+          type = 'password';
+          clipboardResult = writeToClipboard(plaintext, {
+            type,
+            clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
+            showToast: true,
+          });
+        } else {
+          if (!item.otpSecretEncrypted) {
+            return { success: false, error: 'Item has no OTP configured.' };
+          }
+          otpBuf = Buffer.from(item.otpSecretEncrypted);
+          otpSecret = decryptString(otpBuf, masterKey);
+          otpCode = generateTOTP(otpSecret, {
+            secret: otpSecret,
+            period: item.otpPeriod || 30,
+            digits: item.otpDigits || 6,
+            algorithm: item.otpAlgorithm || 'SHA1',
+          });
+          type = 'otp';
+          clipboardResult = writeToClipboard(otpCode, {
+            type,
+            clearAfterSeconds: getConfiguredClipboardAutoClearSeconds(),
+            showToast: true,
+          });
+        }
+
+        recordVaultActivity('desktop');
+        const data: ItemQuickCopyResult = {
+          field,
+          autoClearSeconds: clipboardResult.clearAfterSeconds,
+        };
+        return { success: true, data };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      } finally {
+        // SECURITY: Deterministic wipe of all transient plaintext material.
+        if (plaintext) secureClearString(plaintext);
+        if (otpSecret) secureClearString(otpSecret);
+        if (otpCode) secureClearString(otpCode);
+        if (passwordBuf) secureClear(passwordBuf);
+        if (otpBuf) secureClear(otpBuf);
+      }
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.ITEM_SEARCH_BY_TAG, (_event, { tagId }: { tagId: string }) => {
     try {
@@ -156,6 +274,9 @@ export function registerSearchHandlers(): void {
           subtitle: `#${tag.name} — ${item.username || item.url || 'No details'}`,
           emoji: item.emoji,
           breadcrumb: buildBreadcrumb(item.folderId, folderMap),
+          hasPassword: Boolean(item.passwordEncrypted),
+          hasOtp: Boolean(item.otpSecretEncrypted),
+          username: item.username || undefined,
         });
       }
 

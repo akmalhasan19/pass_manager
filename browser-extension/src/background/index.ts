@@ -56,6 +56,26 @@ import {
   type KeyboardAutofillState,
 } from '../shared/autofillShortcut';
 import {
+  getExtensionPreferences,
+  EXTENSION_PREFERENCES_KEY,
+} from '../shared/preferences';
+import {
+  CONTEXT_MENU_REBUILD_DEBOUNCE_MS,
+  buildContextMenuSpecs,
+  isHttpOrHttpsUrl,
+  isHttpsUrl,
+  parseContextMenuId,
+  runContextMenuAction,
+  toContextMenuCardCandidate,
+  toContextMenuLoginCandidate,
+  type ContextFillMessage,
+  type ContextMenuActionDeps,
+  type ContextMenuCardCandidate,
+  type ContextMenuLoginCandidate,
+  type ContextMenuSpec,
+  type ContextMenuTabInfo,
+} from '../shared/contextMenu';
+import {
   HandshakeMessageType,
   HostRequestType,
   ExtensionResponseType,
@@ -77,6 +97,7 @@ import {
   type FocusAppRequest,
   type MatchingItemsResponse,
   type ListCardsRequest,
+  type CardsListResponse,
   type GetCardDetailsRequest,
   type CardDetailsResponse,
 } from '../shared/protocol';
@@ -245,6 +266,7 @@ function tryNativeMessaging(): void {
         // Set icon to locked state to indicate host is unavailable
         setIconState('locked');
         setBadgeCount(0);
+        scheduleContextMenuRebuild();
       },
     },
   );
@@ -291,6 +313,7 @@ async function tryWebSocketFallback(): Promise<void> {
 
       setIconState('unlocked');
       scheduleTokenRefresh();
+      scheduleContextMenuRebuild();
     },
     onDisconnect: (error) => {
       console.warn('[SecurePass] WebSocket transport disconnected:', error);
@@ -376,6 +399,8 @@ function resetSession(): void {
   if (!hostShutdown) {
     setConnecting();
   }
+
+  scheduleContextMenuRebuild();
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +459,7 @@ async function performHandshake(): Promise<void> {
 
     // Schedule token refresh
     scheduleTokenRefresh();
+    scheduleContextMenuRebuild();
   } catch (error) {
     console.error('[SecurePass] Handshake failed:', error);
     resetSessionAndFallback();
@@ -1150,6 +1176,14 @@ async function handleContentMessage(
       };
   }
 
+  if (
+    response.type === ExtensionResponseType.VAULT_LOCKED ||
+    response.type === ExtensionResponseType.HOST_SHUTDOWN ||
+    requestType === HostRequestType.LOCK_VAULT
+  ) {
+    scheduleContextMenuRebuild();
+  }
+
   // Audit trail: log successful request with duration
   const durationMs = Math.round(performance.now() - requestStart);
   const responseType = response.type;
@@ -1170,6 +1204,365 @@ async function handleContentMessage(
   }
 
   return response;
+}
+
+// ---------------------------------------------------------------------------
+// Context menu lifecycle (Fase 3 v0.14.0)
+// ---------------------------------------------------------------------------
+
+const EXTENSION_SETTINGS_STORAGE_KEY = 'extension_settings';
+
+let contextMenuRebuildTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingContextMenuTab: { tabId?: number; url?: string } | null = null;
+let contextMenuOperationQueue: Promise<void> = Promise.resolve();
+
+function getActiveTab(): Promise<chrome.tabs.Tab | undefined> {
+  try {
+    return chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then((tabs) => tabs[0])
+      .catch(() => undefined);
+  } catch {
+    return Promise.resolve(undefined);
+  }
+}
+
+function removeAllContextMenus(): Promise<void> {
+  return new Promise((resolve) => {
+    if (!chrome.contextMenus?.removeAll) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      const maybePromise = (
+        chrome.contextMenus.removeAll as unknown as (callback?: () => void) => unknown
+      )(() => {
+        void chrome.runtime.lastError;
+        finish();
+      });
+      if (
+        maybePromise &&
+        typeof (maybePromise as Promise<unknown>).then === 'function'
+      ) {
+        (maybePromise as Promise<unknown>).then(finish, finish);
+      }
+    } catch {
+      finish();
+    }
+  });
+}
+
+function createContextMenuItem(spec: ContextMenuSpec): Promise<void> {
+  return new Promise((resolve) => {
+    if (!chrome.contextMenus?.create) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      const properties: chrome.contextMenus.CreateProperties = {
+        id: spec.id,
+        contexts: spec.contexts ?? ['editable'],
+      };
+      if (spec.title !== undefined) properties.title = spec.title;
+      if (spec.parentId !== undefined) properties.parentId = spec.parentId;
+      if (spec.enabled !== undefined) properties.enabled = spec.enabled;
+      if (spec.type !== undefined) properties.type = spec.type;
+
+      const maybePromise = (
+        chrome.contextMenus.create as unknown as (
+          createProperties: chrome.contextMenus.CreateProperties,
+          callback?: () => void,
+        ) => unknown
+      )(properties, () => {
+        void chrome.runtime.lastError;
+        finish();
+      });
+      if (
+        maybePromise &&
+        typeof (maybePromise as Promise<unknown>).then === 'function'
+      ) {
+        (maybePromise as Promise<unknown>).then(finish, finish);
+      }
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function performContextMenuRebuild(
+  _tabId: number | undefined,
+  url: string | undefined,
+): Promise<void> {
+  if (!chrome.contextMenus) return;
+
+  const prefs = await getExtensionPreferences().catch(() => null);
+  const enabled = prefs ? prefs.enableContextMenu !== false : true;
+
+  // Serialized removeAll -> create prevents duplicate-ID race conditions.
+  await removeAllContextMenus();
+  if (!enabled) return;
+
+  const pageUrl = typeof url === 'string' ? url : '';
+  let vaultReady = session.handshakeComplete && !hostShutdown;
+  let loginItems: ContextMenuLoginCandidate[] = [];
+  let cardItems: ContextMenuCardCandidate[] = [];
+
+  const handleVaultUnavailable = () => {
+    vaultReady = false;
+    setIconState('locked');
+    setBadgeCount(0);
+    updateFromHostResponse(true, 0);
+  };
+
+  if (vaultReady && isHttpOrHttpsUrl(pageUrl)) {
+    try {
+      const matchingRequest: GetMatchingItemsRequest = {
+        type: HostRequestType.GET_MATCHING_ITEMS,
+        url: pageUrl,
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      };
+      const matching = await sendEncryptedRequest<ExtensionResponse>(matchingRequest);
+      if (matching.type === ExtensionResponseType.VAULT_LOCKED) {
+        handleVaultUnavailable();
+      } else if (matching.type === ExtensionResponseType.HOST_SHUTDOWN) {
+        hostShutdown = true;
+        resetSession();
+        handleVaultUnavailable();
+      } else if (matching.type === ExtensionResponseType.MATCHING_ITEMS_RESPONSE) {
+        const items = (matching as MatchingItemsResponse).items ?? [];
+        loginItems = items.map(toContextMenuLoginCandidate);
+      } else if (matching.type === ExtensionResponseType.ERROR) {
+        const code = (matching as { code?: string }).code;
+        if (
+          code === ErrorCode.VAULT_LOCKED ||
+          code === ErrorCode.HANDSHAKE_REQUIRED ||
+          code === ErrorCode.UNAUTHORIZED
+        ) {
+          handleVaultUnavailable();
+        }
+      }
+    } catch {
+      vaultReady = false;
+    }
+
+    if (vaultReady && isHttpsUrl(pageUrl) && prefs?.offerCardAutofill !== false) {
+      try {
+        const cardsRequest: ListCardsRequest = {
+          type: HostRequestType.LIST_CARDS,
+          requestId: generateRequestId(),
+          timestamp: currentTimestamp(),
+          protocolVersion: PROTOCOL_VERSION,
+        };
+        const cardsResponse = await sendEncryptedRequest<ExtensionResponse>(cardsRequest);
+        if (cardsResponse.type === ExtensionResponseType.VAULT_LOCKED) {
+          handleVaultUnavailable();
+        } else if (cardsResponse.type === ExtensionResponseType.HOST_SHUTDOWN) {
+          hostShutdown = true;
+          resetSession();
+          handleVaultUnavailable();
+        } else if (cardsResponse.type === ExtensionResponseType.CARDS_LIST_RESPONSE) {
+          const cards = (cardsResponse as CardsListResponse).cards ?? [];
+          cardItems = cards.map(toContextMenuCardCandidate);
+        }
+      } catch {
+        // Keep the login menu usable even if the card list request fails.
+      }
+    }
+  }
+
+  const specs = buildContextMenuSpecs({
+    vaultReady,
+    pageUrl,
+    loginItems,
+    cardItems,
+    cardAutofillEnabled: prefs?.offerCardAutofill !== false,
+    enableContextMenu: enabled,
+  });
+
+  for (const spec of specs) {
+    await createContextMenuItem(spec);
+  }
+}
+
+/** Serialized context menu rebuild queue (removeAll -> create). */
+function rebuildContextMenusForTab(
+  tabId: number | undefined,
+  url: string | undefined,
+): Promise<void> {
+  contextMenuOperationQueue = contextMenuOperationQueue
+    .catch(() => undefined)
+    .then(() => performContextMenuRebuild(tabId, url))
+    .catch((error) => {
+      console.warn('[SecurePass] Context menu rebuild failed:', error);
+    });
+  return contextMenuOperationQueue;
+}
+
+/** Debounced rebuild scheduler used by tab/connection/preference events. */
+function scheduleContextMenuRebuild(tabId?: number, url?: string): void {
+  pendingContextMenuTab = { tabId, url };
+  if (contextMenuRebuildTimer) {
+    clearTimeout(contextMenuRebuildTimer);
+  }
+  contextMenuRebuildTimer = setTimeout(() => {
+    contextMenuRebuildTimer = null;
+    const pending = pendingContextMenuTab;
+    pendingContextMenuTab = null;
+    void (async () => {
+      let resolvedTabId = pending?.tabId;
+      let resolvedUrl = pending?.url;
+      if (resolvedTabId !== undefined && resolvedUrl === undefined) {
+        try {
+          const tab = await chrome.tabs.get(resolvedTabId);
+          resolvedUrl = tab.url ?? '';
+        } catch {
+          resolvedUrl = '';
+        }
+      }
+      if (resolvedTabId === undefined) {
+        const activeTab = await getActiveTab();
+        resolvedTabId = activeTab?.id;
+        if (resolvedUrl === undefined) resolvedUrl = activeTab?.url ?? '';
+      }
+      if (resolvedTabId === undefined) return;
+      await rebuildContextMenusForTab(resolvedTabId, resolvedUrl ?? '');
+    })();
+  }, CONTEXT_MENU_REBUILD_DEBOUNCE_MS);
+}
+
+async function handleContextMenuClicked(
+  info: chrome.contextMenus.OnClickData,
+  tab?: chrome.tabs.Tab,
+): Promise<void> {
+  const parsed = parseContextMenuId(info.menuItemId);
+  if (!parsed) return;
+
+  const tabInfo: ContextMenuTabInfo = { id: tab?.id, url: tab?.url };
+  const deps: ContextMenuActionDeps = {
+    checkRateLimit: (tabId, key, config) => checkRateLimit(tabId, key, config),
+    showToast: (tabId, message) => sendToastToTab(tabId, message),
+    getMatchingItems: async (url) => {
+      if (!session.handshakeComplete) {
+        throw new Error('Handshake not complete');
+      }
+      const request: GetMatchingItemsRequest = {
+        type: HostRequestType.GET_MATCHING_ITEMS,
+        url,
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      };
+      return sendEncryptedRequest<ExtensionResponse>(request);
+    },
+    getCredentials: async (itemId) => {
+      if (!session.handshakeComplete) {
+        throw new Error('Handshake not complete');
+      }
+      const request: GetCredentialsRequest = {
+        type: HostRequestType.GET_CREDENTIALS,
+        itemId,
+        includeOtp: true,
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      };
+      return sendEncryptedRequest<ExtensionResponse>(request);
+    },
+    getCardDetails: async (itemId, pageUrl) => {
+      if (!session.handshakeComplete) {
+        throw new Error('Handshake not complete');
+      }
+      const request: GetCardDetailsRequest = {
+        type: HostRequestType.GET_CARD_DETAILS,
+        itemId,
+        pageUrl,
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      };
+      return sendEncryptedRequest<ExtensionResponse>(request);
+    },
+    sendMessage: (tabId, message: ContextFillMessage) =>
+      chrome.tabs.sendMessage(tabId, message),
+    focusApp: async (route) => {
+      hostShutdown = false;
+      if (!session.handshakeComplete) {
+        if (!nativePort?.isConnected && !wsTransport?.isConnected) {
+          connectToHost();
+        }
+        return;
+      }
+      const request: FocusAppRequest = {
+        type: HostRequestType.FOCUS_APP,
+        route,
+        requestId: generateRequestId(),
+        timestamp: currentTimestamp(),
+        protocolVersion: PROTOCOL_VERSION,
+      };
+      return sendEncryptedRequest<ExtensionResponse>(request);
+    },
+    pulseSuccess: () => pulseAutofillSuccess(),
+  };
+
+  try {
+    const outcome = await runContextMenuAction(parsed, tabInfo, deps);
+    if (
+      outcome.status === 'vault-locked' ||
+      outcome.status === 'anti-phishing-blocked' ||
+      outcome.status === 'host-disconnected'
+    ) {
+      scheduleContextMenuRebuild(tabInfo.id, tabInfo.url);
+    }
+  } catch (error) {
+    console.error('[SecurePass] Context menu action failed:', error);
+  }
+}
+
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    void handleContextMenuClicked(info, tab);
+  });
+}
+
+if (chrome.tabs?.onActivated) {
+  chrome.tabs.onActivated.addListener(() => {
+    scheduleContextMenuRebuild();
+  });
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!tab?.active) return;
+    if (changeInfo.url || changeInfo.status === 'complete') {
+      scheduleContextMenuRebuild(tabId, changeInfo.url ?? tab.url ?? '');
+    }
+  });
+}
+
+if (chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    const preferencesChanged = Boolean(
+      changes[EXTENSION_PREFERENCES_KEY] ||
+      changes[EXTENSION_SETTINGS_STORAGE_KEY],
+    );
+    if (!preferencesChanged) return;
+    scheduleContextMenuRebuild();
+  });
 }
 
 // ---------------------------------------------------------------------------

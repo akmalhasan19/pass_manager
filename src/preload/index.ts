@@ -209,6 +209,16 @@ const api = {
     deleteSnapshot: (filePath: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.BACKUP_DELETE_SNAPSHOT, { filePath }),
     selectDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_SELECT_DIRECTORY),
+    verifySnapshot: (filePath: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.BACKUP_VERIFY_SNAPSHOT, { filePath }),
+    revealSnapshot: (filePath: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.BACKUP_REVEAL_SNAPSHOT, { filePath }),
+    restoreSnapshot: (request: {
+      filePath: string;
+      mode: 'new_vault' | 'overwrite_active';
+      newVaultName?: string;
+      masterPassword?: string;
+    }) => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_RESTORE_SNAPSHOT, request),
   },
 
   folders: {
@@ -258,6 +268,8 @@ const api = {
     restore: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_RESTORE, { id }),
     toggleFavorite: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_TOGGLE_FAVORITE, { id }),
     search: (query: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_SEARCH, { query }),
+    quickCopy: (itemId: string, field: 'username' | 'password' | 'otp') =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_QUICK_COPY, { itemId, field }),
     searchByTag: (tagId: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_SEARCH_BY_TAG, { tagId }),
     getPasswordHistory: (itemId: string) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_PASSWORD_HISTORY, { itemId }),

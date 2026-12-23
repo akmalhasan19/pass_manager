@@ -490,6 +490,25 @@ export interface SearchResultItem {
   matchedIn?: SearchMatchSource;
   matchedFieldLabel?: string;
   matchSnippet?: string;
+  /** Metadata-only presence flags (never contain secret values). */
+  hasPassword?: boolean;
+  hasOtp?: boolean;
+  /** Non-secret username metadata for inline quick-copy affordances. */
+  username?: string;
+}
+
+// --- Fitur 1 (v0.14.0): QuickFind Inline Quick-Copy ---
+
+export type QuickCopyField = 'username' | 'password' | 'otp';
+
+export interface ItemQuickCopyRequest {
+  itemId: string;
+  field: QuickCopyField;
+}
+
+export interface ItemQuickCopyResult {
+  field: QuickCopyField;
+  autoClearSeconds: number;
 }
 
 export class DatabaseError extends Error {
@@ -1280,8 +1299,8 @@ export interface VaultBackupFileV2 extends VaultBackupFile {
   sourceVaultId?: string;
   /** Encrypted attachment files belonging to this vault */
   attachments: VaultBackupAttachmentEntry[];
-  /** 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict' */
-  trigger?: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
+  /** 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict' | 'pre_restore' */
+  trigger?: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict' | 'pre_restore';
 }
 
 export interface AutoBackupSnapshotInfo {
@@ -1291,7 +1310,45 @@ export interface AutoBackupSnapshotInfo {
   createdAt: number;
   sizeBytes: number;
   attachmentCount: number;
-  trigger: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict';
+  trigger: 'manual' | 'scheduled' | 'pre_import' | 'pre_conflict' | 'pre_restore';
+}
+
+// --- Fitur 2 (v0.14.0): Snapshot Integrity Verification & One-Click Restore ---
+
+export interface SnapshotVerificationResult {
+  valid: boolean;
+  filePath: string;
+  fileName: string;
+  formatVersion: number | null;
+  vaultName: string | null;
+  exportedAt: number | null;
+  databaseBytes: number;
+  databaseChecksumValid: boolean;
+  attachmentCount: number;
+  corruptedAttachments: string[];
+  /** Ringkasan error non-sensitif jika valid === false. */
+  errors: string[];
+}
+
+export type SnapshotRestoreMode = 'new_vault' | 'overwrite_active';
+
+export interface SnapshotRestoreRequest {
+  filePath: string;
+  mode: SnapshotRestoreMode;
+  /** Wajib saat mode === 'new_vault'. */
+  newVaultName?: string;
+  /** Wajib saat mode === 'overwrite_active' (re-authentication Master Password). */
+  masterPassword?: string;
+}
+
+export interface SnapshotRestoreResult {
+  mode: SnapshotRestoreMode;
+  vaultId: string;
+  vaultName: string;
+  /** Path snapshot pre_restore yang otomatis dibuat sebelum overwrite_active. */
+  preRestoreSnapshotPath?: string;
+  /** True saat overwrite_active selesai dan vault dikunci agar user unlock ulang. */
+  requiresUnlock: boolean;
 }
 
 // --- Fitur 2: Smart Item-Level Sync Merge (v0.7.0) ---
@@ -1425,6 +1482,7 @@ export type VaultLockReason =
   | 'os_lock_screen'
   | 'os_suspend'
   | 'vault_switch'
+  | 'snapshot_restored'
   | 'app_quit';
 
 export interface AutoLockStatus {
@@ -1486,6 +1544,8 @@ export type SecurityAuditEventType =
   | 'bulk_otp_imported'
   | 'sync_conflict_resolved'
   | 'vault_restored'
+  | 'snapshot_restored'
+  | 'snapshot_verify_failed'
   | 'vault_converted_portable'
   | 'extension_credential_read'
   | 'extension_item_created'

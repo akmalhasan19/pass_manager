@@ -58,6 +58,9 @@ export interface IndexedItemDoc {
   url: string;
   emoji: string | null;
   isFavorite: boolean;
+  /** Metadata-only presence flags (never read/decrypt secret values). */
+  hasPassword: boolean;
+  hasOtp: boolean;
   tags: string[];
   notesPlaintext: string;
   customFields: IndexedCustomField[];
@@ -275,6 +278,8 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
     url,
     emoji: item.emoji ?? null,
     isFavorite: item.isFavorite,
+    hasPassword: Boolean(item.passwordEncrypted),
+    hasOtp: Boolean(item.otpSecretEncrypted),
     tags,
     notesPlaintext,
     customFields,
@@ -689,6 +694,9 @@ export function querySearchIndex(
       matchedIn: entry.primary.source,
       matchedFieldLabel: entry.primary.fieldLabel,
       matchSnippet: buildPrimarySnippet(entry.doc, entry.primary),
+      hasPassword: entry.doc.hasPassword,
+      hasOtp: entry.doc.hasOtp,
+      username: entry.doc.username || undefined,
     }),
   );
 }

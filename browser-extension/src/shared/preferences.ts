@@ -13,6 +13,8 @@ export interface ExtensionPreferences {
   offerInlinePasswordGenerator: boolean;
   /** Show inline card picker when focusing a card-number field on HTTPS checkout pages (default: true). */
   offerCardAutofill: boolean;
+  /** Show SecurePass actions in the browser right-click context menu (default: true). */
+  enableContextMenu: boolean;
 }
 
 export const EXTENSION_PREFERENCES_KEY = 'extensionPreferences';
@@ -27,6 +29,7 @@ export const DEFAULT_EXTENSION_PREFERENCES: ExtensionPreferences = {
   enableExternalFavicons: false,
   offerInlinePasswordGenerator: true,
   offerCardAutofill: true,
+  enableContextMenu: true,
 };
 
 const VALID_CLICK_ACTIONS: DefaultItemClickAction[] = ['autofill', 'copy-password', 'copy-username'];
@@ -93,6 +96,10 @@ export function normalizeExtensionPreferences(value: unknown): ExtensionPreferen
     offerCardAutofill: normalizeBoolean(
       raw.offerCardAutofill,
       DEFAULT_EXTENSION_PREFERENCES.offerCardAutofill,
+    ),
+    enableContextMenu: normalizeBoolean(
+      raw.enableContextMenu,
+      DEFAULT_EXTENSION_PREFERENCES.enableContextMenu,
     ),
   };
 }

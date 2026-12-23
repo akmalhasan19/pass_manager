@@ -16,6 +16,14 @@ export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
 export const QUICK_FIND_MAX_RESULTS = 20;
 
+/** Konfigurasi Command Palette QuickFind (`Cmd+K`, v0.14.0 Fase 1). */
+export const QUICK_FIND_CONFIG = {
+  /** Prefix eksplisit untuk masuk ke mode Command-only di QuickFind. */
+  COMMAND_PREFIX: '>',
+  /** Batas maksimum item hasil pencarian + command yang ditampilkan bersamaan. */
+  MAX_VISIBLE_COMMANDS: 12,
+} as const;
+
 export const MAX_FIELD_LENGTHS = {
   FOLDER_NAME: 100,
   ITEM_TITLE: 255,
@@ -61,6 +69,12 @@ export const AUTO_BACKUP_DEFAULTS = {
   MIN_SNAPSHOTS: 1,
   MAX_SNAPSHOTS_LIMIT: 50,
   VALID_FREQUENCIES: ['on_lock', 'daily', 'weekly'] as const,
+} as const;
+
+/** Batas verifikasi snapshot .spmv (v0.14.0 Fase 2). */
+export const SNAPSHOT_VERIFY_CONFIG = {
+  /** Batas ukuran maksimum file .spmv yang dibaca untuk verifikasi (100 MB). */
+  MAX_SNAPSHOT_FILE_BYTES: 100 * 1024 * 1024,
 } as const;
 
 /** In-Memory Search Index limits (Fitur 4) */

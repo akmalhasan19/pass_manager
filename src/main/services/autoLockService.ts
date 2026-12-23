@@ -6,7 +6,12 @@ import type { AutoLockStatus, VaultLockReason } from '../../shared/types';
 
 /** OS-driven lock triggers handled by `handleOsLockTrigger`. */
 export type OsLockTriggerReason = Extract<VaultLockReason, 'os_lock_screen' | 'os_suspend'>;
-export type AutoLockActivitySource = 'renderer' | 'extension' | 'quick_picker' | 'extend';
+export type AutoLockActivitySource =
+  | 'renderer'
+  | 'extension'
+  | 'quick_picker'
+  | 'extend'
+  | 'desktop';
 
 /**
  * Compute the effective idle duration used by the watchdog.

@@ -13,7 +13,7 @@
 │  │  • IPC Handlers   │     │  • React 18 + TypeScript  │  │
 │  │  • sql.js DB      │     │  • Zustand Stores         │  │
 │  │  • AES-256-GCM    │     │  • Tailwind CSS           │  │
-│  │  • PBKDF2 KDF     │     │  • TipTap Editor          │  │
+│  │  • Argon2id/PBKDF2│     │  • TipTap Editor          │  │
 │  │  • File System    │     │  • Framer Motion          │  │
 │  │  • Auto-Updater   │     │                           │  │
 │  └──────────────────┘     └──────────────────────────┘  │
@@ -775,6 +775,27 @@ Detailed design and rationale: [DESIGN-EXTENSION-PAIRING-HEALTH-ENGINE-CARD-AUTO
   `src/shared/protocols/validation.ts`, and the v1 JSON schema), with
   `PROTOCOL_VERSION` remaining `1`.
 
+## Command Palette, Snapshot Restore & Extension Context Menu (v0.14.0)
+
+Detailed design and rationale: [DESIGN-COMMAND-PALETTE-SNAPSHOT-RESTORE-CONTEXT-MENU.md](DESIGN-COMMAND-PALETTE-SNAPSHOT-RESTORE-CONTEXT-MENU.md).
+
+### QuickFind Command Palette & Inline Quick-Copy (`QuickFind.tsx`, `quickFindCommands.ts`)
+
+- `QuickFind` keeps normal fuzzy item search and adds a `>` command mode. `quickFindCommands.ts` builds localized commands (title + EN/ID aliases) for navigation (`nav.*`), actions (lock vault, open password generator, create backup, toggle theme), item templates, and dynamic vault switching; popular commands are shown for an empty query. Selecting a command closes QuickFind and invokes the matching renderer action via callbacks from `MainAppPage`. Enter calls `preventDefault()` so a newly opened modal does not receive the default click on its focused close button.
+- `ITEM_SEARCH` results include `hasPassword` / `hasOtp` flags (no secret data). Inline quick-copy buttons and Ctrl+U / Ctrl+T / Ctrl+C shortcuts call the new `ITEM_QUICK_COPY` IPC channel (`searchHandlers.ts`). Main validates `itemId` and `field`, decrypts only the requested field under the active master key, generates TOTP in Main when needed, copies through `clipboardService` with configured auto-clear, returns metadata only (`{ field, autoClearSeconds }`), and wipes transient buffers in `finally`.
+- `useTranslation().t` is memoized with `useCallback` per translation map so effects listing `t` in dependencies (e.g. dialog verification) do not loop.
+
+### Snapshot Verification & One-Click Restore (`backupHandlers.ts`, `autoBackupService.ts`, `SnapshotRestoreDialog.tsx`)
+
+- `verifyVaultSnapshot()` performs read-only, key-free `.spmv` validation: path containment in the backup directory, size cap, format/version magic, auth metadata, SQLite/SPDB header, and SHA-256 checksums of database + attachments. IPC: `backup:verifySnapshot` (records `snapshot_verify_failed` on failure), `backup:revealSnapshot` (opens snapshot location), and `backup:restoreSnapshot`.
+- `restoreSnapshot` supports `new_vault` (`restoreBackupAsNewVault` + pre-unlock `snapshot_restored` audit) and `overwrite_active` (Master Password re-auth via `verifyActiveVaultMasterPassword`, mandatory `pre_restore` snapshot, close DB without save, atomic DB/auth/attachment replacement with rollback copies, `snapshot_restored` audit, `lockCurrentVault('snapshot_restored')` + renderer lock notification; returns `{ requiresUnlock: true }`).
+- `SnapshotRestoreDialog` verifies on open, shows metadata/checksum results, offers restore-as-new-vault or overwrite-with-password, and wipes password input state on close/submit/unmount. `SettingsView` snapshot rows expose Restore, Open Folder, and `ConfirmDialog`-guarded Delete.
+
+### Extension Right-Click Context Menu (`browser-extension/`)
+
+- `manifest.json` and `manifest-v2.json` declare `contextMenus`. `shared/contextMenu.ts` builds metadata-only menu structures and `parseContextMenuId()` (cold-start safe for MV3) parses menu IDs; `background/index.ts` registers menus and handles `sp-unlock` (`FOCUS_APP { route: 'unlock' }`), `sp-gen-pw`, `sp-login:<itemId>`, `sp-otp:<itemId>`, and `sp-card:<itemId>` with URL validation (card requires HTTPS), `checkMultiDomainMatch()` anti-phishing, `checkRateLimit()`, existing v1 protocol requests, and `secureClearString()` wipes in `finally`.
+- `content/index.ts` tracks the right-clicked editable target with a `WeakRef` (editable/disabled/readOnly guards, 30 s TTL, values never stored) and handles internal runtime messages `CONTEXT_FILL_VALUE`, `CONTEXT_FILL_LOGIN`, and `CONTEXT_FILL_CARD` using native value setters and `input`/`change` events. No Native Messaging Protocol changes (`PROTOCOL_VERSION` stays `1`).
+
 ## Build Pipeline
 
 ```
@@ -806,6 +827,7 @@ tests/
 │   ├── ipc-roundtrip       # Folder → Item → Search → Settings
 │   ├── authFlow            # Init → Unlock → Lock → Change password
 │   ├── fileAttachment      # Encrypt/decrypt round-trip
+│   ├── snapshotRestoreLifecycleFlow # Snapshot create → verify → restore new/overwrite → pre_restore + lock
 │   └── autoLock            # Timer lifecycle (jsdom)
 ├── e2e/                    # Full Electron app tests (Playwright, shared isolated helper launcher)
 │   ├── auth                # Setup, lock, unlock
@@ -816,7 +838,9 @@ tests/
 │   ├── totp-integration    # OTP config, generation, privacy, QR modal/import, stability
 │   ├── v05-portable-bulk-home # Bulk move, HomeView shortcuts, QuickFind tag routing
 │   ├── v06-export-migration-i18n-import # EN/ID persistence, Chrome/Firefox CSV import, .spm v2 cross-vault TOTP round-trip
-│   └── v09-expiry-tracking-and-scoped-export # Expiry banner/health, scoped .spm v2 export + cross-vault import, folder context menu
+│   ├── v09-expiry-tracking-and-scoped-export # Expiry banner/health, scoped .spm v2 export + cross-vault import, folder context menu
+│   ├── v13-pairing-health-cards # Extension pairing, HIBP cache, credit-card autofill
+│   └── v14-command-palette-snapshot-restore # Command palette, inline quick-copy, Settings snapshot verify/restore/delete
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation
@@ -824,7 +848,9 @@ tests/
     └── bundle size         # Build output analysis
 ```
 
-`browser-extension/tests/` (Vitest, 8 files / 201 tests) covers extension
+`browser-extension/tests/` (Vitest, 17 files / 299 tests) covers extension
 crypto, native messaging, anti-phishing, sanitization, suspicious-activity
-detection, content-script update prompts, and the popup generator; the
-extension builds to `browser-extension/dist/chrome/` via `npm run build`.
+detection, content-script update prompts, the popup generator, context menus,
+content-script context fill, keyboard autofill, rate limiting, and card
+autofill; the extension builds to `browser-extension/dist/{chrome,firefox,edge}/`
+via `npm run build:chrome|firefox|edge` (or `npm run build:all`).

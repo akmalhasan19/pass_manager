@@ -16,21 +16,23 @@
 import { app } from 'electron';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { createHash } from 'node:crypto';
-import { AUTO_BACKUP_DEFAULTS } from '../../shared/constants';
-import { isPathWithinDirectory } from '../../shared/fileSecurity';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { AUTO_BACKUP_DEFAULTS, SNAPSHOT_VERIFY_CONFIG } from '../../shared/constants';
+import { containsPathTraversal, isPathWithinDirectory } from '../../shared/fileSecurity';
 import {
   VAULT_BACKUP_MAGIC,
+  VAULT_BACKUP_FORMAT_VERSION,
   VAULT_BACKUP_FORMAT_VERSION_V2,
   VAULT_BACKUP_FILE_EXTENSION,
   type AutoBackupSnapshotInfo,
+  type SnapshotVerificationResult,
   type VaultBackupAttachmentEntry,
   type VaultBackupFileV2,
 } from '../../shared/types';
 import { logger } from '../../shared/logger';
 import { atomicWriteFile, getDatabase, isDatabaseOpen } from '../database/connection';
 import { getVaultById } from '../file-system/vaultRegistry';
-import { readVaultAuthMetadata } from '../file-system/vaultAuthStorage';
+import { readVaultAuthMetadata, validateAuthMetadata } from '../file-system/vaultAuthStorage';
 import { resolveVaultAttachmentsDir } from '../file-system/vaultPathResolver';
 
 export type AutoBackupTrigger =
@@ -38,7 +40,8 @@ export type AutoBackupTrigger =
   | 'scheduled'
   | 'pre_import'
   | 'pre_conflict'
-  | 'pre_migration';
+  | 'pre_migration'
+  | 'pre_restore';
 
 /** Subset of AppSettings that drives scheduled backups. */
 export interface AutoBackupSettingsInput {
@@ -64,7 +67,7 @@ export interface CreateVaultSnapshotOptions {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 const SNAPSHOT_FILENAME_PATTERN =
-  /^backup-(\d{8})-(\d{6})-(manual|scheduled|pre_import|pre_conflict|pre_migration)\.spmv$/;
+  /^backup-(\d{8})-(\d{6})-(manual|scheduled|pre_import|pre_conflict|pre_migration|pre_restore)\.spmv$/;
 
 function getUserDataPath(): string {
   return app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -429,15 +432,7 @@ export function maybeRunScheduledBackup(
  * @returns True when the file was deleted.
  */
 export function deleteVaultSnapshot(filePath: string, customDir?: string): boolean {
-  if (!filePath.toLowerCase().endsWith(VAULT_BACKUP_FILE_EXTENSION)) {
-    return false;
-  }
-  const roots = [getDefaultBackupRoot()];
-  if (customDir && customDir.trim().length > 0) {
-    roots.push(customDir);
-  }
-  const allowed = roots.some((root) => isPathWithinDirectory(root, filePath));
-  if (!allowed) {
+  if (!isValidBackupSnapshotPath(filePath, customDir)) {
     return false;
   }
   if (!existsSync(filePath)) {
@@ -446,4 +441,236 @@ export function deleteVaultSnapshot(filePath: string, customDir?: string): boole
   unlinkSync(filePath);
   logger.info('Vault snapshot deleted', { fileName: basename(filePath) });
   return true;
+}
+
+/**
+ * Memvalidasi bahwa sebuah path snapshot berekstensi `.spmv`, bebas path
+ * traversal, dan berada di dalam backup root terkelola atau custom backup dir.
+ */
+export function isValidBackupSnapshotPath(filePath: string, customBackupDir?: string): boolean {
+  if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+    return false;
+  }
+  if (containsPathTraversal(filePath)) {
+    return false;
+  }
+  if (!filePath.toLowerCase().endsWith(VAULT_BACKUP_FILE_EXTENSION)) {
+    return false;
+  }
+  const roots = [getDefaultBackupRoot()];
+  if (customBackupDir && customBackupDir.trim().length > 0) {
+    roots.push(customBackupDir);
+  }
+  return roots.some((root) => isPathWithinDirectory(root, filePath));
+}
+
+function sha256Matches(data: Buffer, expectedHex: string): boolean {
+  if (!/^[a-f0-9]{64}$/i.test(expectedHex)) {
+    return false;
+  }
+  const actual = createHash('sha256').update(data).digest();
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (actual.length !== expected.length) {
+    return false;
+  }
+  return timingSafeEqual(actual, expected);
+}
+
+function isAttachmentFileNameSafe(storageFileName: string): boolean {
+  if (typeof storageFileName !== 'string' || storageFileName.length === 0) {
+    return false;
+  }
+  if (containsPathTraversal(storageFileName)) {
+    return false;
+  }
+  if (storageFileName.includes('/') || storageFileName.includes('\\')) {
+    return false;
+  }
+  if (basename(storageFileName) !== storageFileName) {
+    return false;
+  }
+  return storageFileName !== '.' && storageFileName !== '..';
+}
+
+/**
+ * Verifikasi integritas file snapshot `.spmv` secara read-only tanpa dekripsi.
+ * Tidak pernah meminta DEK/master password dan tidak pernah membuka SQLite.
+ */
+export function verifyVaultSnapshot(
+  filePath: string,
+  customBackupDir?: string,
+): SnapshotVerificationResult {
+  const fileName = typeof filePath === 'string' && filePath.length > 0 ? basename(filePath) : '';
+  const result: SnapshotVerificationResult = {
+    valid: false,
+    filePath: typeof filePath === 'string' ? filePath : '',
+    fileName,
+    formatVersion: null,
+    vaultName: null,
+    exportedAt: null,
+    databaseBytes: 0,
+    databaseChecksumValid: false,
+    attachmentCount: 0,
+    corruptedAttachments: [],
+    errors: [],
+  };
+
+  if (!isValidBackupSnapshotPath(filePath, customBackupDir)) {
+    result.errors.push('Snapshot path is invalid or outside the backup directory.');
+    return result;
+  }
+
+  try {
+    if (!existsSync(filePath)) {
+      result.errors.push('Snapshot file not found.');
+      return result;
+    }
+    const fileStats = statSync(filePath);
+    if (!fileStats.isFile()) {
+      result.errors.push('Snapshot path is not a file.');
+      return result;
+    }
+    if (fileStats.size > SNAPSHOT_VERIFY_CONFIG.MAX_SNAPSHOT_FILE_BYTES) {
+      result.errors.push('Snapshot file exceeds the maximum allowed size.');
+      return result;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const raw = JSON.parse(readFileSync(filePath, 'utf-8')) as unknown;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        result.errors.push('Invalid backup file: not a JSON object.');
+        return result;
+      }
+      parsed = raw as Record<string, unknown>;
+    } catch {
+      result.errors.push('Invalid backup file: not valid JSON.');
+      return result;
+    }
+
+    if (typeof parsed.formatVersion === 'number') {
+      result.formatVersion = parsed.formatVersion;
+    }
+    if (typeof parsed.vaultName === 'string') {
+      result.vaultName = parsed.vaultName;
+    }
+    if (typeof parsed.backupCreatedAt === 'number' && Number.isFinite(parsed.backupCreatedAt)) {
+      result.exportedAt = parsed.backupCreatedAt;
+    }
+
+    if (parsed.magic !== VAULT_BACKUP_MAGIC) {
+      result.errors.push('Invalid backup file: invalid magic header.');
+      return result;
+    }
+
+    const formatVersion = parsed.formatVersion;
+    const isV1 = formatVersion === VAULT_BACKUP_FORMAT_VERSION;
+    const isV2 = formatVersion === VAULT_BACKUP_FORMAT_VERSION_V2;
+    if (!isV1 && !isV2) {
+      result.errors.push(
+        `Unsupported backup format version. Expected ${VAULT_BACKUP_FORMAT_VERSION} or ${VAULT_BACKUP_FORMAT_VERSION_V2}.`,
+      );
+      return result;
+    }
+
+    if (typeof parsed.databaseBase64 !== 'string' || parsed.databaseBase64.length === 0) {
+      result.errors.push('Invalid backup file: missing database data.');
+    }
+    if (!parsed.authMetadata || typeof parsed.authMetadata !== 'object') {
+      result.errors.push('Invalid backup file: missing auth metadata.');
+    } else {
+      const authError = validateAuthMetadata(parsed.authMetadata as Record<string, unknown>);
+      if (authError) {
+        result.errors.push(authError);
+      }
+    }
+
+    let dbBuffer: Buffer | null = null;
+    if (typeof parsed.databaseBase64 === 'string' && parsed.databaseBase64.length > 0) {
+      dbBuffer = Buffer.from(parsed.databaseBase64, 'base64');
+      result.databaseBytes = dbBuffer.length;
+      if (dbBuffer.length === 0) {
+        result.errors.push('Invalid backup file: database is empty.');
+      } else {
+        const sqliteMagic = Buffer.from('SQLite format 3\0', 'utf-8');
+        const spdbMagic = Buffer.from('SPDB', 'utf-8');
+        const isSqlite =
+          dbBuffer.length >= sqliteMagic.length &&
+          dbBuffer.subarray(0, sqliteMagic.length).equals(sqliteMagic);
+        const isSpdb =
+          dbBuffer.length >= spdbMagic.length &&
+          dbBuffer.subarray(0, spdbMagic.length).equals(spdbMagic);
+        if (!isSqlite && !isSpdb) {
+          result.errors.push(
+            'Invalid backup file: the database is not a valid SQLite or SPDB file.',
+          );
+        }
+      }
+    }
+
+    if (isV2 && dbBuffer) {
+      const expectedChecksum =
+        typeof parsed.databaseSha256 === 'string' ? parsed.databaseSha256.toLowerCase() : '';
+      if (!expectedChecksum) {
+        result.databaseChecksumValid = false;
+        result.errors.push('Invalid backup file: missing database checksum.');
+      } else if (!sha256Matches(dbBuffer, expectedChecksum)) {
+        result.databaseChecksumValid = false;
+        result.errors.push('Database checksum mismatch. The backup may be corrupted.');
+      } else {
+        result.databaseChecksumValid = true;
+      }
+    } else if (isV1) {
+      // Format v1 tidak memiliki field databaseSha256.
+      result.databaseChecksumValid = true;
+    }
+
+    if (isV2) {
+      const attachments = parsed.attachments;
+      if (!Array.isArray(attachments)) {
+        result.errors.push('Invalid backup file: missing attachment data.');
+      } else {
+        result.attachmentCount = attachments.length;
+        attachments.forEach((entry, index) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            result.corruptedAttachments.push(`attachment-${index + 1}`);
+            result.errors.push(`Malformed attachment entry at index ${index}.`);
+            return;
+          }
+          const record = entry as Record<string, unknown>;
+          const rawName = typeof record.storageFileName === 'string' ? record.storageFileName : '';
+          const label = rawName || `attachment-${index + 1}`;
+          if (!isAttachmentFileNameSafe(rawName)) {
+            result.corruptedAttachments.push(label);
+            result.errors.push(`Unsafe attachment file name at index ${index}.`);
+            return;
+          }
+          if (typeof record.encryptedDataBase64 !== 'string' || typeof record.sha256 !== 'string') {
+            result.corruptedAttachments.push(label);
+            result.errors.push(`Incomplete attachment entry: ${label}.`);
+            return;
+          }
+          const data = Buffer.from(record.encryptedDataBase64, 'base64');
+          if (!sha256Matches(data, record.sha256)) {
+            result.corruptedAttachments.push(label);
+            result.errors.push(`Attachment checksum mismatch: ${label}.`);
+          }
+        });
+      }
+    }
+
+    result.valid =
+      result.errors.length === 0 &&
+      result.corruptedAttachments.length === 0 &&
+      (isV1 || result.databaseChecksumValid);
+    return result;
+  } catch (error) {
+    result.valid = false;
+    result.errors.push(
+      error instanceof Error
+        ? `Snapshot verification error: ${error.message}`
+        : 'Snapshot verification error.',
+    );
+    return result;
+  }
 }

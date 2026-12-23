@@ -46,6 +46,7 @@ const ALLOWED_METADATA_KEYS = [
   'browser',
   'keyFingerprint',
   'breachedCount',
+  'restoreMode',
 ] as const;
 
 const MAX_METADATA_STRING_LENGTH = 128;
@@ -88,6 +89,8 @@ const DEFAULT_SUMMARIES: Record<SecurityAuditEventType, string> = {
   bulk_otp_imported: 'Bulk OTP accounts imported',
   sync_conflict_resolved: 'Sync conflict resolved',
   vault_restored: 'Vault restored from backup',
+  snapshot_restored: 'Vault snapshot restored',
+  snapshot_verify_failed: 'Vault snapshot verification failed',
   vault_converted_portable: 'Vault converted to portable',
   extension_credential_read: 'Credential read by browser extension',
   extension_item_created: 'Item created via browser extension',

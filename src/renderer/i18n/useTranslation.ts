@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { create } from 'zustand';
 import enTranslations from './locales/en.json';
 
@@ -56,13 +57,16 @@ export function useTranslation() {
   const locale = useTranslationStore((s) => s.locale);
   const setLocale = useTranslationStore((s) => s.setLocale);
 
-  function t(key: string, params?: Record<string, string | number>): string {
-    const template = translations[key];
-    if (template === undefined) {
-      return key.split('.').pop() ?? key;
-    }
-    return interpolate(template, params);
-  }
+  const t = useCallback(
+    (key: string, params?: Record<string, string | number>): string => {
+      const template = translations[key];
+      if (template === undefined) {
+        return key.split('.').pop() ?? key;
+      }
+      return interpolate(template, params);
+    },
+    [translations],
+  );
 
   return { t, locale, setLocale };
 }

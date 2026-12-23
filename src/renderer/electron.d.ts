@@ -3,6 +3,8 @@ import {
   Folder,
   Item,
   ItemDecrypted,
+  ItemQuickCopyResult,
+  QuickCopyField,
   CustomFieldInput,
   TotpConfig,
   Tag,
@@ -32,6 +34,9 @@ import {
   GeneratedRecoveryKit,
   RecoveryKitInfo,
   AutoBackupSnapshotInfo,
+  SnapshotVerificationResult,
+  SnapshotRestoreRequest,
+  SnapshotRestoreResult,
   VaultConflictInfo,
   VaultConflictResolution,
   VaultRegistryEntry,
@@ -206,6 +211,7 @@ export interface ElectronItemsAPI {
   restore(id: string): Promise<IpcResult<ItemDecrypted>>;
   toggleFavorite(id: string): Promise<IpcResult<ItemDecrypted | null>>;
   search(query: string): Promise<IpcResult<Item[]>>;
+  quickCopy(itemId: string, field: QuickCopyField): Promise<IpcResult<ItemQuickCopyResult>>;
   searchByTag(tagId: string): Promise<IpcResult<Item[]>>;
   getPasswordHistory(itemId: string): Promise<IpcResult<PasswordHistoryEntryDecrypted[]>>;
   restorePasswordHistory(itemId: string, historyId: string): Promise<IpcResult<ItemDecrypted>>;
@@ -497,6 +503,9 @@ export interface ElectronBackupAPI {
   createNow(vaultId?: string): Promise<IpcResult<AutoBackupSnapshotInfo>>;
   deleteSnapshot(filePath: string): Promise<IpcResult<void>>;
   selectDirectory(): Promise<IpcResult<{ directoryPath: string } | null>>;
+  verifySnapshot(filePath: string): Promise<IpcResult<SnapshotVerificationResult>>;
+  revealSnapshot(filePath: string): Promise<IpcResult<void>>;
+  restoreSnapshot(request: SnapshotRestoreRequest): Promise<IpcResult<SnapshotRestoreResult>>;
 }
 
 export interface ElectronClipboardAPI {

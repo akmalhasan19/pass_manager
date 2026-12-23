@@ -56,6 +56,9 @@ export const IPC_CHANNELS = {
   BACKUP_CREATE_NOW: 'backup:createNow',
   BACKUP_DELETE_SNAPSHOT: 'backup:deleteSnapshot',
   BACKUP_SELECT_DIRECTORY: 'backup:selectDirectory',
+  BACKUP_VERIFY_SNAPSHOT: 'backup:verifySnapshot',
+  BACKUP_REVEAL_SNAPSHOT: 'backup:revealSnapshot',
+  BACKUP_RESTORE_SNAPSHOT: 'backup:restoreSnapshot',
 
   FOLDER_GET_TREE: 'folder:getTree',
   FOLDER_CREATE: 'folder:create',
@@ -72,6 +75,7 @@ export const IPC_CHANNELS = {
   ITEM_RESTORE: 'item:restore',
   ITEM_TOGGLE_FAVORITE: 'item:toggleFavorite',
   ITEM_SEARCH: 'item:search',
+  ITEM_QUICK_COPY: 'item:quickCopy',
   ITEM_SEARCH_BY_TAG: 'item:searchByTag',
   ITEM_GET_ALL: 'item:getAll',
   ITEM_GET_PASSWORD_HISTORY: 'item:getPasswordHistory',

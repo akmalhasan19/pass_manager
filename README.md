@@ -2,7 +2,7 @@
 
 A zero-knowledge desktop password manager with a Notion-like interface. Built with Electron, React, TypeScript, and Tailwind CSS.
 
-> **Version 0.1.0** — Core functionality complete: encryption, CRUD, rich text, password health, auto-lock, and E2E testing.
+> **Version 0.14.0** — Command palette with inline quick-copy, one-click auto-backup snapshot verification & restore, and browser-extension right-click context menu fallback.
 
 ---
 
@@ -10,7 +10,9 @@ A zero-knowledge desktop password manager with a Notion-like interface. Built wi
 
 - **Zero-Knowledge Encryption**: Master password never leaves your device. AES-256-GCM encryption at rest and in transit.
 - **Hierarchical Folders**: Unlimited nested folders with emoji icons and drag-and-drop reordering.
-- **Notion-like UX**: Collapsible sidebar, slash-command-rich text editor, quick-find (Cmd+K), emoji covers.
+- **Notion-like UX**: Collapsible sidebar, slash-command-rich text editor, quick-find (Cmd+K) with command palette (`>` mode), inline quick-copy for username/password/TOTP, emoji covers.
+- **Auto-Backup Snapshots**: Scheduled local `.spmv` v2 snapshots with read-only integrity verification (SHA-256), one-click restore as a new vault, or overwrite the active vault with Master Password re-authentication and an automatic `pre_restore` safety snapshot.
+- **Browser Extension**: Chrome/Firefox/Edge extension with Native Messaging + ECDH WebSocket pairing, anti-phishing, TOTP & credit-card autofill, and a right-click context menu fallback (unlock, password generator, fill login/OTP/card).
 - **Password Generator**: Cryptographically secure generation with customizable length and character sets.
 - **Password Health Dashboard**: Audits passwords for weakness, reuse, and age with visual scoring.
 - **Rich Text Notes (TipTap)**: Markdown-like editing with slash commands for code blocks, checklists, and links.
@@ -31,7 +33,7 @@ A zero-knowledge desktop password manager with a Notion-like interface. Built wi
 | Styling         | Tailwind CSS 3 + Headless UI + Framer Motion       |
 | State           | Zustand + Immer                                    |
 | Database        | SQLite via sql.js (WASM)                           |
-| Encryption      | AES-256-GCM + PBKDF2 via Node.js Crypto            |
+| Encryption      | AES-256-GCM + Argon2id KEK (PBKDF2 fallback)      |
 | Rich Text       | TipTap (ProseMirror)                               |
 | Testing (unit)  | Vitest + React Testing Library                     |
 | Testing (e2e)   | Playwright + Electron                              |
@@ -133,7 +135,7 @@ npm run clean
 ### Testing
 
 ```bash
-# Run unit + integration + performance tests (403 tests)
+# Run unit + integration + performance tests
 npm run test
 
 # Watch mode
@@ -158,20 +160,21 @@ npm run test:all       # typecheck + test + e2e
 ```
 Master Password
     ↓
-PBKDF2 (600,000 iterations + 32-byte random salt)
+Argon2id KEK (64 MiB memory, 3 iterations, 4 lanes + 32-byte random salt)
+  — PBKDF2-SHA512 600,000 iterations fallback if native Argon2id is unavailable
     ↓
-256-bit Master Key (never persisted to disk)
+Wraps a random 256-bit Data Encryption Key (DEK) in auth.json's masterKeySlot
     ↓
-    ├── Database stored as encrypted SQLite blob
-    ├── Individual fields encrypted via AES-256-GCM
-    └── File attachments encrypted via streaming AES-256-GCM
+    ├── SPDB-encrypted SQLite database (HKDF db subkey of DEK)
+    ├── Individual fields encrypted via AES-256-GCM (DEK)
+    └── File attachments encrypted via streaming AES-256-GCM (DEK)
 ```
 
 ### Key Principles
 
 - **Keys are never persisted** — derived at runtime from master password + salt, wiped from memory on lock.
 - **Defense in depth** — database encrypted at rest (sql.js in-memory with encrypted export), individual sensitive fields additionally encrypted before storage.
-- **Auth metadata** — only salt (base64) + SHA-256 verification hash stored on disk. Raw key never written.
+- **Auth metadata** — `auth.json` stores KDF parameters/salt, the wrapped DEK slot(s), and verification metadata. Raw keys and the master password are never written.
 - **Secure IPC** — contextIsolation: true, nodeIntegration: false, sandbox: true, CSP with no unsafe-inline/unsafe-eval.
 - **No telemetry** — all data stays local. No external network requests (except auto-update checks if enabled).
 - **All SQL parameterized** — zero SQL injection surface. Input validation at every IPC boundary.

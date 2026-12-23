@@ -2,19 +2,43 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useUIStore } from '../../stores/uiStore';
 import { useFolderStore } from '../../stores/folderStore';
 import { useItemStore } from '../../stores/itemStore';
+import { useAuthStore } from '../../stores/authStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useToast } from '../../hooks/useToast';
+import { useTranslation } from '../../i18n/useTranslation';
 import Modal from '../ui/Modal';
-import type { Folder, Item, Tag, SearchMatchSource } from '../../../shared/types';
+import { QUICK_FIND_CONFIG } from '../../../shared/constants';
+import type { Folder, Item, Tag, SearchMatchSource, QuickCopyField } from '../../../shared/types';
+import type { ItemTemplateId } from '../../utils/customFieldPresets';
+import {
+  buildQuickFindCommands,
+  filterQuickFindCommands,
+  getPopularQuickCommands,
+  isCommandOnlyQuery,
+  stripCommandPrefix,
+  type QuickFindCommand,
+} from '../../utils/quickFindCommands';
 
 interface SearchResult {
-  type: 'folder' | 'item' | 'tag';
+  type: 'folder' | 'item' | 'tag' | 'command';
   id: string;
   title: string;
   subtitle: string;
   emoji: string | null;
-  data: Folder | Item | Tag;
+  data: Folder | Item | Tag | QuickFindCommand;
   matchedIn?: SearchMatchSource;
   matchedFieldLabel?: string;
   matchSnippet?: string;
+  username?: string;
+  hasPassword?: boolean;
+  hasOtp?: boolean;
+  command?: QuickFindCommand;
+}
+
+interface QuickFindProps {
+  onOpenPasswordGenerator?: () => void;
+  onCreateItemFromTemplate?: (templateId: ItemTemplateId) => void | Promise<void>;
+  onSwitchVault?: (vaultId: string) => void | Promise<void>;
 }
 
 function fuzzyMatch(text: string, query: string): boolean {
@@ -106,10 +130,28 @@ function flattenFolders(folders: Folder[]): Folder[] {
   return result;
 }
 
-export default function QuickFind(): React.ReactElement {
+function toCommandResult(command: QuickFindCommand): SearchResult {
+  return {
+    type: 'command',
+    id: command.id,
+    title: command.titleKey,
+    subtitle: command.subtitleKey ?? '',
+    emoji: command.icon,
+    data: command,
+    command,
+  };
+}
+
+export default function QuickFind({
+  onOpenPasswordGenerator,
+  onCreateItemFromTemplate,
+  onSwitchVault,
+}: QuickFindProps = {}): React.ReactElement {
   const { quickFindOpen, setQuickFindOpen, setActiveView, setSelectedTagId } = useUIStore();
   const { folders, setSelectedFolder } = useFolderStore();
   const { setSelectedItem, loadItems, loadItemsByTag } = useItemStore();
+  const { t } = useTranslation();
+  const { showSuccess, showError } = useToast();
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -119,14 +161,22 @@ export default function QuickFind(): React.ReactElement {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  const vaults = useAuthStore((state) => state.vaults);
+  const activeVaultId = useAuthStore((state) => state.activeVaultId);
+
+  const commands = useMemo(
+    () => buildQuickFindCommands({ vaults, activeVaultId }),
+    [vaults, activeVaultId],
+  );
+
   useEffect(() => {
     if (quickFindOpen) {
       setQuery('');
-      setResults([]);
+      setResults(getPopularQuickCommands(commands).map(toCommandResult));
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
-  }, [quickFindOpen]);
+  }, [quickFindOpen, commands]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -142,7 +192,20 @@ export default function QuickFind(): React.ReactElement {
   const search = useCallback(
     async (searchQuery: string) => {
       if (!searchQuery.trim()) {
-        setResults([]);
+        setResults(getPopularQuickCommands(commands).map(toCommandResult));
+        setSelectedIndex(0);
+        return;
+      }
+
+      // Command-Only Mode: prefix `>` skips all IPC calls.
+      if (isCommandOnlyQuery(searchQuery)) {
+        const matchedCommands = filterQuickFindCommands(
+          commands,
+          searchQuery,
+          QUICK_FIND_CONFIG.MAX_VISIBLE_COMMANDS,
+        );
+        setResults(matchedCommands.map(toCommandResult));
+        setSelectedIndex(0);
         return;
       }
 
@@ -179,6 +242,8 @@ export default function QuickFind(): React.ReactElement {
             matchedIn?: SearchMatchSource;
             matchedFieldLabel?: string;
             matchSnippet?: string;
+            hasPassword?: boolean;
+            hasOtp?: boolean;
           }>;
           for (const item of ipcItems) {
             searchResults.push({
@@ -191,6 +256,9 @@ export default function QuickFind(): React.ReactElement {
               matchedIn: item.matchedIn,
               matchedFieldLabel: item.matchedFieldLabel,
               matchSnippet: item.matchSnippet,
+              username: item.username,
+              hasPassword: item.hasPassword,
+              hasOtp: item.hasOtp,
             });
           }
         } catch {
@@ -219,13 +287,19 @@ export default function QuickFind(): React.ReactElement {
           }
         }
 
+        // Matching commands (max 3) appended at the bottom.
+        const matchedCommands = filterQuickFindCommands(commands, searchQuery, 3);
+        for (const command of matchedCommands) {
+          searchResults.push(toCommandResult(command));
+        }
+
         setResults(searchResults);
         setSelectedIndex(0);
       } finally {
         setIsLoading(false);
       }
     },
-    [folders, tags],
+    [folders, tags, commands],
   );
 
   useEffect(() => {
@@ -233,10 +307,100 @@ export default function QuickFind(): React.ReactElement {
     return () => clearTimeout(timer);
   }, [query, search]);
 
+  const quickCopy = useCallback(
+    async (result: SearchResult, field: QuickCopyField) => {
+      if (!result || result.type !== 'item') return;
+      try {
+        if (!window.electron?.items?.quickCopy) {
+          showError(t('quickFind.quickCopy.failed'));
+          return;
+        }
+        const response = await window.electron.items.quickCopy(result.id, field);
+        if (!response.success || !response.data) {
+          showError(t('quickFind.quickCopy.failed'));
+          return;
+        }
+        const seconds = response.data.autoClearSeconds;
+        const label = t(`quickFind.quickCopy.${field}`);
+        const message =
+          seconds > 0
+            ? t('quickFind.quickCopy.copiedWithClear', { label, seconds })
+            : t('quickFind.quickCopy.copied', { label });
+        showSuccess(message, seconds > 0 ? seconds * 1000 : 4000);
+        setQuickFindOpen(false);
+      } catch {
+        showError(t('quickFind.quickCopy.failed'));
+      }
+    },
+    [setQuickFindOpen, showError, showSuccess, t],
+  );
+
+  const executeCommand = useCallback(
+    async (command: QuickFindCommand) => {
+      const action = command.action;
+      switch (action.type) {
+        case 'navigate':
+          if (action.view === 'favorites') {
+            await useItemStore.getState().loadFavorites();
+          }
+          setActiveView(action.view);
+          break;
+        case 'create_item':
+          await onCreateItemFromTemplate?.(action.templateId);
+          break;
+        case 'lock_vault':
+          await useAuthStore.getState().lock();
+          break;
+        case 'open_password_generator':
+          onOpenPasswordGenerator?.();
+          break;
+        case 'create_backup': {
+          try {
+            const response = await window.electron.backup.createNow();
+            if (response?.success) {
+              showSuccess(t('quickFind.commands.backupSuccess'));
+            } else {
+              showError(t('quickFind.commands.backupFailed'));
+            }
+          } catch {
+            showError(t('quickFind.commands.backupFailed'));
+          }
+          break;
+        }
+        case 'toggle_theme': {
+          const currentTheme = useSettingsStore.getState().settings.theme;
+          await useSettingsStore
+            .getState()
+            .updateSetting('theme', currentTheme === 'dark' ? 'light' : 'dark');
+          break;
+        }
+        case 'switch_vault':
+          if (onSwitchVault) {
+            await onSwitchVault(action.vaultId);
+          } else {
+            useAuthStore.getState().setSelectedVaultId(action.vaultId);
+            await useAuthStore.getState().lock();
+          }
+          break;
+      }
+    },
+    [
+      onCreateItemFromTemplate,
+      onOpenPasswordGenerator,
+      onSwitchVault,
+      setActiveView,
+      showError,
+      showSuccess,
+      t,
+    ],
+  );
+
   const handleSelect = useCallback(
     (result: SearchResult) => {
       setQuickFindOpen(false);
-      if (result.type === 'folder') {
+      if (result.type === 'command' && result.command) {
+        void executeCommand(result.command);
+      } else if (result.type === 'folder') {
         setSelectedFolder(result.id);
         loadItems(result.id);
         setActiveView('folder');
@@ -251,6 +415,7 @@ export default function QuickFind(): React.ReactElement {
     },
     [
       setQuickFindOpen,
+      executeCommand,
       setSelectedFolder,
       loadItems,
       setActiveView,
@@ -264,22 +429,56 @@ export default function QuickFind(): React.ReactElement {
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape') {
         setQuickFindOpen(false);
-      } else if (e.key === 'ArrowDown') {
+        return;
+      }
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.min(prev + 1, results.length - 1));
-      } else if (e.key === 'ArrowUp') {
+        return;
+      }
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(prev - 1, 0));
-      } else if (e.key === 'Enter' && results[selectedIndex]) {
+        return;
+      }
+      if (e.key === 'Enter' && results[selectedIndex]) {
+        e.preventDefault();
         handleSelect(results[selectedIndex]);
+        return;
+      }
+
+      // Inline quick-copy shortcuts for the selected item result.
+      if ((e.metaKey || e.ctrlKey) && results[selectedIndex]?.type === 'item') {
+        const selected = results[selectedIndex];
+        const key = e.key.toLowerCase();
+        if (key === 'u' && selected.username) {
+          e.preventDefault();
+          void quickCopy(selected, 'username');
+        } else if (key === 't' && selected.hasOtp) {
+          e.preventDefault();
+          void quickCopy(selected, 'otp');
+        } else if (key === 'c' && selected.hasPassword) {
+          const input = inputRef.current;
+          const hasSelection =
+            !!input &&
+            input.selectionStart !== null &&
+            input.selectionEnd !== null &&
+            input.selectionStart !== input.selectionEnd;
+          if (!hasSelection) {
+            e.preventDefault();
+            void quickCopy(selected, 'password');
+          }
+        }
       }
     },
-    [results, selectedIndex, setQuickFindOpen, handleSelect],
+    [results, selectedIndex, setQuickFindOpen, handleSelect, quickCopy],
   );
 
   useEffect(() => {
     if (listRef.current) {
-      const selectedEl = listRef.current.children[selectedIndex] as HTMLElement;
+      const selectedEl = listRef.current.querySelector<HTMLElement>(
+        `[data-result-index="${selectedIndex}"]`,
+      );
       if (selectedEl) {
         selectedEl.scrollIntoView({ block: 'nearest' });
       }
@@ -290,8 +489,31 @@ export default function QuickFind(): React.ReactElement {
     const foldersResult = results.filter((r) => r.type === 'folder');
     const itemsResult = results.filter((r) => r.type === 'item');
     const tagsResult = results.filter((r) => r.type === 'tag');
-    return { folders: foldersResult, items: itemsResult, tags: tagsResult };
+    const commandsResult = results.filter((r) => r.type === 'command');
+    return {
+      folders: foldersResult,
+      items: itemsResult,
+      tags: tagsResult,
+      commands: commandsResult,
+    };
   }, [results]);
+
+  const commandOnly = isCommandOnlyQuery(query);
+  const displayCommandQuery = commandOnly ? stripCommandPrefix(query) : query.trim();
+  const isEmptyQuery = !query.trim();
+
+  const resolveCommandTitle = (result: SearchResult): string => {
+    if (!result.command) return result.title;
+    return t(result.command.titleKey, result.command.titleParams);
+  };
+
+  const resolveCommandSubtitle = (result: SearchResult): string => {
+    if (!result.command) return result.subtitle;
+    const subtitle = result.command.subtitleKey ? t(result.command.subtitleKey) : '';
+    return `${t(`quickFind.commands.categories.${result.command.category}`)}${
+      subtitle ? ` · ${subtitle}` : ''
+    }`;
+  };
 
   return (
     <Modal
@@ -304,27 +526,32 @@ export default function QuickFind(): React.ReactElement {
       <div onKeyDown={handleKeyDown}>
         {/* Search input */}
         <div className="flex items-center border-b border-surface-200 dark:border-surface-700">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className="ml-5 h-5 w-5 shrink-0 text-surface-400 dark:text-surface-500"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-            />
-          </svg>
+          {commandOnly ? (
+            <span className="ml-5 flex h-5 w-5 shrink-0 items-center justify-center font-mono text-sm font-semibold text-accent-500">
+              &gt;
+            </span>
+          ) : (
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="ml-5 h-5 w-5 shrink-0 text-surface-400 dark:text-surface-500"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+              />
+            </svg>
+          )}
           <input
             ref={inputRef}
             className="notion-quick-find-input"
             placeholder="Search folders, items, tags..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
           />
           {isLoading && (
             <svg
@@ -399,6 +626,7 @@ export default function QuickFind(): React.ReactElement {
                 return (
                   <button
                     key={`folder-${result.id}`}
+                    data-result-index={globalIndex}
                     className={`flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors ${
                       globalIndex === selectedIndex
                         ? 'bg-accent-50 dark:bg-accent-900/20'
@@ -430,11 +658,15 @@ export default function QuickFind(): React.ReactElement {
               </div>
               {sections.items.map((result) => {
                 const globalIndex = results.indexOf(result);
+                const isSelected = globalIndex === selectedIndex;
                 return (
-                  <button
+                  <div
                     key={`item-${result.id}`}
-                    className={`flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors ${
-                      globalIndex === selectedIndex
+                    role="button"
+                    tabIndex={-1}
+                    data-result-index={globalIndex}
+                    className={`group flex w-full cursor-pointer items-center gap-3 px-5 py-2.5 text-left transition-colors ${
+                      isSelected
                         ? 'bg-accent-50 dark:bg-accent-900/20'
                         : 'hover:bg-surface-50 dark:hover:bg-surface-800/50'
                     }`}
@@ -456,12 +688,60 @@ export default function QuickFind(): React.ReactElement {
                           </p>
                         )}
                     </div>
+                    <div
+                      className={`flex shrink-0 items-center gap-1 transition-opacity ${
+                        isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      {result.username && (
+                        <button
+                          type="button"
+                          title={t('quickFind.quickCopy.copyUsername')}
+                          aria-label={t('quickFind.quickCopy.copyUsername')}
+                          className="rounded px-1.5 py-1 text-xs hover:bg-surface-200 dark:hover:bg-surface-700"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void quickCopy(result, 'username');
+                          }}
+                        >
+                          👤
+                        </button>
+                      )}
+                      {result.hasPassword && (
+                        <button
+                          type="button"
+                          title={t('quickFind.quickCopy.copyPassword')}
+                          aria-label={t('quickFind.quickCopy.copyPassword')}
+                          className="rounded px-1.5 py-1 text-xs hover:bg-surface-200 dark:hover:bg-surface-700"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void quickCopy(result, 'password');
+                          }}
+                        >
+                          🔑
+                        </button>
+                      )}
+                      {result.hasOtp && (
+                        <button
+                          type="button"
+                          title={t('quickFind.quickCopy.copyOtp')}
+                          aria-label={t('quickFind.quickCopy.copyOtp')}
+                          className="rounded px-1.5 py-1 text-xs hover:bg-surface-200 dark:hover:bg-surface-700"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void quickCopy(result, 'otp');
+                          }}
+                        >
+                          🔢
+                        </button>
+                      )}
+                    </div>
                     {matchBadge(result) && (
                       <span className="shrink-0 rounded-full bg-surface-100 px-2 py-0.5 text-[10px] font-medium text-surface-600 dark:bg-surface-700 dark:text-surface-300">
                         {matchBadge(result)}
                       </span>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -479,6 +759,7 @@ export default function QuickFind(): React.ReactElement {
                 return (
                   <button
                     key={`tag-${result.id}`}
+                    data-result-index={globalIndex}
                     className={`flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors ${
                       globalIndex === selectedIndex
                         ? 'bg-accent-50 dark:bg-accent-900/20'
@@ -504,6 +785,50 @@ export default function QuickFind(): React.ReactElement {
               })}
             </div>
           )}
+
+          {/* Commands section */}
+          {sections.commands.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between px-5 py-2 text-xs font-medium uppercase tracking-wider text-surface-400 dark:text-surface-500">
+                <span>
+                  {isEmptyQuery ? t('quickFind.commands.popular') : t('quickFind.commands.section')}
+                </span>
+                {isEmptyQuery && (
+                  <span className="normal-case tracking-normal text-surface-400 dark:text-surface-500">
+                    {t('quickFind.commands.hint')}
+                  </span>
+                )}
+              </div>
+              {sections.commands.map((result) => {
+                const globalIndex = results.indexOf(result);
+                const title = resolveCommandTitle(result);
+                const subtitle = resolveCommandSubtitle(result);
+                return (
+                  <button
+                    key={`command-${result.id}`}
+                    data-result-index={globalIndex}
+                    className={`flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors ${
+                      globalIndex === selectedIndex
+                        ? 'bg-accent-50 dark:bg-accent-900/20'
+                        : 'hover:bg-surface-50 dark:hover:bg-surface-800/50'
+                    }`}
+                    onClick={() => handleSelect(result)}
+                    onMouseEnter={() => setSelectedIndex(globalIndex)}
+                  >
+                    <span className="shrink-0 text-lg">{result.emoji || '⚡'}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-surface-800 dark:text-surface-200">
+                        {highlightTokens(title, displayCommandQuery)}
+                      </p>
+                      <p className="truncate text-xs text-surface-500 dark:text-surface-400">
+                        {subtitle}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Footer hint */}
@@ -512,6 +837,12 @@ export default function QuickFind(): React.ReactElement {
             {results.length} result{results.length !== 1 ? 's' : ''}
           </span>
           <span className="flex items-center gap-3">
+            <span className="flex items-center gap-1">
+              <kbd className="rounded bg-surface-100 px-1 py-0.5 font-mono dark:bg-surface-800">
+                {QUICK_FIND_CONFIG.COMMAND_PREFIX}
+              </kbd>
+              {t('quickFind.commands.section')}
+            </span>
             <span className="flex items-center gap-1">
               <kbd className="rounded bg-surface-100 px-1 py-0.5 font-mono dark:bg-surface-800">
                 ↑↓

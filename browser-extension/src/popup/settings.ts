@@ -32,6 +32,7 @@ export interface ExtensionSettings {
   enableExternalFavicons: boolean;
   offerInlinePasswordGenerator: boolean;
   offerCardAutofill: boolean;
+  enableContextMenu: boolean;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -45,6 +46,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   enableExternalFavicons: false,
   offerInlinePasswordGenerator: true,
   offerCardAutofill: true,
+  enableContextMenu: true,
 };
 
 const STORAGE_KEY = 'extension_settings';
@@ -67,6 +69,7 @@ const syncToggle = document.getElementById('syncToggle')!;
 const externalFaviconsToggle = document.getElementById('externalFaviconsToggle')!;
 const offerInlineGeneratorToggle = document.getElementById('offerInlineGeneratorToggle')!;
 const offerCardAutofillToggle = document.getElementById('offerCardAutofillToggle')!;
+const contextMenuToggle = document.getElementById('contextMenuToggle')!;
 
 const neverSaveCount = document.getElementById('neverSaveCount')!;
 const neverSaveList = document.getElementById('neverSaveList')!;
@@ -143,6 +146,7 @@ function bindSettingsToUI(settings: ExtensionSettings): void {
   setToggleState(externalFaviconsToggle, settings.enableExternalFavicons);
   setToggleState(offerInlineGeneratorToggle, settings.offerInlinePasswordGenerator);
   setToggleState(offerCardAutofillToggle, settings.offerCardAutofill);
+  setToggleState(contextMenuToggle, settings.enableContextMenu);
 
   clipboardDelayInput.value = String(settings.clipboardClearDelaySeconds);
   defaultActionSelect.value = settings.defaultClickAction;
@@ -166,6 +170,7 @@ function readSettingsFromUI(): ExtensionSettings {
     enableExternalFavicons: getToggleState(externalFaviconsToggle),
     offerInlinePasswordGenerator: getToggleState(offerInlineGeneratorToggle),
     offerCardAutofill: getToggleState(offerCardAutofillToggle),
+    enableContextMenu: getToggleState(contextMenuToggle),
   };
 }
 
@@ -297,6 +302,7 @@ async function handleSave(): Promise<void> {
       enableExternalFavicons: settings.enableExternalFavicons,
       offerInlinePasswordGenerator: settings.offerInlinePasswordGenerator,
       offerCardAutofill: settings.offerCardAutofill,
+      enableContextMenu: settings.enableContextMenu,
     });
     await syncSettingsWithDesktop(settings);
     
@@ -338,6 +344,7 @@ async function init(): Promise<void> {
   setupToggle(externalFaviconsToggle);
   setupToggle(offerInlineGeneratorToggle);
   setupToggle(offerCardAutofillToggle);
+  setupToggle(contextMenuToggle);
 
   // Load and bind settings
   const settings = await loadSettings();
@@ -346,6 +353,7 @@ async function init(): Promise<void> {
     settings.enableExternalFavicons = prefs.enableExternalFavicons;
     settings.offerInlinePasswordGenerator = prefs.offerInlinePasswordGenerator;
     settings.offerCardAutofill = prefs.offerCardAutofill;
+    settings.enableContextMenu = prefs.enableContextMenu;
   } catch {
     // Keep local setting value.
   }

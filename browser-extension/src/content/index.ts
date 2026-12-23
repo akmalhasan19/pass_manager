@@ -138,6 +138,7 @@ let extensionPreferences: ExtensionPreferences = {
   enableExternalFavicons: false,
   offerInlinePasswordGenerator: true,
   offerCardAutofill: true,
+  enableContextMenu: true,
 };
 
 type InlineGeneratorMode = 'password' | 'passphrase';
@@ -1838,11 +1839,12 @@ function fillOtpOnly(form: DetectedLoginForm, item: EncryptedCredentialItem): vo
   );
 }
 
-function setFieldValue(field: HTMLInputElement, value: string): void {
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype,
-    'value',
-  )?.set;
+function setFieldValue(field: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const prototype =
+    field instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
 
   if (nativeInputValueSetter) {
     nativeInputValueSetter.call(field, value);
@@ -2536,9 +2538,156 @@ function isLoginIframe(): boolean {
 // Event listeners
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Context menu target tracking (Fase 3 v0.14.0)
+// ---------------------------------------------------------------------------
+
+type ContextMenuFieldTarget = HTMLInputElement | HTMLTextAreaElement;
+
+const CONTEXT_MENU_TARGET_TTL_MS = 30_000;
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'date',
+  'datetime-local',
+  'file',
+  'hidden',
+  'image',
+  'month',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+  'time',
+  'week',
+]);
+
+let contextMenuTargetRef: WeakRef<ContextMenuFieldTarget> | null = null;
+let contextMenuTargetCapturedAt = 0;
+let contextMenuTargetExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function resetContextMenuTarget(): void {
+  if (contextMenuTargetExpiryTimer !== null) {
+    clearTimeout(contextMenuTargetExpiryTimer);
+    contextMenuTargetExpiryTimer = null;
+  }
+  contextMenuTargetRef = null;
+  contextMenuTargetCapturedAt = 0;
+}
+
+function isEditableContextTarget(candidate: unknown): candidate is ContextMenuFieldTarget {
+  if (candidate instanceof HTMLInputElement) {
+    if (candidate.disabled || candidate.readOnly) return false;
+    const type = (candidate.type || 'text').toLowerCase();
+    if (NON_TEXT_INPUT_TYPES.has(type)) return false;
+    return isElementVisible(candidate);
+  }
+  if (candidate instanceof HTMLTextAreaElement) {
+    if (candidate.disabled || candidate.readOnly) return false;
+    return isElementVisible(candidate);
+  }
+  return false;
+}
+
+function captureContextMenuTarget(target: ContextMenuFieldTarget): void {
+  resetContextMenuTarget();
+  contextMenuTargetRef = new WeakRef(target);
+  contextMenuTargetCapturedAt = Date.now();
+  contextMenuTargetExpiryTimer = setTimeout(() => {
+    resetContextMenuTarget();
+  }, CONTEXT_MENU_TARGET_TTL_MS);
+  // Avoid keeping Node-based test runners alive for the TTL timer.
+  const maybeTimer = contextMenuTargetExpiryTimer as unknown as
+    | { unref?: () => void }
+    | null;
+  maybeTimer?.unref?.();
+}
+
+function getContextMenuTarget(): ContextMenuFieldTarget | null {
+  if (!contextMenuTargetRef) return null;
+  if (Date.now() - contextMenuTargetCapturedAt > CONTEXT_MENU_TARGET_TTL_MS) {
+    resetContextMenuTarget();
+    return null;
+  }
+  const target = contextMenuTargetRef.deref();
+  if (!target || !target.isConnected || target.disabled || target.readOnly) {
+    resetContextMenuTarget();
+    return null;
+  }
+  return target;
+}
+
+function setupContextMenuTargetTracking(): void {
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+      const candidate = path.length > 0 ? path[0] : event.target;
+      if (!isEditableContextTarget(candidate)) {
+        resetContextMenuTarget();
+        return;
+      }
+      // Never store the field value — only a weak reference to the element.
+      captureContextMenuTarget(candidate);
+    },
+    true,
+  );
+}
+
+function isContextTargetInLoginForm(
+  target: ContextMenuFieldTarget,
+  form: DetectedLoginForm,
+): boolean {
+  const fields: Array<HTMLInputElement | null | undefined> = [
+    form.usernameField?.element,
+    form.passwordField?.element,
+    form.otpField?.element,
+    form.currentPasswordField?.element,
+    form.confirmPasswordField?.element,
+    ...(form.otpInputs ?? []),
+  ];
+  if (fields.some((field) => field === target)) return true;
+  if (form.formElement) {
+    return form.formElement.contains(target);
+  }
+  return false;
+}
+
+function isCardNumberFallbackTarget(
+  target: ContextMenuFieldTarget,
+): target is HTMLInputElement {
+  if (!(target instanceof HTMLInputElement)) return false;
+  if (target.disabled || target.readOnly) return false;
+  const type = (target.type || 'text').toLowerCase();
+  if (type !== 'text' && type !== 'tel' && type !== 'number') return false;
+  const tokens = (target.getAttribute('autocomplete') || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const disallowedTokens = new Set([
+    'cc-csc',
+    'cc-name',
+    'cc-exp',
+    'cc-exp-month',
+    'cc-exp-year',
+    'email',
+    'username',
+    'current-password',
+    'new-password',
+    'one-time-code',
+  ]);
+  return !tokens.some((token) => disallowedTokens.has(token));
+}
+
 interface BackgroundActionMessage {
   action?: 'showToast' | 'autofill' | 'clearClipboard' | 'fillCard';
+  type?: 'CONTEXT_FILL_VALUE' | 'CONTEXT_FILL_LOGIN' | 'CONTEXT_FILL_CARD';
   message?: string;
+  value?: string;
+  isPassword?: boolean;
+  itemId?: string;
   username?: string;
   password?: string;
   otp?: string;
@@ -2547,6 +2696,200 @@ interface BackgroundActionMessage {
   expMonth?: string;
   expYear?: string;
   cvv?: string;
+}
+
+function handleContextFillValueMessage(
+  message: BackgroundActionMessage,
+  sendResponse: (response: unknown) => void,
+): void {
+  let value = typeof message.value === 'string' ? message.value : '';
+  try {
+    const target = getContextMenuTarget();
+    if (!target || !value) {
+      showTemporaryToast('Click inside a text field and try again.');
+      sendResponse({ success: false, reason: 'no_target' });
+      return;
+    }
+    setFieldValue(target, value);
+    sendResponse({ success: true });
+  } catch {
+    showTemporaryToast('Could not fill this field. Click inside it and try again.');
+    sendResponse({ success: false, reason: 'fill_failed' });
+  } finally {
+    resetContextMenuTarget();
+    value = secureClearString(value);
+    if (typeof message.value === 'string') {
+      message.value = secureClearString(message.value);
+    }
+  }
+}
+
+function handleContextFillLoginMessage(
+  message: BackgroundActionMessage,
+  sendResponse: (response: unknown) => void,
+): void {
+  let username = typeof message.username === 'string' ? message.username : '';
+  let password = typeof message.password === 'string' ? message.password : '';
+  let otp = typeof message.otp === 'string' ? message.otp : '';
+  const itemId = typeof message.itemId === 'string' ? message.itemId : '';
+
+  try {
+    const target = getContextMenuTarget();
+    if (!target) {
+      showTemporaryToast('Click inside a field and try again.');
+      sendResponse({ success: false, reason: 'no_target' });
+      return;
+    }
+
+    const detectedForm = detectBestLoginForm(document);
+    if (detectedForm && isContextTargetInLoginForm(target, detectedForm)) {
+      let filledAny = false;
+      let passwordFilled = false;
+      if (detectedForm.usernameField && username) {
+        setFieldValue(detectedForm.usernameField.element, username);
+        filledAny = true;
+      }
+      if (detectedForm.passwordField && password) {
+        setFieldValue(detectedForm.passwordField.element, password);
+        passwordFilled = true;
+        filledAny = true;
+      }
+      const hasOtpField =
+        !!detectedForm.otpField || (detectedForm.otpInputs?.length ?? 0) > 0;
+      if (hasOtpField && otp) {
+        fillOtpCode(detectedForm, otp);
+        filledAny = true;
+      } else if (
+        passwordFilled &&
+        !hasOtpField &&
+        extensionPreferences.autoCopyTotpOnAutofill &&
+        itemId
+      ) {
+        requestAutoCopyTotp(itemId);
+      }
+
+      if (!filledAny) {
+        showTemporaryToast('No saved credentials available for this login.');
+        sendResponse({ success: false, reason: 'no_secret' });
+        return;
+      }
+      sendResponse({ success: true });
+      return;
+    }
+
+    // Fallback for forms the heuristics did not recognize: fill the field
+    // that was right-clicked according to its input type.
+    const isPasswordTarget =
+      target instanceof HTMLInputElement && target.type === 'password';
+    if (isPasswordTarget) {
+      if (!password) {
+        showTemporaryToast('No saved password available for this login.');
+        sendResponse({ success: false, reason: 'no_secret' });
+        return;
+      }
+      setFieldValue(target, password);
+      sendResponse({ success: true });
+      return;
+    }
+
+    if (!username) {
+      showTemporaryToast('No saved username available for this login.');
+      sendResponse({ success: false, reason: 'no_secret' });
+      return;
+    }
+    setFieldValue(target, username);
+    showTemporaryToast(
+      'Username filled — right-click the password field to fill the password.',
+    );
+    sendResponse({ success: true });
+  } catch {
+    showTemporaryToast('Could not fill this page. Click inside a field and try again.');
+    sendResponse({ success: false, reason: 'fill_failed' });
+  } finally {
+    resetContextMenuTarget();
+    username = secureClearString(username);
+    password = secureClearString(password);
+    otp = secureClearString(otp);
+    if (typeof message.password === 'string') {
+      message.password = secureClearString(message.password);
+    }
+    if (typeof message.otp === 'string') {
+      message.otp = secureClearString(message.otp);
+    }
+  }
+}
+
+function handleContextFillCardMessage(
+  message: BackgroundActionMessage,
+  sendResponse: (response: unknown) => void,
+): void {
+  const cardDetails = {
+    cardholderName:
+      typeof message.cardholderName === 'string' ? message.cardholderName : '',
+    cardNumber: typeof message.cardNumber === 'string' ? message.cardNumber : '',
+    expMonth: typeof message.expMonth === 'string' ? message.expMonth : '',
+    expYear: typeof message.expYear === 'string' ? message.expYear : '',
+    cvv: typeof message.cvv === 'string' ? message.cvv : '',
+  };
+
+  try {
+    if (window.location.protocol !== 'https:') {
+      showTemporaryToast('Card filling is only available on HTTPS checkout pages.');
+      sendResponse({ success: false, reason: 'insecure_page' });
+      return;
+    }
+
+    const paymentForm = detectPaymentForm(document);
+    if (paymentForm) {
+      fillPaymentForm(paymentForm, cardDetails);
+      removeCardOverlay();
+      sendResponse({ success: true });
+      return;
+    }
+
+    const target = getContextMenuTarget();
+    if (!target || !isCardNumberFallbackTarget(target)) {
+      showTemporaryToast(
+        'Click inside a card number field on an HTTPS checkout page and try again.',
+      );
+      sendResponse({ success: false, reason: 'no_target' });
+      return;
+    }
+    if (!cardDetails.cardNumber) {
+      showTemporaryToast('No saved card details available.');
+      sendResponse({ success: false, reason: 'no_secret' });
+      return;
+    }
+    fillCardInputField(target, cardDetails.cardNumber);
+    showTemporaryToast('Card number filled');
+    sendResponse({ success: true });
+  } catch {
+    showTemporaryToast('Could not fill this page. Click inside a card field and try again.');
+    sendResponse({ success: false, reason: 'fill_failed' });
+  } finally {
+    resetContextMenuTarget();
+    // SECURITY: Wipe sensitive card material before leaving scope.
+    cardDetails.cardholderName = secureClearString(cardDetails.cardholderName);
+    cardDetails.cardNumber = secureClearString(cardDetails.cardNumber);
+    cardDetails.expMonth = secureClearString(cardDetails.expMonth);
+    cardDetails.expYear = secureClearString(cardDetails.expYear);
+    cardDetails.cvv = secureClearString(cardDetails.cvv);
+    if (typeof message.cardholderName === 'string') {
+      message.cardholderName = secureClearString(message.cardholderName);
+    }
+    if (typeof message.cardNumber === 'string') {
+      message.cardNumber = secureClearString(message.cardNumber);
+    }
+    if (typeof message.expMonth === 'string') {
+      message.expMonth = secureClearString(message.expMonth);
+    }
+    if (typeof message.expYear === 'string') {
+      message.expYear = secureClearString(message.expYear);
+    }
+    if (typeof message.cvv === 'string') {
+      message.cvv = secureClearString(message.cvv);
+    }
+  }
 }
 
 function setupRuntimeMessageListener(): void {
@@ -2624,6 +2967,21 @@ function setupRuntimeMessageListener(): void {
       return false;
     }
 
+    if (message.type === 'CONTEXT_FILL_VALUE') {
+      handleContextFillValueMessage(message, sendResponse);
+      return false;
+    }
+
+    if (message.type === 'CONTEXT_FILL_LOGIN') {
+      handleContextFillLoginMessage(message, sendResponse);
+      return false;
+    }
+
+    if (message.type === 'CONTEXT_FILL_CARD') {
+      handleContextFillCardMessage(message, sendResponse);
+      return false;
+    }
+
     return false;
   });
 }
@@ -2637,6 +2995,8 @@ function maybeShowCardOverlayOnFocus(target: HTMLInputElement): void {
 }
 
 function setupEventListeners(): void {
+  setupContextMenuTargetTracking();
+
   document.addEventListener('focusin', (event) => {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.type === 'password') {
