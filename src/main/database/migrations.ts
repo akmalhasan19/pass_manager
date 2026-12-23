@@ -12,7 +12,7 @@ import {
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 8;
+const CURRENT_VERSION = 9;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -303,6 +303,23 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
         );
       }
       targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '8')");
+    }
+
+    if (currentVersion < 9) {
+      // v8 -> v9: local usage tracking (last_used_at / use_count) + dormant audit settings.
+      // Idempotent: check pragma table_info before ALTER TABLE; INSERT OR IGNORE for settings.
+      if (!hasTableColumn(targetDb, 'items', 'last_used_at')) {
+        targetDb.run('ALTER TABLE items ADD COLUMN last_used_at INTEGER');
+      }
+      if (!hasTableColumn(targetDb, 'items', 'use_count')) {
+        targetDb.run('ALTER TABLE items ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0');
+      }
+      targetDb.run('CREATE INDEX IF NOT EXISTS idx_items_last_used ON items(last_used_at DESC)');
+      targetDb.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('trackItemUsage', 'true')");
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('dormantAccountDays', '365')",
+      );
+      targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '9')");
     }
 
     targetDb.run('UPDATE settings SET value = ? WHERE key = ?', [

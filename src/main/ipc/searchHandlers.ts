@@ -17,6 +17,7 @@ import { writeToClipboard } from '../services/clipboardService';
 import { getConfiguredClipboardAutoClearSeconds } from './settingsHandlers';
 import { generateTOTP } from '../services/totpService';
 import { recordVaultActivity } from '../services/autoLockService';
+import { recordItemUsage } from '../services/usageTrackingService';
 import { assertValidId } from '../../shared/sqlSafety';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 
@@ -204,6 +205,7 @@ export function registerSearchHandlers(): void {
         }
 
         recordVaultActivity('desktop');
+        recordItemUsage(item.id, 'desktop');
         const data: ItemQuickCopyResult = {
           field,
           autoClearSeconds: clipboardResult.clearAfterSeconds,

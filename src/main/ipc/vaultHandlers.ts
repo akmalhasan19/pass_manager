@@ -84,6 +84,11 @@ import { startVaultSyncWatcher } from '../services/vaultSyncWatcher';
 import { buildSearchIndex } from '../services/searchIndexService';
 import { inspectVaultMerge, executeSmartMerge } from '../services/vaultSyncMergeService';
 import {
+  inspectTransferTarget,
+  executeCrossVaultTransfer,
+  CrossVaultTransferError,
+} from '../services/crossVaultTransferService';
+import {
   lockCurrentVault,
   unlockVault,
   getActiveAuthVaultId,
@@ -2020,6 +2025,72 @@ export function registerVaultHandlers(): void {
         success: false,
         error: 'Failed to remove missing vaults from the registry.',
       };
+    }
+  });
+
+  /**
+   * Cross-vault transfer (v0.16.0 Fase 3): verifies target-vault credentials
+   * (throttled, Keyfile-aware) and returns metadata-only folder list.
+   * Structured errors carry `retryAfterMs`/`throttled` or `code: 'KEYFILE_REQUIRED'`
+   * and never leak secrets.
+   */
+  ipcMain.handle(IPC_CHANNELS.VAULT_INSPECT_TRANSFER_TARGET, async (_event, req) => {
+    try {
+      const activeVaultId = getActiveAuthVaultId();
+      if (!activeVaultId) {
+        return { success: false, error: 'No vault is currently unlocked.' };
+      }
+      const dek = getMasterKey();
+      if (!dek) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+      const data = await inspectTransferTarget(req, activeVaultId);
+      return { success: true, data };
+    } catch (error) {
+      if (error instanceof CrossVaultTransferError) {
+        return {
+          success: false,
+          error: error.message,
+          code: error.code,
+          ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+          ...(error.throttled !== undefined ? { throttled: error.throttled } : {}),
+          ...(error.failedAttempts !== undefined ? { failedAttempts: error.failedAttempts } : {}),
+        };
+      }
+      logger.error('Failed to inspect transfer target vault', {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+      return { success: false, error: 'Failed to inspect target vault.' };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VAULT_TRANSFER_ITEMS, async (_event, req) => {
+    try {
+      const activeVaultId = getActiveAuthVaultId();
+      if (!activeVaultId) {
+        return { success: false, error: 'No vault is currently unlocked.' };
+      }
+      const dek = getMasterKey();
+      if (!dek) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+      const data = await executeCrossVaultTransfer(req, activeVaultId, dek);
+      return { success: true, data };
+    } catch (error) {
+      if (error instanceof CrossVaultTransferError) {
+        return {
+          success: false,
+          error: error.message,
+          code: error.code,
+          ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+          ...(error.throttled !== undefined ? { throttled: error.throttled } : {}),
+          ...(error.failedAttempts !== undefined ? { failedAttempts: error.failedAttempts } : {}),
+        };
+      }
+      logger.error('Failed to transfer items across vaults', {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+      return { success: false, error: 'Failed to transfer items.' };
     }
   });
 }

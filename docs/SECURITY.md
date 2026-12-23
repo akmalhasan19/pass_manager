@@ -560,6 +560,39 @@ Audit confirmed: schema migrates idempotently `v7 -> v8` (single additive `url_m
 
 ---
 
+## Local Usage Tracking, Masked Secret Notes & Cross-Vault Transfer Security (v0.16.0)
+
+Detailed design and invariants: [DESIGN-USAGE-TRACKING-MASKED-NOTES-CROSS-VAULT-TRANSFER.md](DESIGN-USAGE-TRACKING-MASKED-NOTES-CROSS-VAULT-TRANSFER.md).
+
+### Local Usage Tracking (Metadata Confidentiality, Privacy Gate)
+
+- **Data minimization:** only `last_used_at` (timestamp) and `use_count` (counter) are added to `items`, inside the SPDB-encrypted vault database; no copy content, clipboard payload, field type, or application context is stored. The metadata stays protected at rest by the active vault DEK, survives lock/unlock, and is never sent over Native Messaging.
+- **Privacy gate:** `trackItemUsage` (Settings -> General, default `true`) is checked synchronously in `usageTrackingService.ts`; when disabled, `recordItemUsage` buffers nothing and `flushUsage` writes nothing. The buffered flush is debounced 2s and also flushes before lock/quit, deduplicates repeats inside a 10s per-item window, and runs in one transaction with one `saveDatabase()`.
+- **Reset & audit:** `item:resetUsage` clears `last_used_at`/`use_count` for all items and records the metadata-only `usage_stats_reset` event. Renderer call sites use optional chaining so older/partial preload bridges cannot crash a copy flow.
+- **Dormant audit:** `detectDormantAccounts()` computes inactivity from `lastUsedAt ?? createdAt` for password/OTP items only; it adds no new secret exposure and leaves the A-F score unchanged.
+
+### Masked Secret Block (Shoulder-Surfing, Clipboard & Search-Index Leakage)
+
+- **Threat addressed:** Rich Text Notes may hold recovery codes, seeds, or backup phrases; plaintext notes were rendered readable at a glance, copyable by accidental selection, and indexed into search snippets.
+- **XSS-safe allow-list:** `sanitizeRichText.ts` explicitly allow-lists `data-secret="true"` only on `<span>` and removes the attribute from any other element or from any other value; existing tag/attribute/URL sanitization and XSS rejection remain intact.
+- **Blur-by-default & local reveal:** in read-only view mode (`secret-view-mode` + `editable={false}`) secret spans are blurred and unselectable. Clicking sets local React state only (never persisted to stored HTML, never written to the DB), shows a 1-click **Copy Secret** button, and auto re-masks after `SECRET_NOTE_CONFIG.AUTO_HIDE_MS` (15s) or on the next click. CSS edit-mode styling is scoped to `.rich-text-editor-wrapper:not(.secret-view-mode)` so read-only rendering cannot accidentally clear the blur.
+- **Secure copy:** copying a secret routes through `useSecureClipboard` -> `clipboardService` (OS concealment markers + auto-clear countdown) and never uses `navigator.clipboard`; the copied text excludes the button label and records item usage.
+- **Search exclusion:** `extractPlaintextFromNotes()` in `searchIndexService.ts` skips `data-secret="true"` nodes (including nested spans) before plaintext extraction, so secret text never enters the search index, snippets, or matched-field labels.
+
+### Cross-Vault Copy / Move (Re-Encryption, Ephemeral Target Access & Atomicity)
+
+- **Threat addressed:** the previous export-import workaround left temporary `.spm` files on disk and required manual multi-step handling; cross-vault transfer must not copy ciphertext across keys, leak target credentials, or partially apply on error.
+- **Fresh re-encryption:** target data is never byte-copied from the source. `executeCrossVaultTransfer` decrypts item fields transiently under the source DEK and re-encrypts passwords, notes (including `data-secret="true"` markup), TOTP secrets, custom fields, tags and password history with fresh IVs under the target DEK; attachments are re-encrypted under the target DEK when included. Source usage metadata is not carried to the target (`lastUsedAt = null`, `useCount = 0`).
+- **Ephemeral target access:** `inspectTransferTarget` validates target != active vault, applies target unlock throttling, verifies the target Master Password (and optional keyfile), unwraps the target DEK, and opens the target database in RAM via `openEphemeralDiskDatabase()`; the ephemeral DB handle is always closed and all DEK/plaintext buffers are wiped with `secureClear()` / `secureClearString()` in `finally`. Target Master Password/keyfile material is held only for the request (and React refs are wiped on close/submit/unmount) and is never logged or persisted.
+- **Atomicity & source safety:** the target database is written atomically; any failure rolls back the target changes and leaves the source untouched. Mode `copy` preserves source items; mode `move` moves source originals into the DEK-encrypted Trash (recoverable until Trash purge) only after the target write succeeds. `vault:inspectTransferTarget` / `vault:transferItems` enforce `targetVaultId !== activeVaultId`, item count 1-50, unique item IDs, and id boundaries. Audit events `items_transferred_out` / `items_transferred_in` contain only `transferredCount` and `transferMode`.
+- **UI:** `CrossVaultTransferModal` is a two-step flow (unlock target -> choose folder/mode/options) guarded by `ConfirmDialog`-style modal handling; secrets are not rendered in the DOM after unlock apart from the target folder metadata list.
+
+### v0.16.0 Invariant Verification
+
+Audit confirmed: schema migrates idempotently `v8 -> v9` (two additive `items` columns, one index, two setting defaults); zero new dependencies; Native Messaging Protocol v1 unchanged (`PROTOCOL_VERSION = 1`); `tests/unit/i18n/localeParity.test.ts` passes (100% EN/ID parity) and `tests/unit/security/vaultHardeningSecurity.test.ts` stays green; all transfer/secret/usage paths wipe transient plaintext with `secureClear()` / `secureClearString()` in `finally`; zero sensitive logging was added; secret note content is excluded from `searchIndexService` and never persisted in reveal state. Verified by unit suites (`usageTrackingService`, `passwordHealth` dormant accounts, `sanitizeRichText`, `searchIndexService`, `RichTextEditor.secret`, `crossVaultTransferService`, `localeParity`), integration suites `tests/integration/usageTrackingLifecycleFlow.test.ts` and `tests/integration/crossVaultTransferFlow.test.ts`, Playwright `tests/e2e/v16-usage-tracking-masked-notes-cross-vault.spec.ts`, full desktop quality gates (`typecheck`/`lint`/`format:check` 0 errors; 168 files / 2624 tests; E2E 87 passed / 1 skipped), and browser-extension tests/builds for Chrome, Firefox, and Edge (17 files / 304 tests).
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**

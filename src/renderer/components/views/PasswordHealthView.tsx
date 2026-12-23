@@ -361,6 +361,8 @@ export default function PasswordHealthView({
     entries: [],
   };
   const expiringTotal = expiringCredentials.expiredCount + expiringCredentials.expiringSoonCount;
+  // v0.16.0 Fase 1 (older main-process payloads may omit this field).
+  const dormantAccounts = report.dormantAccounts ?? [];
   const twoFactorCoverage = report.twoFactorCoverage ?? {
     totalLoginItems: 0,
     withTwoFactor: 0,
@@ -961,6 +963,43 @@ export default function PasswordHealthView({
                     }`}
                   >
                     {expiryBadgeLabel(entry, t)}
+                  </span>
+                  <Gobtn onClick={() => goToItem(entry.itemId)} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {dormantAccounts.length > 0 && (
+        <div className="notion-card p-4">
+          <h3 className="mb-1 text-sm font-medium text-surface-700 dark:text-surface-300">
+            {t('health.dormant.title')} ({dormantAccounts.length})
+          </h3>
+          <p className="mb-3 text-xs text-surface-400 dark:text-surface-500">
+            {t('health.dormant.description', { days: settings.dormantAccountDays })}
+          </p>
+          <div className="space-y-1">
+            {dormantAccounts.map((entry) => (
+              <div
+                key={entry.itemId}
+                className="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 hover:bg-surface-50 dark:hover:bg-surface-800/50"
+                onClick={() => goToItem(entry.itemId)}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-surface-900 dark:text-white">
+                    {entry.title}
+                  </div>
+                  <div className="truncate text-xs text-surface-400 dark:text-surface-500">
+                    {entry.username || entry.url || ''}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="shrink-0 rounded-full bg-surface-100 px-2 py-0.5 text-xs font-medium text-surface-600 dark:bg-surface-800 dark:text-surface-300">
+                    {entry.lastUsedAt === null
+                      ? t('health.dormant.neverUsed', { days: entry.daysInactive })
+                      : t('health.dormant.lastUsedDaysAgo', { days: entry.daysInactive })}
                   </span>
                   <Gobtn onClick={() => goToItem(entry.itemId)} />
                 </div>

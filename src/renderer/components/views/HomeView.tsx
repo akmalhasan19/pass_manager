@@ -150,7 +150,13 @@ export default function HomeView(): React.ReactElement {
   const allFolders = useMemo(() => flattenFolders(folders), [folders]);
 
   const recentItems = useMemo(
-    () => [...allItems].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6),
+    () =>
+      [...allItems]
+        .sort(
+          (a, b) =>
+            Math.max(b.lastUsedAt ?? 0, b.updatedAt) - Math.max(a.lastUsedAt ?? 0, a.updatedAt),
+        )
+        .slice(0, 6),
     [allItems],
   );
   const favoriteCards = useMemo(() => favorites.slice(0, 6), [favorites]);
@@ -202,7 +208,10 @@ export default function HomeView(): React.ReactElement {
       e.stopPropagation();
       if (!item.username) return;
       const copied = await copySecure(item.username, 'username');
-      if (copied) markCopied(`${item.id}:username`);
+      if (copied) {
+        markCopied(`${item.id}:username`);
+        void window.electron?.items?.recordUsage?.(item.id);
+      }
     },
     [copySecure, markCopied],
   );
@@ -216,7 +225,10 @@ export default function HomeView(): React.ReactElement {
         const result = await window.electron.otp.generate(item.id);
         if (!result.success || !result.data) return;
         const copied = await copySecure(result.data.code, 'otp');
-        if (copied) markCopied(`${item.id}:otp`);
+        if (copied) {
+          markCopied(`${item.id}:otp`);
+          void window.electron?.items?.recordUsage?.(item.id);
+        }
       } catch {
         // Silently ignore clipboard/OTP failures.
       }
@@ -567,7 +579,9 @@ export default function HomeView(): React.ReactElement {
                       </button>
                     )}
                     <span className="whitespace-nowrap text-[10px] text-surface-400">
-                      {formatDateShort(item.updatedAt)}
+                      {item.lastUsedAt && item.lastUsedAt >= item.updatedAt
+                        ? t('home.usedAgo', { date: formatDateShort(item.lastUsedAt) })
+                        : formatDateShort(item.updatedAt)}
                     </span>
                   </div>
                 </div>

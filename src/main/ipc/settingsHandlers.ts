@@ -5,6 +5,7 @@ import {
   CLIPBOARD_DEFAULTS,
   DEFAULT_AUTO_LOCK_TIME,
   PASSPHRASE_DEFAULTS,
+  USAGE_TRACKING_CONFIG,
 } from '../../shared/constants';
 import { updateAutoLockDuration } from '../services/autoLockService';
 import { isDatabaseOpen, getDatabase } from '../database/connection';
@@ -93,7 +94,14 @@ export function validateVaultHardeningSetting(key: string, value: string): strin
     case 'launchAtStartup':
     case 'defaultPassphraseCapitalize':
     case 'defaultPassphraseIncludeNumber':
+    case 'trackItemUsage':
       return value === 'true' || value === 'false' ? null : `Invalid boolean value for ${key}.`;
+    case 'dormantAccountDays': {
+      const parsedDays = Number.parseInt(value, 10);
+      return Number.isFinite(parsedDays) && parsedDays > 0
+        ? null
+        : 'Invalid dormant account threshold.';
+    }
     case 'autoBackupFrequency':
       return (AUTO_BACKUP_DEFAULTS.VALID_FREQUENCIES as readonly string[]).includes(value)
         ? null
@@ -133,6 +141,15 @@ export function normalizeVaultHardeningSetting(key: string, value: string): stri
   }
   if (key === 'defaultPassphraseWords') {
     return String(clampPassphraseWords(Number.parseInt(value, 10)));
+  }
+  if (key === 'dormantAccountDays') {
+    const parsed = Number.parseInt(value, 10);
+    return String(
+      Math.min(
+        USAGE_TRACKING_CONFIG.MAX_DORMANT_DAYS,
+        Math.max(USAGE_TRACKING_CONFIG.MIN_DORMANT_DAYS, Number.isFinite(parsed) ? parsed : 365),
+      ),
+    );
   }
   return value;
 }

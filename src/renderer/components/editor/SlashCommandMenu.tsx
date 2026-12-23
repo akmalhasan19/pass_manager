@@ -84,6 +84,33 @@ const COMMANDS: Command[] = [
     ),
     execute: (editor) => editor.chain().focus().toggleTaskList().run(),
   },
+  {
+    label: 'Secret Text',
+    description: 'Masked text hidden from search & shoulder-surfing (/secret)',
+    icon: (
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+      />
+    ),
+    execute: (editor) => {
+      // Apply the secret mark to the selection. With an empty cursor, insert
+      // a placeholder word carrying the mark and select it, so the user can
+      // immediately type over it with the real secret text.
+      if (editor.state.selection.empty) {
+        const from = editor.state.selection.from;
+        editor
+          .chain()
+          .focus()
+          .insertContent({ type: 'text', text: 'secret', marks: [{ type: 'secret' }] })
+          .setTextSelection({ from, to: from + 'secret'.length })
+          .run();
+      } else {
+        editor.chain().focus().toggleSecret().run();
+      }
+    },
+  },
 ];
 
 export default function SlashCommandMenu({

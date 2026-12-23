@@ -20,6 +20,7 @@ import { registerClipboardHandlers, cleanupClipboardHandlers } from './ipc/clipb
 import { registerExtensionHandlers } from './ipc/extensionHandlers';
 import { registerAuditHandlers } from './ipc/auditHandlers';
 import { clearPreUnlockAuditBuffer } from './services/auditLogService';
+import { flushAndClearUsageTracking } from './services/usageTrackingService';
 import {
   initializeQuickPicker,
   cleanupQuickPicker,
@@ -161,6 +162,8 @@ function createWindow(): void {
   // `quitAndInstall()` is never swallowed by the close-to-tray handler.
   setOnBeforeQuitAndInstall(() => {
     isQuitting = true;
+    // Persist buffered local usage stats before keys are wiped.
+    flushAndClearUsageTracking();
   });
   initAutoUpdater(win);
 }
@@ -337,6 +340,8 @@ if (!gotTheLock) {
   app.on('before-quit', () => {
     // Real quit: let the main window actually close (no tray minimize).
     isQuitting = true;
+    // Persist buffered local usage stats before keys are wiped.
+    flushAndClearUsageTracking();
     // SECURITY: Wipe plaintext temp/ leftovers before the process exits
     purgeTempDirectorySecurely();
     // Release the portable vault file watcher before exit.

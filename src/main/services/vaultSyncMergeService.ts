@@ -53,6 +53,8 @@ interface ItemRow {
   otpPeriod: number;
   otpDigits: number;
   otpAlgorithm: string;
+  lastUsedAt: number | null;
+  useCount: number;
 }
 
 interface CustomFieldRow {
@@ -167,11 +169,20 @@ function loadVaultSnapshot(db: SqlJsDatabase): VaultSnapshot {
     ? 'url_match_mode'
     : `'${DEFAULT_URL_MATCH_MODE}' AS url_match_mode`;
 
+  // Older disk databases (pre-v9) have no usage-tracking columns.
+  const itemColumns = new Set(
+    queryRows(db, 'PRAGMA table_info(items)').map((row) => asString(row.name)),
+  );
+  const usageColumnsExpr = `${
+    itemColumns.has('last_used_at') ? 'last_used_at' : 'NULL AS last_used_at'
+  }, ${itemColumns.has('use_count') ? 'use_count' : '0 AS use_count'}`;
+
   const items: ItemRow[] = queryRows(
     db,
     `SELECT id, folder_id, title, username, password_encrypted, password_updated_at,
             url, ${urlMatchColumnExpr}, notes_encrypted, emoji, cover_image, created_at, updated_at,
-            is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm
+            is_favorite, sort_order, otp_secret, otp_period, otp_digits, otp_algorithm,
+            ${usageColumnsExpr}
      FROM items`,
   ).map((row) => ({
     id: asString(row.id),
@@ -195,6 +206,8 @@ function loadVaultSnapshot(db: SqlJsDatabase): VaultSnapshot {
     otpPeriod: asNumber(row.otp_period, 30),
     otpDigits: asNumber(row.otp_digits, 6),
     otpAlgorithm: asString(row.otp_algorithm, 'SHA1'),
+    lastUsedAt: asNullableNumber(row.last_used_at),
+    useCount: asNumber(row.use_count),
   }));
 
   const fieldsByItem = new Map<string, CustomFieldRow[]>();
@@ -745,8 +758,8 @@ function insertItem(
     `INSERT INTO items
       (id, folder_id, title, username, password_encrypted, password_updated_at, url, url_match_mode,
        notes_encrypted, emoji, cover_image, created_at, updated_at, is_favorite, sort_order,
-       otp_secret, otp_period, otp_digits, otp_algorithm)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       otp_secret, otp_period, otp_digits, otp_algorithm, last_used_at, use_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       folderId,
@@ -767,6 +780,8 @@ function insertItem(
       source.otpPeriod,
       source.otpDigits,
       source.otpAlgorithm,
+      source.lastUsedAt,
+      source.useCount,
     ],
   );
 }
@@ -776,7 +791,8 @@ function updateItemFromRow(db: SqlJsDatabase, source: ItemRow, folderId: string 
     `UPDATE items SET
        folder_id = ?, title = ?, username = ?, password_encrypted = ?, password_updated_at = ?,
        url = ?, url_match_mode = ?, notes_encrypted = ?, emoji = ?, cover_image = ?, created_at = ?, updated_at = ?,
-       is_favorite = ?, sort_order = ?, otp_secret = ?, otp_period = ?, otp_digits = ?, otp_algorithm = ?
+       is_favorite = ?, sort_order = ?, otp_secret = ?, otp_period = ?, otp_digits = ?, otp_algorithm = ?,
+       last_used_at = ?, use_count = ?
      WHERE id = ?`,
     [
       folderId,
@@ -797,6 +813,8 @@ function updateItemFromRow(db: SqlJsDatabase, source: ItemRow, folderId: string 
       source.otpPeriod,
       source.otpDigits,
       source.otpAlgorithm,
+      source.lastUsedAt,
+      source.useCount,
       source.id,
     ],
   );
@@ -911,6 +929,32 @@ export function executeSmartMerge(
     const local = loadVaultSnapshot(activeDb);
     const disk = loadVaultSnapshot(ephemeral.database);
     const preview = computePreviewFromSnapshots(local, disk, dek, vaultId);
+
+    // Usage tracking (v0.16.0): merge counters with Math.max so neither side
+    // loses history, even for items otherwise identical on both sides.
+    {
+      const diskUsage = new Map(disk.items.map((item) => [item.id, item]));
+      for (const localItem of local.items) {
+        const diskItem = diskUsage.get(localItem.id);
+        if (!diskItem) continue;
+        const lastUsedAt =
+          localItem.lastUsedAt === null && diskItem.lastUsedAt === null
+            ? null
+            : Math.max(localItem.lastUsedAt ?? 0, diskItem.lastUsedAt ?? 0);
+        const useCount = Math.max(localItem.useCount, diskItem.useCount);
+        if (lastUsedAt !== localItem.lastUsedAt || useCount !== localItem.useCount) {
+          activeDb.run('UPDATE items SET last_used_at = ?, use_count = ? WHERE id = ?', [
+            lastUsedAt,
+            useCount,
+            localItem.id,
+          ]);
+        }
+        localItem.lastUsedAt = lastUsedAt;
+        localItem.useCount = useCount;
+        diskItem.lastUsedAt = lastUsedAt;
+        diskItem.useCount = useCount;
+      }
+    }
 
     const localItems = new Map(local.items.map((item) => [item.id, item]));
     const diskItems = new Map(disk.items.map((item) => [item.id, item]));

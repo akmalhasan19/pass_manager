@@ -183,6 +183,7 @@ export default function CustomFieldsSection({
           field.value,
           field.fieldType === 'hidden' ? 'password' : field.fieldType === 'url' ? 'url' : 'other',
         );
+        void window.electron?.items?.recordUsage?.(itemId);
       }}
       aria-label={t('passwordHistory.copy')}
     >

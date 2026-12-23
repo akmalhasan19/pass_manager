@@ -28,7 +28,7 @@ const ALLOWED_TAGS = [
   'span',
 ];
 
-const ALLOWED_ATTR = ['href', 'title', 'target', 'rel'];
+const ALLOWED_ATTR = ['href', 'title', 'target', 'rel', 'data-secret'];
 
 const SAFE_URI_REGEXP = /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.:_-]|$))/i;
 
@@ -83,6 +83,21 @@ function normalizeMalformedHTML(html: string): string {
   } catch {
     return html;
   }
+}
+
+/**
+ * Post-sanitization pass (v0.16.0 Fase 2): `data-secret` is allowed ONLY as
+ * `<span data-secret="true">`. It is removed from every other tag, and its
+ * value must be exactly `'true'` — any other value is dropped.
+ */
+function enforceSecretSpans(doc: Document): void {
+  doc.querySelectorAll('[data-secret]').forEach((el) => {
+    const isSpan = el.tagName.toLowerCase() === 'span';
+    const value = el.getAttribute('data-secret');
+    if (!isSpan || value !== 'true') {
+      el.removeAttribute('data-secret');
+    }
+  });
 }
 
 function stripExtensionArtifacts(doc: Document): void {
@@ -154,6 +169,7 @@ export function sanitizeRichText(html: string): string {
   const parser = new DOMParser();
   const doc = parser.parseFromString(clean, 'text/html');
   stripExtensionArtifacts(doc);
+  enforceSecretSpans(doc);
 
   return doc.body.innerHTML;
 }
@@ -277,6 +293,10 @@ export function sanitizeRichTextForPaste(html: string): string {
 
   stripExtensionArtifacts(doc);
   stripWordMarkup(doc);
+  // Pasted content must obey the same strict rule: only
+  // `<span data-secret="true">` survives; every other `data-*` attribute is
+  // already stripped by DOMPurify (`ALLOW_DATA_ATTR: false` + allowlist).
+  enforceSecretSpans(doc);
   stripInlineStyles(doc);
 
   return doc.body.innerHTML;

@@ -40,6 +40,7 @@ import { QUICK_PICKER_CUSTOM_FIELD_CONFIG } from '../../shared/constants';
 import { assertValidId } from '../../shared/sqlSafety';
 import { applyContentProtection, readLifecyclePreferences } from '../services/appLifecycleService';
 import { recordVaultActivity } from '../services/autoLockService';
+import { recordItemUsage } from '../services/usageTrackingService';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -131,14 +132,26 @@ function safeCustomFieldCounts(): Map<string, number> {
 }
 
 /**
- * Fase 3 (v0.10.0): order items for the initial overlay list — favorites
- * first, then most-recently-updated first. Caller slices as needed.
+ * Fase 3 (v0.10.0) / v0.16.0: order items for the initial overlay list —
+ * favorites first, then items that have been used (most recent first),
+ * then most-used, then most-recently-updated.
  */
-export function sortQuickPickerItems<T extends { isFavorite: boolean; updatedAt: number }>(
-  items: T[],
-): T[] {
+export function sortQuickPickerItems<
+  T extends {
+    isFavorite: boolean;
+    updatedAt: number;
+    lastUsedAt?: number | null;
+    useCount?: number;
+  },
+>(items: T[]): T[] {
   return [...items].sort((a, b) => {
     if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+    const aUsed = a.lastUsedAt ?? 0;
+    const bUsed = b.lastUsedAt ?? 0;
+    if (aUsed !== bUsed) return bUsed - aUsed;
+    const aCount = a.useCount ?? 0;
+    const bCount = b.useCount ?? 0;
+    if (aCount !== bCount) return bCount - aCount;
     return b.updatedAt - a.updatedAt;
   });
 }
@@ -725,6 +738,9 @@ export async function handleQuickPickerAction(
     }
 
     // Hide overlay after action
+    if (action !== 'open_url') {
+      recordItemUsage(item.id, 'quick_picker');
+    }
     hideQuickPicker();
     return actionResult;
   } catch (err) {

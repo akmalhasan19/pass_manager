@@ -8,6 +8,7 @@ import {
   isExpiryFieldCandidate,
   parseExpiryDate,
   detectExpiringCredentials,
+  detectDormantAccounts,
 } from '../../../src/main/crypto/passwordHealth';
 import type { Item } from '../../../src/shared/types';
 
@@ -37,6 +38,8 @@ function makeItem(
     otpPeriod: 30,
     otpDigits: 6,
     otpAlgorithm: 'SHA1',
+    lastUsedAt: null,
+    useCount: 0,
     ...overrides,
   };
 }
@@ -957,5 +960,94 @@ describe('analyzeHealth expiry integration (v0.9.0)', () => {
       expiringSoonCount: 0,
       entries: [],
     });
+  });
+});
+
+describe('detectDormantAccounts (v0.16.0)', () => {
+  const fixedNow = 2_000_000_000_000;
+  const fakePassword = new ArrayBuffer(32);
+
+  it('flags accounts inactive beyond the threshold using lastUsedAt ?? createdAt, longest first', () => {
+    const items = [
+      makeItem('used', 'Used Old', fixedNow - oneDayMs, {
+        passwordEncrypted: fakePassword,
+        lastUsedAt: fixedNow - 200 * oneDayMs,
+        createdAt: fixedNow - 500 * oneDayMs,
+      }),
+      makeItem('created', 'Created Old', fixedNow - oneDayMs, {
+        passwordEncrypted: fakePassword,
+        lastUsedAt: null,
+        createdAt: fixedNow - 400 * oneDayMs,
+      }),
+      makeItem('recent', 'Recent', fixedNow - oneDayMs, {
+        passwordEncrypted: fakePassword,
+        lastUsedAt: fixedNow - 10 * oneDayMs,
+        createdAt: fixedNow - 400 * oneDayMs,
+      }),
+    ];
+
+    const dormant = detectDormantAccounts(items, { dormantDays: 150, nowMs: fixedNow });
+    expect(dormant.map((entry) => entry.itemId)).toEqual(['created', 'used']);
+    expect(dormant[0].referenceTimestamp).toBe(fixedNow - 400 * oneDayMs);
+    expect(dormant[0].lastUsedAt).toBeNull();
+    expect(dormant[0].daysInactive).toBe(400);
+    expect(dormant[1].referenceTimestamp).toBe(fixedNow - 200 * oneDayMs);
+    expect(dormant[1].daysInactive).toBe(200);
+  });
+
+  it('excludes pure secure notes and includes OTP-only items', () => {
+    const items = [
+      makeItem('note', 'Secure Note', fixedNow - oneDayMs, {
+        passwordEncrypted: null,
+        otpSecretEncrypted: null,
+        createdAt: fixedNow - 800 * oneDayMs,
+      }),
+      makeItem('otp', 'OTP Only', fixedNow - oneDayMs, {
+        passwordEncrypted: null,
+        otpSecretEncrypted: new ArrayBuffer(16),
+        createdAt: fixedNow - 500 * oneDayMs,
+      }),
+    ];
+
+    const dormant = detectDormantAccounts(items, { dormantDays: 365, nowMs: fixedNow });
+    expect(dormant.map((entry) => entry.itemId)).toEqual(['otp']);
+  });
+
+  it('respects a custom threshold and the strict > boundary', () => {
+    const items = [
+      makeItem('exact', 'Exact Threshold', fixedNow - oneDayMs, {
+        passwordEncrypted: fakePassword,
+        createdAt: fixedNow - 90 * oneDayMs,
+      }),
+      makeItem('over', 'Over Threshold', fixedNow - oneDayMs, {
+        passwordEncrypted: fakePassword,
+        createdAt: fixedNow - 91 * oneDayMs,
+      }),
+    ];
+
+    const dormant = detectDormantAccounts(items, { dormantDays: 90, nowMs: fixedNow });
+    expect(dormant.map((entry) => entry.itemId)).toEqual(['over']);
+  });
+
+  it('is exposed through analyzeHealth without changing the A-F score', () => {
+    const recent = makeItem('a', 'Recent Login', fixedNow - oneDayMs, {
+      passwordEncrypted: fakePassword,
+      lastUsedAt: fixedNow - oneDayMs,
+    });
+    const dormantItem = makeItem('b', 'Dormant Login', fixedNow - oneDayMs, {
+      passwordEncrypted: fakePassword,
+      lastUsedAt: fixedNow - 400 * oneDayMs,
+    });
+    // Distinct strong passwords so reuse detection cannot affect the score.
+    const passwords = new Map([
+      ['a', strongPw],
+      ['b', 'pW4^tY8!bN3@cV6#hJ'],
+    ]);
+
+    const withRecentOnly = analyzeHealth([recent], passwords, { nowMs: fixedNow });
+    const withDormant = analyzeHealth([recent, dormantItem], passwords, { nowMs: fixedNow });
+
+    expect(withDormant.score).toBe(withRecentOnly.score);
+    expect(withDormant.dormantAccounts.map((entry) => entry.itemId)).toEqual(['b']);
   });
 });

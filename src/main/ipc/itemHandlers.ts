@@ -50,6 +50,8 @@ import { getMasterKey } from './authHandlers';
 import { encryptString, decryptString } from '../crypto/encryption';
 import { logger } from '../../shared/logger';
 import { upsertIndexedItem, removeIndexedItem } from '../services/searchIndexService';
+import { recordItemUsage, resetUsageHistory } from '../services/usageTrackingService';
+import { recordAuditEvent } from '../services/auditLogService';
 
 /**
  * Best-effort search-index sync after an item mutation. Index failures must
@@ -432,6 +434,8 @@ function decryptItem(item: Item, key: Buffer): ItemDecrypted {
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     passwordUpdatedAt: item.passwordUpdatedAt ?? null,
+    lastUsedAt: item.lastUsedAt ?? null,
+    useCount: item.useCount ?? 0,
     isFavorite: item.isFavorite,
     sortOrder: item.sortOrder,
     otp,
@@ -1691,6 +1695,44 @@ export function registerItemHandlers(): void {
       const data = { ...restored, tags: tags.length > 0 ? tags : undefined };
 
       return { success: true, data };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_RECORD_USAGE, (_event, payload: { itemId: string }) => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+      const itemId = payload?.itemId;
+      assertValidId(itemId, 'item');
+      recordItemUsage(itemId, 'desktop');
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_RESET_USAGE, () => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+      resetUsageHistory();
+      recordAuditEvent({
+        eventType: 'usage_stats_reset',
+        severity: 'info',
+        source: 'desktop',
+      });
+      saveDatabase();
+      return { success: true };
     } catch (error) {
       return {
         success: false,

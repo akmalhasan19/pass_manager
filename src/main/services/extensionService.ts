@@ -67,6 +67,7 @@ import { logger } from '../../shared/logger';
 import { writeToClipboard } from './clipboardService';
 import { recordVaultActivity } from './autoLockService';
 import { recordAuditEvent } from './auditLogService';
+import { recordItemUsage } from './usageTrackingService';
 import { focusMainWindow, getMainWindow } from '../quickPicker/quickPickerManager';
 import type { AppNavigateEvent } from '../../shared/types';
 
@@ -876,6 +877,7 @@ function handleGetCardDetails(
         source: 'extension',
         metadata: auditDomain ? { domain: auditDomain } : null,
       });
+      recordItemUsage(item.id, 'extension');
 
       return {
         requestId: request.requestId,
@@ -976,6 +978,7 @@ function handleGetCredentials(
       source: 'extension',
       metadata: auditDomain ? { domain: auditDomain } : null,
     });
+    recordItemUsage(item.id, 'extension');
 
     return {
       requestId: request.requestId,
@@ -1236,6 +1239,7 @@ function handleCopyToClipboard(
       field: request.field,
       clearAfterSeconds: copyResult.clearAfterSeconds,
     });
+    recordItemUsage(item.id, 'extension');
 
     return {
       requestId: request.requestId,

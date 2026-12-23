@@ -401,3 +401,35 @@ export const CARD_AUTOFILL_CONFIG = {
 
 /** Key `settings` untuk cache status HIBP breach yang tersimpan terenkripsi di SPDB. */
 export const HIBP_CACHE_KEY = 'hibp_breach_cache_v1';
+
+// ---------------------------------------------------------------------------
+// Local Usage Tracking, Masked Secret Notes & Cross-Vault Transfer (v0.16.0)
+// ---------------------------------------------------------------------------
+
+/** Konfigurasi pelacakan pemakaian lokal item (v0.16.0 Fase 1). */
+export const USAGE_TRACKING_CONFIG = {
+  DEFAULT_ENABLED: true,
+  DEFAULT_DORMANT_DAYS: 365,
+  MIN_DORMANT_DAYS: 90,
+  MAX_DORMANT_DAYS: 1825,
+  /** Debounce flush penulisan DB (ms) agar autofill/copy beruntun tidak menulis disk berulang. */
+  FLUSH_DEBOUNCE_MS: 2000,
+  /** Jendela dedup per item (ms) agar copy username + copy password dalam 1 login hanya dihitung 1 pemakaian. */
+  DEDUP_WINDOW_MS: 10_000,
+} as const;
+
+/** Konfigurasi masked secret block pada Rich Text Notes (v0.16.0 Fase 2). */
+export const SECRET_NOTE_CONFIG = {
+  /** Atribut HTML yang diizinkan secara ketat untuk teks ter-mask di TipTap Notes. */
+  DATA_ATTR: 'data-secret',
+  DATA_VALUE: 'true',
+  /** Durasi auto-re-mask (ms) setelah pengguna mengklik reveal pada span secret. */
+  AUTO_HIDE_MS: 15_000,
+} as const;
+
+/** Konfigurasi copy/move item antar vault secara langsung (v0.16.0 Fase 3). */
+export const CROSS_VAULT_TRANSFER_CONFIG = {
+  MIN_ITEMS: 1,
+  MAX_ITEMS: 50,
+  DEFAULT_TARGET_FOLDER_NAME: 'Transferred Items',
+} as const;

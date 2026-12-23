@@ -58,6 +58,9 @@ export interface IndexedItemDoc {
   url: string;
   emoji: string | null;
   isFavorite: boolean;
+  /** Local usage tracking (v0.16.0): used only as a light ranking tie-breaker. */
+  lastUsedAt: number | null;
+  useCount: number;
   /** Metadata-only presence flags (never read/decrypt secret values). */
   hasPassword: boolean;
   hasOtp: boolean;
@@ -124,13 +127,30 @@ const searchIndex = new Map<string, IndexedItemDoc>();
 // Notes plaintext extraction (Sub-Task 5.1.1)
 // ---------------------------------------------------------------------------
 
+/** True when a ProseMirror text node carries the `secret` mark (v0.16.0). */
+function hasSecretMark(node: Record<string, unknown>): boolean {
+  const marks = node.marks;
+  if (!Array.isArray(marks)) {
+    return false;
+  }
+  return marks.some(
+    (mark) =>
+      mark !== null &&
+      typeof mark === 'object' &&
+      (mark as Record<string, unknown>).type === 'secret',
+  );
+}
+
 function collectProseMirrorText(node: unknown, parts: string[]): void {
   if (!node || typeof node !== 'object') {
     return;
   }
   const record = node as Record<string, unknown>;
   if (record.type === 'text' && typeof record.text === 'string') {
-    parts.push(record.text);
+    // SECURITY (v0.16.0 Fase 2): masked secret text must never be indexed.
+    if (!hasSecretMark(record)) {
+      parts.push(record.text);
+    }
   }
   const content = record.content;
   if (Array.isArray(content)) {
@@ -191,9 +211,25 @@ export function extractPlaintextFromNotes(rawNotes: string): string {
   }
 
   if (extracted.trim().length === 0) {
+    // SECURITY (v0.16.0 Fase 2): remove masked secret spans BEFORE tag
+    // stripping so their text never enters the index (or match snippets).
+    // The tempered pattern only matches a secret span whose content holds
+    // NO nested `<span`, i.e. the innermost secret span; looping until
+    // convergence then peels nested secret spans from the inside out —
+    // a naive non-greedy match would stop at the first inner `</span>`
+    // and leak the outer span's remaining text (e.g. its tail).
+    let withoutSecrets = trimmed;
+    const secretSpanRe =
+      /<span\b[^>]*\bdata-secret\s*=\s*["']?true["']?[^>]*>(?:(?!<span\b)[\s\S])*?<\/span\s*>/gi;
+    let previous: string;
+    do {
+      previous = withoutSecrets;
+      withoutSecrets = withoutSecrets.replace(secretSpanRe, ' ');
+    } while (withoutSecrets !== previous);
+
     // HTML (or plain text): strip tags first, then decode entities so
     // encoded markup like &lt;div&gt; stays literal text.
-    extracted = decodeHtmlEntities(trimmed.replace(/<[^>]+>/g, ' '));
+    extracted = decodeHtmlEntities(withoutSecrets.replace(/<[^>]+>/g, ' '));
   }
 
   const normalized = extracted.replace(/\s+/g, ' ').trim();
@@ -278,6 +314,8 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
     url,
     emoji: item.emoji ?? null,
     isFavorite: item.isFavorite,
+    lastUsedAt: item.lastUsedAt ?? null,
+    useCount: item.useCount ?? 0,
     hasPassword: Boolean(item.passwordEncrypted),
     hasOtp: Boolean(item.otpSecretEncrypted),
     tags,
@@ -338,6 +376,37 @@ export function upsertIndexedItem(itemId: string, dek: Buffer): void {
     return;
   }
   searchIndex.set(itemId, buildIndexedDoc(item, dek));
+}
+
+/**
+ * Updates usage counters of an indexed item in place (no rebuild, no decrypt).
+ * No-op when the item is not indexed.
+ */
+export function updateIndexedItemUsage(
+  itemId: string,
+  lastUsedAt: number,
+  incrementBy: number,
+): void {
+  const doc = searchIndex.get(itemId);
+  if (!doc) return;
+  doc.lastUsedAt = Math.max(doc.lastUsedAt ?? 0, lastUsedAt);
+  doc.useCount += incrementBy;
+}
+
+/** Resets usage counters on every indexed item (after "Reset Usage History"). */
+export function resetIndexedUsage(): void {
+  for (const doc of searchIndex.values()) {
+    doc.lastUsedAt = null;
+    doc.useCount = 0;
+  }
+}
+
+/** Light ranking tie-breaker (+0..+5 points) derived from local usage. */
+function usageBoost(doc: IndexedItemDoc): number {
+  if (!doc.lastUsedAt && doc.useCount <= 0) return 0;
+  const recency = doc.lastUsedAt ? 2 : 0;
+  const frequency = Math.min(3, Math.floor(Math.log2(doc.useCount + 1)));
+  return Math.min(5, recency + frequency);
 }
 
 /** Removes one item from the index (e.g. after ITEM_DELETE). */
@@ -674,7 +743,7 @@ export function querySearchIndex(
     }
 
     const isFavoriteBoost = doc.isFavorite ? 5 : 0;
-    scored.push({ doc, primary, score: totalScore + isFavoriteBoost });
+    scored.push({ doc, primary, score: totalScore + isFavoriteBoost + usageBoost(doc) });
   }
 
   scored.sort((a, b) => {

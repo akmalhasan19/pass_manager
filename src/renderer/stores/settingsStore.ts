@@ -4,6 +4,7 @@ import {
   AUTO_BACKUP_DEFAULTS,
   CLIPBOARD_DEFAULTS,
   PASSPHRASE_DEFAULTS,
+  USAGE_TRACKING_CONFIG,
 } from '../../shared/constants';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -37,6 +38,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultPassphraseSeparator: PASSPHRASE_DEFAULTS.DEFAULT_SEPARATOR,
   defaultPassphraseCapitalize: PASSPHRASE_DEFAULTS.DEFAULT_CAPITALIZE,
   defaultPassphraseIncludeNumber: PASSPHRASE_DEFAULTS.DEFAULT_INCLUDE_NUMBER,
+  trackItemUsage: USAGE_TRACKING_CONFIG.DEFAULT_ENABLED,
+  dormantAccountDays: USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS,
 };
 
 type SettingKey = keyof AppSettings;
@@ -112,6 +115,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
             )
               ? separator
               : PASSPHRASE_DEFAULTS.DEFAULT_SEPARATOR;
+          }
+          if (key === 'dormantAccountDays') {
+            const days = Number(target[key]);
+            target[key] = Number.isFinite(days)
+              ? Math.min(
+                  USAGE_TRACKING_CONFIG.MAX_DORMANT_DAYS,
+                  Math.max(USAGE_TRACKING_CONFIG.MIN_DORMANT_DAYS, Math.trunc(days)),
+                )
+              : USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS;
           }
         }
       }

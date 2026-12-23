@@ -701,3 +701,65 @@ describe('Extreme long text (100KB+) protection', () => {
     expect(result).toContain('deep');
   });
 });
+
+describe('masked secret span allow-list (v0.16.0)', () => {
+  it('preserves <span data-secret="true"> and its text', () => {
+    const result = sanitizeRichText(
+      '<p>Public <span data-secret="true" class="notion-secret-span">hunter2</span></p>',
+    );
+    expect(result).toContain('data-secret="true"');
+    expect(result).toContain('hunter2');
+    expect(result).toMatch(/<span[^>]*data-secret="true"[^>]*>hunter2<\/span>/);
+  });
+
+  it('removes data-secret from every tag other than <span>', () => {
+    const result = sanitizeRichText(
+      '<p data-secret="true">para</p><div data-secret="true">div</div><a href="https://example.com" data-secret="true">link</a>',
+    );
+    expect(result).not.toContain('data-secret');
+    expect(result).toContain('para');
+    expect(result).toContain('div');
+    expect(result).toContain('link');
+  });
+
+  it('requires the exact value "true" on <span> (any other value is dropped)', () => {
+    const result = sanitizeRichText(
+      '<span data-secret="false">a</span><span data-secret="1">b</span><span data-secret="TRUE">c</span><span data-secret="">d</span>',
+    );
+    expect(result).not.toContain('data-secret');
+    expect(result).toContain('a');
+    expect(result).toContain('d');
+  });
+
+  it('strips arbitrary data-* attributes and event handlers (XSS)', () => {
+    const result = sanitizeRichText(
+      '<p data-evil="1" data-gr-id="x">safe</p><span data-secret="true" onclick="alert(1)" data-x="y">secret</span>',
+    );
+    expect(result).not.toContain('data-evil');
+    expect(result).not.toContain('data-x');
+    expect(result).not.toContain('onclick');
+    expect(result).toContain('data-secret="true"');
+    expect(result).toContain('safe');
+  });
+
+  it('drops dangerous nested elements inside a secret span', () => {
+    const result = sanitizeRichText(
+      '<span data-secret="true"><img src="x" onerror="alert(1)"><script>alert(1)</script>topsecret</span>',
+    );
+    expect(result).not.toContain('<img');
+    expect(result).not.toContain('<script');
+    expect(result).not.toContain('onerror');
+    expect(result).toContain('topsecret');
+  });
+
+  it('paste sanitizer keeps only <span data-secret="true"> and strips illegal secret attributes', () => {
+    const result = sanitizeRichTextForPaste(
+      '<p data-secret="true">pasted</p><span data-secret="true" style="color:red" class="evil">ok</span><span data-secret="yes">nope</span>',
+    );
+    expect(result).not.toContain('style=');
+    expect(result).not.toContain('class="evil"');
+    expect(result).toContain('<span data-secret="true">ok</span>');
+    expect(result).not.toMatch(/<p[^>]*data-secret/);
+    expect(result).not.toContain('data-secret="yes"');
+  });
+});

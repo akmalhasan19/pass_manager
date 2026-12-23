@@ -49,6 +49,10 @@ const ALLOWED_METADATA_KEYS = [
   'restoreMode',
   'itemId',
   'mergedCount',
+  'transferredCount',
+  'transferMode',
+  'targetVaultId',
+  'sourceVaultId',
 ] as const;
 
 const MAX_METADATA_STRING_LENGTH = 128;
@@ -103,7 +107,23 @@ const DEFAULT_SUMMARIES: Record<SecurityAuditEventType, string> = {
   extension_card_read: 'Card details read by browser extension',
   hibp_breach_check_completed: 'Breached password check completed',
   items_merged: 'Duplicate items merged',
+  items_transferred_out: 'Items transferred to another vault',
+  items_transferred_in: 'Items transferred from another vault',
+  usage_stats_reset: 'Usage statistics reset',
   audit_log_cleared: 'Audit log cleared',
+};
+
+/**
+ * Default severity per event type (v0.16.0). Callers may pass an explicit
+ * severity; this map supplies the documented default (`info`) for the
+ * cross-vault transfer and usage-reset events when none is valid.
+ */
+export const DEFAULT_AUDIT_EVENT_SEVERITIES: Partial<
+  Record<SecurityAuditEventType, AuditEventSeverity>
+> = {
+  items_transferred_out: 'info',
+  items_transferred_in: 'info',
+  usage_stats_reset: 'info',
 };
 
 export interface RecordAuditEventInput {
@@ -194,11 +214,17 @@ export function sanitizeAuditMetadata(
 }
 
 function buildSanitizedEvent(input: RecordAuditEventInput): SanitizedEventFields | null {
+  const severity: AuditEventSeverity | undefined =
+    input && typeof input === 'object' && isValidAuditSeverity(input.severity)
+      ? input.severity
+      : input && typeof input === 'object' && isValidAuditEventType(input.eventType)
+        ? DEFAULT_AUDIT_EVENT_SEVERITIES[input.eventType]
+        : undefined;
   if (
     !input ||
     typeof input !== 'object' ||
     !isValidAuditEventType(input.eventType) ||
-    !isValidAuditSeverity(input.severity) ||
+    !severity ||
     !isValidAuditSource(input.source)
   ) {
     logger.warn('Audit event rejected: invalid event descriptor', {
@@ -215,7 +241,7 @@ function buildSanitizedEvent(input: RecordAuditEventInput): SanitizedEventFields
 
   return {
     eventType: input.eventType,
-    severity: input.severity,
+    severity,
     source: input.source,
     summary,
     metadata: sanitizeAuditMetadata(input.metadata),

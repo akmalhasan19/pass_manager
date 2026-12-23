@@ -111,3 +111,37 @@
     @apply h-full rounded-full transition-all duration-500 ease-out;
   }
 }
+
+/* Masked secret spans (v0.16.0 Fase 2) — view mode: blurred & unselectable
+   so secrets cannot be read at a glance or copied by accidental selection. */
+.notion-secret-span {
+  filter: blur(5px);
+  user-select: none;
+  cursor: pointer;
+  border-radius: 0.25rem;
+  padding: 0 0.125rem;
+}
+
+/* Revealed state (local React state only — never persisted to stored HTML). */
+.notion-secret-span.is-revealed {
+  filter: none;
+  user-select: text;
+}
+
+/* Edit mode: clearly visible with a soft dashed outline while typing.
+   Scoped to editable wrappers so the read-only view (which also renders
+   ProseMirror) keeps the blur-by-default masking. */
+.rich-text-editor-wrapper:not(.secret-view-mode) .ProseMirror .notion-secret-span {
+  filter: none;
+  user-select: text;
+  border: 1px dashed theme('colors.amber.400', #fbbf24);
+  background-color: theme('colors.amber.50', #fffbeb);
+  border-radius: 0.25rem;
+  padding: 0 0.125rem;
+  cursor: text;
+}
+
+.dark .rich-text-editor-wrapper:not(.secret-view-mode) .ProseMirror .notion-secret-span {
+  background-color: theme('colors.amber.900', #78350f);
+  border-color: theme('colors.amber.500', #f59e0b);
+}

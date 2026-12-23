@@ -263,6 +263,39 @@ export class ItemRepository {
     return this.getById(id);
   }
 
+  /**
+   * Increment usage counters for many items in one pass (local usage tracking).
+   * Does NOT touch `updated_at`. Caller owns the transaction and `saveDatabase()`.
+   * @returns the number of rows updated.
+   */
+  batchIncrementUsage(
+    entries: Array<{ itemId: string; count: number; lastUsedAt: number }>,
+  ): number {
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+    let updated = 0;
+    for (const entry of entries) {
+      assertValidId(entry.itemId, 'item');
+      const count = Math.max(1, Math.floor(entry.count));
+      db.run(
+        `UPDATE items
+         SET use_count = COALESCE(use_count, 0) + ?,
+             last_used_at = MAX(COALESCE(last_used_at, 0), ?)
+         WHERE id = ?`,
+        [count, entry.lastUsedAt, entry.itemId],
+      );
+      updated += db.getRowsModified();
+    }
+    return updated;
+  }
+
+  /** Reset all local usage history. Does NOT touch `updated_at`. */
+  resetAllUsage(): void {
+    const db = getDatabase();
+    if (!db) throw new Error('Database not open');
+    db.run('UPDATE items SET last_used_at = NULL, use_count = 0');
+  }
+
   getFavorites(): Item[] {
     const db = getDatabase();
     if (!db) throw new Error('Database not open');
@@ -424,6 +457,8 @@ export class ItemRepository {
       createdAt: row.created_at as number,
       updatedAt: row.updated_at as number,
       passwordUpdatedAt: (row.password_updated_at as number) ?? null,
+      lastUsedAt: (row.last_used_at as number) ?? null,
+      useCount: (row.use_count as number) ?? 0,
       isFavorite: (row.is_favorite as number) === 1,
       sortOrder: (row.sort_order as number) ?? 0,
       otp: null, // Decrypted by IPC handler

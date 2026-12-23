@@ -153,7 +153,8 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
 |----------|----------|-------------|
 | **Auth** | `auth:init`, `auth:unlock`, `auth:lock`, `auth:change-password`, `auth:check` | `authHandlers.ts` |
 | **Folders** | `folder:getTree`, `folder:create`, `folder:update`, `folder:move`, `folder:delete`, `folder:restore` | `folderHandlers.ts` |
-| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory`, `item:move` (v6), `item:getFavorites` (v6) | `itemHandlers.ts` |
+| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory`, `item:move` (v6), `item:getFavorites` (v6), `item:recordUsage` / `item:resetUsage` (v0.16.0) | `itemHandlers.ts` |
+| **Vault Transfer** | `vault:inspectTransferTarget`, `vault:transferItems` (v0.16.0) | `vaultHandlers.ts` |
 | **Search** | `item:search`, `item:searchByTag` | `searchHandlers.ts` |
 | **Tags** | `tag:getAll`, `tag:create`, `tag:attach`, `tag:detach`, `tag:delete`, `tag:getAllWithCounts` (v6) | (via itemHandlers) |
 | **Files** | `file:getByItem`, `file:attach`, `file:download`, `file:delete`, `file:preview` (v6, RAM-only), `file:saveAs` (v6) | `fileHandlers.ts` |
@@ -189,14 +190,19 @@ Custom fields have no dedicated channels: they are carried in the
 
 ## Database Schema
 
-Current schema version: **v8** (tracked in `settings.schema_version`).
+Current schema version: **v9** (tracked in `settings.schema_version`).
 v5 added auto-backup/deep-search setting defaults; v6 adds eight setting
 defaults for background lifecycle and the generator (no table structure
 changes); v7 adds the encrypted metadata-only `security_audit_log` table
 and its two indexes; v8 adds the single additive column
 `items.url_match_mode TEXT NOT NULL DEFAULT 'base_domain'` (CHECK over
 `'base_domain' | 'host' | 'host_port' | 'exact' | 'never'`, idempotent
-`ALTER TABLE` guarded by `PRAGMA table_info`) for per-item URL match rules:
+`ALTER TABLE` guarded by `PRAGMA table_info`) for per-item URL match rules;
+v9 adds the local usage-tracking columns `items.last_used_at INTEGER` and
+`items.use_count INTEGER NOT NULL DEFAULT 0`, the index
+`idx_items_last_used(last_used_at DESC)`, and the setting defaults
+`trackItemUsage = 'true'` and `dormantAccountDays = '365'` (all idempotent,
+guarded by `PRAGMA table_info` / `IF NOT EXISTS` / `INSERT OR IGNORE`):
 
 ```
 closeToTray=true, startMinimized=false, launchAtStartup=false,
@@ -234,7 +240,10 @@ items ─────────────┐
   notes_encrypted (BLOB)
   emoji, cover_image
   is_favorite, sort_order
+  last_used_at (v9: last local usage timestamp, NULL if never used)
+  use_count (v9: local usage counter, NOT NULL DEFAULT 0)
   created_at, updated_at
+  + idx_items_last_used (v9: last_used_at DESC)
   (OTP columns from v2/v3: otp_secret encrypted, otp_period,
    otp_digits, otp_algorithm)
 
@@ -823,6 +832,26 @@ Detailed design and rationale: [DESIGN-CONCEALED-CLIPBOARD-URL-MATCHING-DUPLICAT
 - `executeDuplicateMerge()` runs in **one SQLite transaction**: the chosen password wins and differing passwords plus the duplicates' history are archived into `item_password_history` (dedup by plaintext hash, capped at 20); TOTP is carried over with a fresh IV via `encryptString`; notes follow `keep_primary` / `append_others`; tags are unioned; custom fields are unioned deduped by `lowercase(label) + fieldType + SHA-256(value)` with differing duplicate URLs added as `Alternate URL` fields; attachments are re-parented (`FileAttachmentRepository.reparentItemAttachments`, a plain `UPDATE attachments SET item_id`) **before** duplicates are soft-deleted (DEK-encrypted) into `trash`; favorite status is preserved on request. Any error rolls the whole merge back.
 - `healthHandlers.ts` persists (`saveDatabase()`), refreshes the in-memory search index (upsert primary, remove duplicates), records vault activity, lazily prunes stale HIBP cache entries, and writes the `items_merged` audit event. `PasswordHealthView` shows a **Merge** button per duplicate-login group opening `DuplicateMergeModal` (side-by-side cards, keep-primary radios, differing-password selector, merge options), then reloads the health report and item/folder state.
 
+## Local Usage Tracking, Masked Secret Notes & Cross-Vault Transfer (v0.16.0)
+
+Detailed design and rationale: [DESIGN-USAGE-TRACKING-MASKED-NOTES-CROSS-VAULT-TRANSFER.md](DESIGN-USAGE-TRACKING-MASKED-NOTES-CROSS-VAULT-TRANSFER.md).
+
+### Local Usage Tracking (`usageTrackingService.ts`, schema v9)
+
+- `USAGE_TRACKING_CONFIG` defines `DEFAULT_ENABLED = true`, `DEFAULT_DORMANT_DAYS = 365` (range 90-1825), `FLUSH_DEBOUNCE_MS = 2000`, and `DEDUP_WINDOW_MS = 10000`. `recordItemUsage(itemId, source)` buffers per-item increments in RAM, deduplicates repeats inside the 10s window (updating only `last_used_at`), and `flushUsage()` writes pending rows in one SQLite transaction with a single `saveDatabase()` (also invoked before lock/quit). `trackItemUsage` off is a hard privacy gate: no buffered rows are recorded or flushed. `resetItemUsage()` clears `last_used_at = NULL, use_count = 0` and records the `usage_stats_reset` audit event. New IPC: `item:recordUsage`, `item:resetUsage` (`window.electron.items.recordUsage` / `resetUsage`).
+- Renderer copy paths (`ItemDetailView`, `HomeView`, `OtpWidget`, `CustomFieldsSection`, secret note copy) call `recordUsage` (guarded optional chaining), and Main records internally on extension credential/card reads and Quick Copy. Home "Recently Updated", Quick Picker and Quick Find order by `lastUsedAt`/`useCount`. `detectDormantAccounts(items, { dormantDays, nowMs })` in `src/main/crypto/passwordHealth.ts` evaluates only items with a password or OTP secret (plain secure notes excluded), uses `lastUsedAt ?? createdAt` as reference, sorts oldest-inactive first, and does not alter the A-F score formula. `HealthReport.dormantAccounts` feeds the Dormant Accounts section of `PasswordHealthView`; `SettingsView` General exposes the tracking toggle, dormant threshold selector and `ConfirmDialog`-guarded usage reset.
+
+### Masked Secret Block (`SecretMark.ts`, `sanitizeRichText.ts`, `searchIndexService.ts`)
+
+- TipTap mark `secret` (`parseHTML: span[data-secret="true"]`, `renderHTML: <span data-secret="true" class="notion-secret-span">`) is toggled by toolbar/bubble buttons, `/secret` in `SlashCommandMenu`, or `Mod-Shift-S` inside the editor. `sanitizeRichText.ts` keeps `data-secret` strictly allow-listed to `<span data-secret="true">` only (removed from any other element/value) while preserving XSS rejection.
+- View-mode rendering passes `editable={false}` with the `secret-view-mode` wrapper; `notion-theme.css` blurs `.notion-secret-span` by default, clears blur only for `.is-revealed`, and scopes edit-mode outline styling to `.rich-text-editor-wrapper:not(.secret-view-mode)`. Clicking reveals locally, shows a 1-click **Copy Secret** button routed through `useSecureClipboard` -> `clipboardService` (concealment + auto-clear, no `navigator.clipboard`), records usage via `onSecretCopied`/`recordUsage`, and re-masks after `SECRET_NOTE_CONFIG.AUTO_HIDE_MS` (15s) or the next click; reveal state is local React state only. `extractPlaintextFromNotes()` in `searchIndexService.ts` skips secret nodes (including nested spans), so secret text never enters the search index or snippets.
+
+### Cross-Vault Copy / Move (`crossVaultTransferService.ts`, `CrossVaultTransferModal.tsx`)
+
+- IPC `vault:inspectTransferTarget` / `vault:transferItems` (`window.electron.vaults.inspectTransferTarget` / `transferItems`). `inspectTransferTarget` validates target != active vault, enforces target unlock throttling, unwraps the target DEK (optional target keyfile), opens the target database ephemerally with `openEphemeralDiskDatabase()`, and returns the folder list; the ephemeral DB and DEK are closed/wiped in `finally`.
+- `executeCrossVaultTransfer` validates 1-50 unique items, re-encrypts passwords, notes (including `data-secret="true"` markup), TOTP secrets, custom fields, tags and password history with fresh IVs under the target DEK, optionally copies attachments, writes the target DB atomically with rollback on failure, resets `lastUsedAt = null` / `useCount = 0` in the target, and on `move` soft-deletes source originals into the DEK-encrypted Trash. Target folder defaults to `Transferred Items` when none is selected. Metadata-only audit events `items_transferred_out` / `items_transferred_in` carry `transferredCount` and `transferMode`. All transient plaintext/buffers are wiped with `secureClear()` / `secureClearString()` in `finally`.
+- UI: `CrossVaultTransferModal` (step 1 target vault + master password/keyfile + throttle retry; step 2 mode copy/move, target folder, include attachments/password history, result notice) opened from `ItemDetailView` (**Copy / Move to Vault...**) and `BulkActionBar`; `vault.transfer.*` keys exist symmetrically in EN/ID.
+
 ## Build Pipeline
 
 ```
@@ -869,6 +898,7 @@ tests/
 │   ├── v13-pairing-health-cards # Extension pairing, HIBP cache, credit-card autofill
 │   ├── v14-command-palette-snapshot-restore # Command palette, inline quick-copy, Settings snapshot verify/restore/delete
 │   └── v15-concealed-clipboard-url-match-duplicate-merge # Concealed clipboard toggle, URL match mode, duplicate merge flow
+│   └── v16-usage-tracking-masked-notes-cross-vault # Usage tracking settings/reset, masked secret notes reveal/copy/search exclusion, cross-vault copy/move + vault switch
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation

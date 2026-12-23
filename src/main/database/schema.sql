@@ -39,11 +39,16 @@ CREATE TABLE IF NOT EXISTS items (
     otp_secret BLOB,
     otp_period INTEGER DEFAULT 30,
     otp_digits INTEGER DEFAULT 6,
-    otp_algorithm TEXT DEFAULT 'SHA1'
+    otp_algorithm TEXT DEFAULT 'SHA1',
+    last_used_at INTEGER,
+    use_count INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_items_folder ON items(folder_id);
 CREATE INDEX IF NOT EXISTS idx_items_favorite ON items(is_favorite);
+-- idx_items_last_used is created by the v8 -> v9 migration AFTER the additive
+-- last_used_at column exists, so legacy databases (schema_version 0 with an
+-- old items table) are not broken by schema.sql before the ALTER TABLE runs.
 
 -- Password History (encrypted previous passwords per item)
 CREATE TABLE IF NOT EXISTS item_password_history (
@@ -162,6 +167,8 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseWords', '5
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseSeparator', '-');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseCapitalize', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '8');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('trackItemUsage', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('dormantAccountDays', '365');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '9');
 
 

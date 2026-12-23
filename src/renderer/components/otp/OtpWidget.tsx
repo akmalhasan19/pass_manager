@@ -198,13 +198,14 @@ export default function OtpWidget({ itemId, config }: OtpWidgetProps): React.Rea
     // SECURITY: copy via the secure clipboard service (auto-clear enforced).
     const copied = await copySecure(code, 'otp');
     if (!copied) return;
+    void window.electron?.items?.recordUsage?.(itemId);
     setIsCopied(true);
     if (isPrivacyMode) {
       setShowCopyWarning(true);
       setTimeout(() => setShowCopyWarning(false), 5000);
     }
     setTimeout(() => setIsCopied(false), 2000);
-  }, [code, copySecure, isPrivacyMode]);
+  }, [code, copySecure, isPrivacyMode, itemId]);
 
   if (error) {
     return (

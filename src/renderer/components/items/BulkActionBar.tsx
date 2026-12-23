@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import MoveItemModal from './MoveItemModal';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import ExportDialog from '../import-export/ExportDialog';
+import CrossVaultTransferModal from '../vault/CrossVaultTransferModal';
 import { useItemStore } from '../../stores/itemStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useToast } from '../../hooks/useToast';
@@ -37,6 +38,9 @@ export default function BulkActionBar({
   const bulkDetachTag = useItemStore((state) => state.bulkDetachTag);
   const bulkToggleFavorite = useItemStore((state) => state.bulkToggleFavorite);
   const activeVaultName = useAuthStore((state) => state.activeVaultName);
+  const vaults = useAuthStore((state) => state.vaults);
+  const loadItems = useItemStore((state) => state.loadItems);
+  const hasMultipleVaults = vaults.length > 1;
   const { showSuccess, showError } = useToast();
   const { t } = useTranslation();
 
@@ -44,6 +48,7 @@ export default function BulkActionBar({
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
   const [tags, setTags] = useState<Tag[]>([]);
   const [isWorking, setIsWorking] = useState(false);
 
@@ -248,6 +253,17 @@ export default function BulkActionBar({
             {t('bulk.export')}
           </button>
 
+          {hasMultipleVaults && (
+            <button
+              type="button"
+              className="notion-button-ghost flex h-8 items-center gap-1.5 px-2.5 text-xs"
+              disabled={isWorking}
+              onClick={() => setTransferOpen(true)}
+            >
+              {t('bulk.transferToVault')}
+            </button>
+          )}
+
           <button
             type="button"
             className="notion-button-ghost flex h-8 items-center gap-1.5 px-2.5 text-xs text-danger-600 hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-500/10"
@@ -267,6 +283,23 @@ export default function BulkActionBar({
           onMoved={() => {
             onClearSelection();
             onMoved?.();
+          }}
+        />
+      )}
+
+      {transferOpen && hasMultipleVaults && (
+        <CrossVaultTransferModal
+          itemIds={selectedIds}
+          onClose={() => setTransferOpen(false)}
+          onTransferred={(mode) => {
+            if (mode === 'move') {
+              onClearSelection();
+              onChanged?.();
+              onMoved?.();
+              void loadItems(currentFolderId ?? '');
+            } else {
+              onChanged?.();
+            }
           }}
         />
       )}

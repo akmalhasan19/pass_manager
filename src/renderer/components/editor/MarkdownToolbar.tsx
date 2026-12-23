@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import type { Editor } from '@tiptap/core';
+import { useTranslation } from '../../i18n/useTranslation';
 import type { PasteMode } from './RichTextEditor';
 
 interface ToolbarButton {
@@ -35,6 +36,7 @@ export default function MarkdownToolbar({
   pasteMode,
   onTogglePasteMode,
 }: MarkdownToolbarProps): React.ReactElement {
+  const { t } = useTranslation();
   const handleLinkAdd = useCallback(() => {
     if (!editor) return;
     const previousUrl = editor.getAttributes('link').href as string;
@@ -134,6 +136,17 @@ export default function MarkdownToolbar({
           />,
           handleLinkAdd,
           () => editor.isActive('link'),
+        ),
+        btn(
+          'Secret',
+          t('editor.secret.toggle'),
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+          />,
+          () => editor.chain().focus().toggleSecret().run(),
+          () => editor.isActive('secret'),
         ),
       ],
     },

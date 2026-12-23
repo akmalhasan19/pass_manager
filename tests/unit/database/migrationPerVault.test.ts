@@ -1,4 +1,4 @@
-ï»¿import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -82,9 +82,9 @@ describe('Per-vault migration', () => {
     // Database file should now exist with the schema applied
     expect(existsSync(vault.databasePath)).toBe(true);
 
-    // Schema version should be set to CURRENT_VERSION (8)
+    // Schema version should be set to CURRENT_VERSION (9)
     const version = readSchemaVersion(vault.id);
-    expect(version).toBe(8);
+    expect(version).toBe(9);
   });
 
   it('creates all expected tables in the vault database', () => {
@@ -119,7 +119,7 @@ describe('Per-vault migration', () => {
     }
   });
 
-  it('is idempotent â€” running migration twice does not corrupt data', () => {
+  it('is idempotent — running migration twice does not corrupt data', () => {
     const vault = createVaultMetadata({ name: 'Personal' });
 
     migrateVaultDatabase(vault.id);
@@ -150,7 +150,7 @@ describe('Per-vault migration', () => {
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(8);
+      expect(parseInt(versionRow.value, 10)).toBe(9);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -166,8 +166,8 @@ describe('Per-vault migration', () => {
     migrateVaultDatabase(work.id);
 
     // Both should have schema version 8
-    expect(readSchemaVersion(personal.id)).toBe(8);
-    expect(readSchemaVersion(work.id)).toBe(8);
+    expect(readSchemaVersion(personal.id)).toBe(9);
+    expect(readSchemaVersion(work.id)).toBe(9);
 
     // Insert vault-specific data into Personal
     openDatabaseForVault(personal.id);
@@ -225,7 +225,7 @@ describe('Per-vault migration', () => {
     // First, create a valid database
     migrateVaultDatabase(vault.id);
 
-    // Now try to migrate a non-existent vault â€” this should throw
+    // Now try to migrate a non-existent vault — this should throw
     // but still leave the database closed
     expect(() => migrateVaultDatabase('non-existent-vault-id')).toThrow();
     expect(isDatabaseOpen()).toBe(false);
@@ -299,7 +299,7 @@ describe('Per-vault migration', () => {
       closeDatabase();
     }
 
-    // Now migrate â€” should detect version 1 and add OTP columns
+    // Now migrate — should detect version 1 and add OTP columns
     migrateVaultDatabase(vault.id);
 
     // Verify OTP columns exist and existing item has correct defaults
@@ -328,11 +328,11 @@ describe('Per-vault migration', () => {
       expect(row.otp_digits).toBe(6);
       expect(row.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version was updated to CURRENT_VERSION (8)
+      // Verify schema_version was updated to CURRENT_VERSION (9)
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(8);
+      expect(parseInt(versionRow.value, 10)).toBe(9);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -346,7 +346,7 @@ describe('Per-vault migration', () => {
     openDatabaseForVault(vault.id);
     try {
       const db = getDatabase();
-      // Create the old v0 schema manually â€” items table without OTP columns, no settings table.
+      // Create the old v0 schema manually — items table without OTP columns, no settings table.
       // Include folder_id since schema.sql creates an index on it (runSchema uses IF NOT EXISTS).
       db.run(`CREATE TABLE IF NOT EXISTS items (
         id TEXT PRIMARY KEY,
@@ -364,12 +364,12 @@ describe('Per-vault migration', () => {
       db.run(
         "INSERT INTO items (id, title, created_at, updated_at) VALUES ('old-1', 'Old Item', 0, 0)",
       );
-      // No schema_version setting â€” mimics pre-versioned database
+      // No schema_version setting — mimics pre-versioned database
     } finally {
       closeDatabase();
     }
 
-    // Migrate â€” should detect version 0 and run full schema, then upgrade to v3
+    // Migrate — should detect version 0 and run full schema, then upgrade to v3
     migrateVaultDatabase(vault.id);
 
     // Verify the database is openable and has OTP columns
@@ -404,11 +404,11 @@ describe('Per-vault migration', () => {
       expect(otpRow.otp_digits).toBe(6);
       expect(otpRow.otp_algorithm).toBe('SHA1');
 
-      // Verify schema_version is set to 8
+      // Verify schema_version is set to 9
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
       const versionRow = versionStmt.getAsObject() as { value: string };
-      expect(parseInt(versionRow.value, 10)).toBe(8);
+      expect(parseInt(versionRow.value, 10)).toBe(9);
       versionStmt.free();
     } finally {
       closeDatabase();
@@ -491,7 +491,7 @@ describe('Per-vault migration', () => {
 
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
-      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(8);
+      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(9);
       versionStmt.free();
 
       const stmt = db.prepare('SELECT title, url_match_mode FROM items WHERE id = ?');
@@ -568,7 +568,7 @@ describe('Per-vault migration', () => {
       // Schema version upgraded to 8
       const versionStmt = db.prepare("SELECT value FROM settings WHERE key = 'schema_version'");
       expect(versionStmt.step()).toBe(true);
-      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(8);
+      expect(parseInt((versionStmt.getAsObject() as { value: string }).value, 10)).toBe(9);
       versionStmt.free();
 
       // Existing data preserved; password_updated_at backfilled from updated_at

@@ -26,6 +26,8 @@ import { InlineFormField } from '../ui/FormField';
 import OtpSection from '../otp/OtpSection';
 import { useSecureClipboard, type SecureClipboardType } from '../../hooks/useSecureClipboard';
 import { useTranslation } from '../../i18n/useTranslation';
+import { useAuthStore } from '../../stores/authStore';
+import CrossVaultTransferModal from '../vault/CrossVaultTransferModal';
 
 interface ItemDetailViewProps {
   item: ItemDecrypted | null;
@@ -147,11 +149,14 @@ export default function ItemDetailView({
   const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
   const [isLoadingAttachments, setIsLoadingAttachments] = useState(false);
   const [passwordGeneratorOpen, setPasswordGeneratorOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [editMode, setEditMode] = useState(isNewItem);
 
   const { copySecure } = useSecureClipboard();
   const { t } = useTranslation();
+  const vaults = useAuthStore((s) => s.vaults);
+  const hasMultipleVaults = vaults.length > 1;
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isSavingRef = useRef(false);
   const pendingSaveRef = useRef<{ field: string; value: unknown } | null>(null);
@@ -451,8 +456,11 @@ export default function ItemDetailView({
       // SECURITY: route through the secure clipboard service (main process)
       // so the auto-clear countdown is enforced; the hook shows the toast.
       await copySecure(text, type);
+      if (item?.id) {
+        void window.electron?.items?.recordUsage?.(item.id);
+      }
     },
-    [copySecure],
+    [copySecure, item?.id],
   );
 
   const handleEmojiSelect = useCallback(
@@ -685,6 +693,15 @@ export default function ItemDetailView({
                 aria-label={t('item.duplicate')}
               >
                 {t('item.duplicate')}
+              </button>
+            )}
+            {hasMultipleVaults && item && (
+              <button
+                className="rounded-lg border border-surface-200 px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-100 dark:border-surface-700 dark:hover:bg-surface-800"
+                onClick={() => setTransferOpen(true)}
+                aria-label={t('vault.transfer.action')}
+              >
+                {t('vault.transfer.action')}
               </button>
             )}
             <button
@@ -1231,11 +1248,23 @@ export default function ItemDetailView({
               content={notes}
               onChange={(json) => handleFieldChange('notes', json, setNotes)}
               placeholder={t('item.addNotes')}
+              onSecretCopied={() => {
+                if (item?.id) {
+                  void window.electron?.items?.recordUsage?.(item.id);
+                }
+              }}
             />
           ) : notes ? (
-            <div className="prose prose-sm max-w-none leading-relaxed text-surface-600 dark:text-surface-400">
-              {typeof notes === 'string' ? <p>{notes}</p> : <p>{JSON.stringify(notes)}</p>}
-            </div>
+            <RichTextEditor
+              content={notes}
+              onChange={() => {}}
+              editable={false}
+              onSecretCopied={() => {
+                if (item?.id) {
+                  void window.electron?.items?.recordUsage?.(item.id);
+                }
+              }}
+            />
           ) : (
             <p className="text-sm italic text-surface-400">{t('item.noNotes')}</p>
           )}
@@ -1402,6 +1431,19 @@ export default function ItemDetailView({
         <AttachmentPreviewModal
           attachment={previewAttachment}
           onClose={() => setPreviewAttachment(null)}
+        />
+      )}
+
+      {transferOpen && item && (
+        <CrossVaultTransferModal
+          itemIds={[item.id]}
+          itemTitles={[item.title]}
+          onClose={() => setTransferOpen(false)}
+          onTransferred={(mode) => {
+            if (mode === 'move') {
+              onBack();
+            }
+          }}
         />
       )}
 

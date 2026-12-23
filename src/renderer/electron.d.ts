@@ -70,6 +70,10 @@ import {
   PendingExtensionPairing,
   PairingApprovalPayload,
   PairingResolvedEvent,
+  CrossVaultUnlockTargetRequest,
+  CrossVaultInspectTargetResult,
+  CrossVaultTransferRequest,
+  CrossVaultTransferResult,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -233,6 +237,8 @@ export interface ElectronItemsAPI {
   ): Promise<IpcResult<BulkOperationResult>>;
   getAttachmentItemIds(): Promise<IpcResult<string[]>>;
   duplicate(itemId: string, options?: ItemDuplicateOptions): Promise<IpcResult<ItemDecrypted>>;
+  recordUsage(itemId: string): Promise<IpcResult<void>>;
+  resetUsage(): Promise<IpcResult<void>>;
   onItemsChanged(callback: (payload: { reason?: string; itemId?: string }) => void): void;
   removeItemsChangedListener(): void;
 }
@@ -495,6 +501,14 @@ export interface ElectronVaultsAPI {
   reloadFromDisk(): Promise<IpcResult<void>>;
   onExternalChangeDetected(callback: (info: VaultExternalChangeInfo) => void): void;
   removeExternalChangeDetectedListener(): void;
+  inspectTransferTarget(
+    req: CrossVaultUnlockTargetRequest,
+  ): Promise<
+    IpcResult<CrossVaultInspectTargetResult> & { throttled?: boolean; retryAfterMs?: number }
+  >;
+  transferItems(
+    req: CrossVaultTransferRequest,
+  ): Promise<IpcResult<CrossVaultTransferResult> & { throttled?: boolean; retryAfterMs?: number }>;
 }
 
 export interface PortableVaultInspectResult {

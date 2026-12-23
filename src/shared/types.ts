@@ -74,6 +74,10 @@ export interface Item {
   updatedAt: number;
   /** Timestamp when the password last changed. Null if no password or never set. */
   passwordUpdatedAt: number | null;
+  /** Local usage tracking (v0.16.0): last time this item was used, or null if never used. */
+  lastUsedAt: number | null;
+  /** Local usage tracking (v0.16.0): number of times this item was used. */
+  useCount: number;
   isFavorite: boolean;
   sortOrder: number;
   otp: TotpConfig | null;
@@ -99,6 +103,10 @@ export interface ItemDecrypted {
   updatedAt: number;
   /** Timestamp when the password last changed. Null if no password or never set. */
   passwordUpdatedAt: number | null;
+  /** Local usage tracking (v0.16.0): last time this item was used, or null if never used. */
+  lastUsedAt: number | null;
+  /** Local usage tracking (v0.16.0): number of times this item was used. */
+  useCount: number;
   isFavorite: boolean;
   sortOrder: number;
   otp: TotpConfig | null;
@@ -438,6 +446,10 @@ export interface AppSettings {
   defaultPassphraseCapitalize: boolean;
   /** Append a random number to one passphrase word by default (Schema v6). */
   defaultPassphraseIncludeNumber: boolean;
+  /** Track local item usage (`last_used_at` / `use_count`) for Smart Recents & Quick Picker (v0.16.0, Schema v9). */
+  trackItemUsage: boolean;
+  /** Days of inactivity after which a login item is reported as dormant (v0.16.0, Schema v9). */
+  dormantAccountDays: number;
 }
 
 // --- Fitur 2: App-level Background Preferences (v0.4.0) ---
@@ -646,6 +658,21 @@ export interface WeakPasswordEntry {
   reasonCode?: WeakPasswordReasonCode;
 }
 
+// --- Fitur 1 (v0.16.0): Dormant / Unused Account Audit ---
+
+export interface DormantAccountEntry {
+  itemId: string;
+  title: string;
+  username: string;
+  url: string;
+  folderId: string;
+  /** Timestamp pemakaian terakhir jika pernah dipakai, atau null jika belum pernah dipakai. */
+  lastUsedAt: number | null;
+  /** Timestamp acuan yang dipakai untuk menghitung umur dormant (lastUsedAt ?? createdAt). */
+  referenceTimestamp: number;
+  daysInactive: number;
+}
+
 export interface HealthReport {
   total: number;
   weak: number;
@@ -666,6 +693,8 @@ export interface HealthReport {
   twoFactorCoverage: TwoFactorCoverageSummary;
   // Tambahan v0.9.0 (aditif — skor A–F tidak berubah):
   expiringCredentials: ExpirySummary;
+  // Tambahan v0.16.0 (aditif — skor A–F tidak berubah):
+  dormantAccounts: DormantAccountEntry[];
 }
 
 // --- Fitur 3 (v0.15.0): Side-by-Side Duplicate Login Merge ---
@@ -1235,6 +1264,50 @@ export interface VaultRegistryEntry {
   vaultDirectory?: string | null;
 }
 
+// --- Fitur 3 (v0.16.0): Cross-Vault Item Copy / Move Langsung ---
+
+export type CrossVaultTransferMode = 'copy' | 'move';
+
+export interface CrossVaultTargetFolder {
+  id: string;
+  parentId: string | null;
+  name: string;
+  emoji: string | null;
+}
+
+export interface CrossVaultUnlockTargetRequest {
+  targetVaultId: string;
+  masterPassword: string;
+  keyfilePath?: string;
+}
+
+export interface CrossVaultInspectTargetResult {
+  targetVaultId: string;
+  targetVaultName: string;
+  folders: CrossVaultTargetFolder[];
+}
+
+export interface CrossVaultTransferRequest {
+  itemIds: string[];
+  targetVaultId: string;
+  /** Folder tujuan di vault target; null = buat/pakai folder default "Transferred Items". */
+  targetFolderId: string | null;
+  mode: CrossVaultTransferMode;
+  masterPassword: string;
+  keyfilePath?: string;
+  includeAttachments: boolean;
+  includePasswordHistory: boolean;
+}
+
+export interface CrossVaultTransferResult {
+  targetVaultId: string;
+  mode: CrossVaultTransferMode;
+  transferredCount: number;
+  copiedAttachmentCount: number;
+  trashedSourceIds: string[];
+  targetFolderId: string;
+}
+
 // --- Fitur 1: Portable / Co-Located Vault (v0.5.0) ---
 export type VaultStorageMode = 'managed' | 'portable';
 
@@ -1631,6 +1704,9 @@ export type SecurityAuditEventType =
   | 'extension_card_read'
   | 'hibp_breach_check_completed'
   | 'items_merged'
+  | 'items_transferred_out'
+  | 'items_transferred_in'
+  | 'usage_stats_reset'
   | 'audit_log_cleared';
 
 export interface SecurityAuditEvent {

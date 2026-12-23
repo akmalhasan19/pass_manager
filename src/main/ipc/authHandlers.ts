@@ -68,6 +68,7 @@ import {
   maybeRunScheduledBackup,
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
+import { flushAndClearUsageTracking } from '../services/usageTrackingService';
 import { checkThrottle, recordFailure, resetThrottle } from '../services/unlockThrottleService';
 import {
   extendAutoLock,
@@ -637,6 +638,178 @@ export async function verifyActiveVaultMasterPassword(
 }
 
 /**
+ * Result of verifying credentials for a NON-ACTIVE vault (cross-vault
+ * transfer, Task 3.1). On success the caller owns the returned DEK buffer
+ * and MUST wipe it with `secureClear()` when done.
+ */
+export type TargetVaultAuthResult =
+  | { ok: true; dek: Buffer }
+  | {
+      ok: false;
+      error: string;
+      code?: 'KEYFILE_REQUIRED' | 'INVALID_CREDENTIALS' | 'THROTTLED' | 'VAULT_UNAVAILABLE';
+      retryAfterMs?: number;
+      throttled?: boolean;
+      failedAttempts?: number;
+    };
+
+/**
+ * Unwraps the DEK of a non-active vault from its Master Password (+ optional
+ * Keyfile 2FA), reusing the exact throttle bucket and key-derivation logic of
+ * `unlockVault` so the cross-vault transfer dialog can never be used to
+ * bypass brute-force protection on another vault.
+ *
+ * Supports: v3 `masterKeySlot` (Argon2id / PBKDF2 KDF params), legacy PBKDF2
+ * metadata verified via `verificationHash`, Keyfile 2FA (`keyfileRequired`),
+ * and restored-vault AAD retry (`restoredFromVaultId`, read-only — unlike
+ * `unlockVault` this helper never re-binds the slot or writes auth metadata).
+ *
+ * SECURITY: KEK, keyfile digest and every intermediate buffer are wiped via
+ * `secureClear()` on both success and failure paths. Only the returned DEK
+ * (success) survives, owned by the caller.
+ */
+export async function unwrapNonActiveVaultDek(
+  vaultId: string,
+  masterPassword: string,
+  keyfilePath?: string,
+): Promise<TargetVaultAuthResult> {
+  let password = typeof masterPassword === 'string' ? masterPassword : '';
+  try {
+    if (!vaultId || typeof vaultId !== 'string') {
+      return { ok: false, error: 'Target vault is required.', code: 'VAULT_UNAVAILABLE' };
+    }
+    if (!password) {
+      return { ok: false, error: 'Master password is required.', code: 'INVALID_CREDENTIALS' };
+    }
+
+    const throttleStatus = checkThrottle(vaultId);
+    if (throttleStatus.isThrottled) {
+      return {
+        ok: false,
+        error: 'Too many failed attempts. Please try again later.',
+        code: 'THROTTLED',
+        throttled: true,
+        retryAfterMs: throttleStatus.retryAfterMs,
+        failedAttempts: throttleStatus.failedAttempts,
+      };
+    }
+
+    if (!vaultAuthFileExists(vaultId)) {
+      return {
+        ok: false,
+        error: 'Auth metadata not found for this vault.',
+        code: 'VAULT_UNAVAILABLE',
+      };
+    }
+
+    let authMetadata: AuthMetadata;
+    try {
+      authMetadata = readVaultAuthMetadata(vaultId);
+    } catch {
+      return {
+        ok: false,
+        error: 'Failed to read target vault authentication data.',
+        code: 'VAULT_UNAVAILABLE',
+      };
+    }
+
+    const fail = (
+      error: string,
+      code: 'INVALID_CREDENTIALS' | 'KEYFILE_REQUIRED',
+    ): TargetVaultAuthResult => {
+      if (code === 'KEYFILE_REQUIRED') {
+        // Missing keyfile is not a password guess: do not burn throttle budget,
+        // the UI prompts for the keyfile and the user retries.
+        return { ok: false, error, code };
+      }
+      const failure = recordFailure(vaultId);
+      return {
+        ok: false,
+        error,
+        code,
+        throttled: failure.retryAfterMs > 0,
+        retryAfterMs: failure.retryAfterMs,
+        failedAttempts: failure.failedAttempts,
+      };
+    };
+
+    if (authMetadata.masterKeySlot) {
+      const slot = authMetadata.masterKeySlot;
+      if (slot.keyfileRequired === true && !(keyfilePath && keyfilePath.trim().length > 0)) {
+        return fail('Keyfile is required for this vault.', 'KEYFILE_REQUIRED');
+      }
+      let kek: Buffer | null = null;
+      let keyfileDigest: Buffer | null = null;
+      let dek: Buffer | null = null;
+      try {
+        if (slot.keyfileRequired === true) {
+          try {
+            keyfileDigest = readVerifiedKeyfileDigest(slot, keyfilePath);
+          } catch (error) {
+            if (error instanceof KeyfileError && error.code === 'MISMATCH') {
+              return fail('Selected keyfile does not match this vault.', 'INVALID_CREDENTIALS');
+            }
+            return fail('Keyfile is required for this vault.', 'KEYFILE_REQUIRED');
+          }
+        }
+        kek = await deriveMasterSlotKekWithDigest(password, slot, keyfileDigest);
+        try {
+          dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(vaultId));
+        } catch {
+          const sourceVaultId = authMetadata.restoredFromVaultId;
+          if (!sourceVaultId || sourceVaultId === vaultId) {
+            return fail('Invalid master password.', 'INVALID_CREDENTIALS');
+          }
+          try {
+            dek = unwrapDek(slot.wrappedDek, kek, masterSlotAad(sourceVaultId));
+          } catch {
+            return fail('Invalid master password.', 'INVALID_CREDENTIALS');
+          }
+        }
+        resetThrottle(vaultId);
+        const result = dek;
+        dek = null;
+        return { ok: true, dek: result };
+      } finally {
+        secureClear(kek);
+        secureClear(keyfileDigest);
+        secureClear(dek);
+        kek = null;
+        keyfileDigest = null;
+        dek = null;
+      }
+    }
+
+    // Legacy vault (no masterKeySlot): DEK is the derived key itself.
+    const kdfParams = effectiveKdfParamsFromMetadata(authMetadata);
+    if (!kdfParams) {
+      return {
+        ok: false,
+        error: 'Target vault authentication data is corrupt.',
+        code: 'VAULT_UNAVAILABLE',
+      };
+    }
+    if (!Buffer.isBuffer(authMetadata.salt) || authMetadata.salt.length === 0) {
+      return {
+        ok: false,
+        error: 'Target vault authentication data is corrupt.',
+        code: 'VAULT_UNAVAILABLE',
+      };
+    }
+    const legacyKey = await deriveMasterKey(password, authMetadata.salt, kdfParams);
+    if (!verifyKeyAgainstHash(legacyKey, authMetadata.verificationHash)) {
+      secureClear(legacyKey);
+      return fail('Invalid master password.', 'INVALID_CREDENTIALS');
+    }
+    resetThrottle(vaultId);
+    return { ok: true, dek: legacyKey };
+  } finally {
+    password = secureClearString(password);
+    masterPassword = secureClearString(masterPassword);
+  }
+}
+
+/**
  * Securely wipes all in-memory key material and resets session state.
  */
 export function clearKeys(): void {
@@ -741,6 +914,9 @@ export function lockCurrentVault(reason: VaultLockReason = 'manual'): string | n
   const lockedVaultId = activeVaultId;
 
   stopAutoLockWatchdog();
+
+  // Persist buffered local usage stats before keys/DB are torn down.
+  flushAndClearUsageTracking();
 
   // Wipe the decrypted in-memory search index first, so no notes or
   // custom-field plaintext survives even if the save below aborts on a

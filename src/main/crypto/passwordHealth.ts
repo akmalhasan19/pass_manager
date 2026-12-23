@@ -9,8 +9,9 @@ import type {
   ExpirySummary,
   ExpiringCredentialEntry,
   WeakPasswordEntry,
+  DormantAccountEntry,
 } from '../../shared/types';
-import { EXPIRY_TRACKING_CONFIG } from '../../shared/constants';
+import { EXPIRY_TRACKING_CONFIG, USAGE_TRACKING_CONFIG } from '../../shared/constants';
 import { normalizeHostname } from '../../shared/urlMatching';
 import { evaluatePasswordStrengthDetailed } from './passwordStrengthEngine';
 
@@ -21,6 +22,8 @@ export interface PasswordHealthOptions {
   customDateFields?: DecryptedExpiryFieldInput[];
   /** Opsional (v0.9.0): waktu acuan epoch ms untuk deteksi kedaluwarsa (default: sekarang). */
   nowMs?: number;
+  /** Opsional (v0.16.0): ambang hari tanpa pemakaian untuk audit akun dormant. */
+  dormantDays?: number;
 }
 
 /** Input kandidat field tanggal terdekripsi sementara untuk deteksi kedaluwarsa (v0.9.0 Fase 1). */
@@ -384,6 +387,44 @@ export function detectExpiringCredentials(
 }
 
 /**
+ * Mendeteksi akun dormant (v0.16.0): hanya item ber-password/OTP (secure note
+ * murni dikecualikan). Acuan waktu = `lastUsedAt ?? createdAt`. Diurutkan dari
+ * yang paling lama tidak dipakai. Tidak memengaruhi skor A–F.
+ */
+export function detectDormantAccounts(
+  items: Item[],
+  options?: { dormantDays?: number; nowMs?: number },
+): DormantAccountEntry[] {
+  const dormantDays = Math.max(
+    1,
+    options?.dormantDays ?? USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS,
+  );
+  const nowMs = options?.nowMs ?? Date.now();
+  const thresholdMs = dormantDays * DAY_MS;
+
+  const entries: DormantAccountEntry[] = [];
+  for (const item of items) {
+    if (!item.passwordEncrypted && !item.otpSecretEncrypted) continue;
+    const referenceTimestamp = item.lastUsedAt ?? item.createdAt;
+    const ageMs = nowMs - referenceTimestamp;
+    if (ageMs <= thresholdMs) continue;
+    entries.push({
+      itemId: item.id,
+      title: item.title,
+      username: item.username ?? '',
+      url: item.url ?? '',
+      folderId: item.folderId,
+      lastUsedAt: item.lastUsedAt ?? null,
+      referenceTimestamp,
+      daysInactive: Math.floor(ageMs / DAY_MS),
+    });
+  }
+
+  entries.sort((a, b) => b.daysInactive - a.daysInactive || a.title.localeCompare(b.title));
+  return entries;
+}
+
+/**
  * Analyzes the health of all passwords in the vault.
  *
  * Checks for:
@@ -504,6 +545,11 @@ export function analyzeHealth(
     twoFactorCoverage: computeTwoFactorCoverage(items, passwords),
     // v0.9.0 Fase 1: expiry tracking (aditif — skor A–F tidak berubah).
     expiringCredentials: detectExpiringCredentials(items, opts.customDateFields ?? [], {
+      nowMs: opts.nowMs,
+    }),
+    // v0.16.0 Fase 1: dormant account audit (aditif — skor A–F tidak berubah).
+    dormantAccounts: detectDormantAccounts(items, {
+      dormantDays: opts.dormantDays,
       nowMs: opts.nowMs,
     }),
   };

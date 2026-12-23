@@ -360,4 +360,65 @@ describe('searchIndexService', () => {
       expect(results[0].title).toBe('Bulk 1999');
     }, 60_000);
   });
+
+  describe('masked secret note exclusion (v0.16.0)', () => {
+    it('omits <span data-secret="true"> text while keeping surrounding public text', () => {
+      const extracted = extractPlaintextFromNotes(
+        '<p>Public intro <span data-secret="true" class="notion-secret-span">hunter2-masked</span> public outro</p>',
+      );
+      expect(extracted).toBe('Public intro public outro');
+      expect(extracted).not.toContain('hunter2-masked');
+    });
+
+    it('peels nested secret spans inside-out without leaking tail text', () => {
+      const extracted = extractPlaintextFromNotes(
+        '<p>Before <span data-secret="true">outer-a <span data-secret="true">inner-b</span> outer-tail</span> After</p>',
+      );
+      expect(extracted).toBe('Before After');
+    });
+
+    it('ignores non-secret spans in ProseMirror JSON but strips secret-marked text nodes', () => {
+      const raw = JSON.stringify({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Visible public ' },
+              {
+                type: 'text',
+                text: 'top-secret-masked',
+                marks: [{ type: 'secret' }],
+              },
+              { type: 'text', text: 'visible tail' },
+            ],
+          },
+        ],
+      });
+      const extracted = extractPlaintextFromNotes(raw);
+      expect(extracted).toContain('Visible public');
+      expect(extracted).toContain('visible tail');
+      expect(extracted).not.toContain('top-secret-masked');
+    });
+
+    it('never returns items by querying masked note text, but still finds public note text', async () => {
+      const secretToken = 'zzsecretxyz';
+      const notesEncrypted = enc(
+        `<p>Quarterly checklist <span data-secret="true">${secretToken}</span> onboarding</p>`,
+      );
+      const item = itemRepo.create(folder.id, {
+        title: 'Vault Notes Item',
+        notesEncrypted,
+      });
+      secureClear(notesEncrypted as unknown as Buffer);
+
+      await buildSearchIndex(dek);
+
+      expect(querySearchIndex(secretToken)).toEqual([]);
+      const publicResults = querySearchIndex('onboarding');
+      expect(publicResults).toHaveLength(1);
+      expect(publicResults[0].id).toBe(item.id);
+      expect(publicResults[0].matchSnippet).not.toContain(secretToken);
+    });
+  });
 });

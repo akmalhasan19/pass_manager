@@ -117,6 +117,8 @@ export default function SettingsView(): React.ReactElement {
   const quitAndInstall = useUpdateStore((state) => state.quitAndInstall);
 
   const [activeSection, setActiveSection] = useState<string>('general');
+  const [showResetUsageConfirm, setShowResetUsageConfirm] = useState(false);
+  const [usageResetMessage, setUsageResetMessage] = useState<string | null>(null);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -1093,6 +1095,62 @@ export default function SettingsView(): React.ReactElement {
                 <p className="text-xs text-surface-400">
                   {t('settings.search.includeCustomFieldsHint')}
                 </p>
+              </div>
+
+              {/* Local usage tracking (v0.16.0) */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('settings.privacy.usageTracking.heading')}
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={settings.trackItemUsage}
+                    onChange={(e) => updateSetting('trackItemUsage', e.target.checked)}
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.privacy.usageTracking.toggle')}
+                </label>
+                <p className="text-xs text-surface-400">
+                  {t('settings.privacy.usageTracking.hint')}
+                </p>
+                <div className="flex items-center gap-3">
+                  <label
+                    htmlFor="dormant-account-days"
+                    className="text-sm text-surface-700 dark:text-surface-300"
+                  >
+                    {t('settings.privacy.usageTracking.dormantDays')}
+                  </label>
+                  <select
+                    id="dormant-account-days"
+                    value={settings.dormantAccountDays}
+                    onChange={(e) => updateSetting('dormantAccountDays', Number(e.target.value))}
+                    className="notion-input h-8 w-auto text-sm"
+                  >
+                    {[90, 180, 365, 730, 1095].map((days) => (
+                      <option key={days} value={days}>
+                        {t('settings.privacy.usageTracking.dormantDaysOption', { days })}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="text-xs text-surface-400">
+                  {t('settings.privacy.usageTracking.dormantDaysHint')}
+                </p>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="notion-button-ghost h-8 text-xs"
+                    onClick={() => setShowResetUsageConfirm(true)}
+                  >
+                    {t('settings.privacy.usageTracking.reset')}
+                  </button>
+                  {usageResetMessage && (
+                    <span className="text-xs text-surface-500" role="status">
+                      {usageResetMessage}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Desktop & Background (app-level, main-process owned) */}
@@ -2599,6 +2657,30 @@ export default function SettingsView(): React.ReactElement {
         isOpen={showExportDialog}
         onClose={() => setShowExportDialog(false)}
         activeVaultName={activeVaultName}
+      />
+      <ConfirmDialog
+        isOpen={showResetUsageConfirm}
+        title={t('settings.privacy.usageTracking.resetConfirmTitle')}
+        message={t('settings.privacy.usageTracking.resetConfirmMessage')}
+        confirmLabel={t('settings.privacy.usageTracking.resetConfirmButton')}
+        cancelLabel={t('settings.privacy.usageTracking.cancel')}
+        variant="danger"
+        onConfirm={() => {
+          setShowResetUsageConfirm(false);
+          void (async () => {
+            try {
+              const result = await window.electron.items.resetUsage();
+              setUsageResetMessage(
+                result.success
+                  ? t('settings.privacy.usageTracking.resetSuccess')
+                  : t('settings.privacy.usageTracking.resetFailed'),
+              );
+            } catch {
+              setUsageResetMessage(t('settings.privacy.usageTracking.resetFailed'));
+            }
+          })();
+        }}
+        onCancel={() => setShowResetUsageConfirm(false)}
       />
       <ConfirmDialog
         isOpen={showClearAuditConfirm}

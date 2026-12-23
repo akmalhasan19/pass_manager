@@ -14,13 +14,19 @@ import {
 } from '../../../shared/sanitizeRichText';
 import MarkdownToolbar from './MarkdownToolbar';
 import SlashCommandMenu from './SlashCommandMenu';
+import SecretMark from './SecretMark';
 import type { Command } from './SlashCommandMenu';
+import { useTranslation } from '../../i18n/useTranslation';
+import { useSecureClipboard } from '../../hooks/useSecureClipboard';
+import { SECRET_NOTE_CONFIG } from '../../../shared/constants';
 
 export interface RichTextEditorProps {
   content: string | null;
   onChange: (html: string) => void;
   placeholder?: string;
   editable?: boolean;
+  /** Optional callback fired after a secret span is copied (e.g. record usage). */
+  onSecretCopied?: () => void;
 }
 
 export type PasteMode = 'rich' | 'plain';
@@ -35,7 +41,10 @@ export default function RichTextEditor({
   onChange,
   placeholder,
   editable = true,
+  onSecretCopied,
 }: RichTextEditorProps): React.ReactElement {
+  const { t } = useTranslation();
+  const { copySecure } = useSecureClipboard();
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState('');
   const [slashPos, setSlashPos] = useState<{ top: number; left: number } | null>(null);
@@ -46,6 +55,117 @@ export default function RichTextEditor({
   pasteModeRef.current = pasteMode;
 
   const editorRef = useRef<Editor | null>(null);
+
+  // --- Masked secret view-mode interaction (v0.16.0 Fase 2, Task 2.4) ---
+  // Local reveal state keyed by secret-span index in DOM order. This state
+  // NEVER modifies the stored HTML — it only toggles the `.is-revealed`
+  // class on the rendered spans. Timers are cleaned up on unmount, item
+  // switch (content change), and vault lock (component unmount).
+  const [revealedSecrets, setRevealedSecrets] = useState<Set<number>>(new Set());
+  const revealTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const secretWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  const clearRevealTimer = useCallback((index: number) => {
+    const timer = revealTimersRef.current.get(index);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      revealTimersRef.current.delete(index);
+    }
+  }, []);
+
+  const clearAllRevealTimers = useCallback(() => {
+    for (const timer of revealTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    revealTimersRef.current.clear();
+  }, []);
+
+  const toggleSecretReveal = useCallback(
+    (index: number) => {
+      setRevealedSecrets((prev) => {
+        const next = new Set(prev);
+        if (next.has(index)) {
+          next.delete(index);
+          clearRevealTimer(index);
+        } else {
+          next.add(index);
+          clearRevealTimer(index);
+          const timer = setTimeout(() => {
+            revealTimersRef.current.delete(index);
+            setRevealedSecrets((current) => {
+              const cleared = new Set(current);
+              cleared.delete(index);
+              return cleared;
+            });
+          }, SECRET_NOTE_CONFIG.AUTO_HIDE_MS);
+          revealTimersRef.current.set(index, timer);
+        }
+        return next;
+      });
+    },
+    [clearRevealTimer],
+  );
+
+  const copySecretSpan = useCallback(
+    async (index: number, element: HTMLElement) => {
+      // The inline "Copy Secret" button is appended as a DOM child of the
+      // span, so exclude it when deriving the secret text to copy.
+      const clone = element.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('[data-secret-copy="true"]').forEach((btn) => btn.remove());
+      const text = clone.textContent ?? '';
+      if (!text) return;
+      const copied = await copySecure(text, 'other');
+      if (copied) {
+        onSecretCopied?.();
+      }
+      // Reveal briefly so the user can confirm what was copied.
+      if (!revealedSecrets.has(index)) {
+        toggleSecretReveal(index);
+      }
+    },
+    [copySecure, onSecretCopied, revealedSecrets, toggleSecretReveal],
+  );
+
+  // Apply/remove `.is-revealed` classes to match local state (DOM-only,
+  // stored HTML untouched). When revealed, an inline 1-click "Copy Secret"
+  // button is appended as a DOM child of the span — it is not part of the
+  // editor document, so `editor.getHTML()` never persists it.
+  useEffect(() => {
+    const wrapper = secretWrapperRef.current;
+    if (!wrapper) return;
+    const spans = wrapper.querySelectorAll<HTMLElement>('.notion-secret-span');
+    spans.forEach((span, index) => {
+      const revealed = revealedSecrets.has(index);
+      span.classList.toggle('is-revealed', revealed);
+      span.setAttribute('data-secret-index', String(index));
+      span.setAttribute('title', revealed ? t('editor.secret.hide') : t('editor.secret.reveal'));
+
+      const existingBtn = span.querySelector<HTMLElement>('[data-secret-copy="true"]');
+      if (revealed && !editable) {
+        if (!existingBtn) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('data-secret-copy', 'true');
+          btn.setAttribute('aria-label', t('editor.secret.copy'));
+          btn.title = t('editor.secret.copy');
+          btn.className =
+            'ml-1 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-200 dark:hover:bg-amber-900/60';
+          btn.textContent = t('editor.secret.copy');
+          span.appendChild(btn);
+        }
+      } else if (existingBtn) {
+        existingBtn.remove();
+      }
+    });
+  }, [revealedSecrets, t, content, editable]);
+
+  // Reset reveal state when the item/content changes; clean up on unmount.
+  useEffect(() => {
+    setRevealedSecrets(new Set());
+    clearAllRevealTimers();
+  }, [content, clearAllRevealTimers]);
+
+  useEffect(() => clearAllRevealTimers, [clearAllRevealTimers]);
 
   const togglePasteMode = useCallback(() => {
     setPasteMode((prev) => (prev === 'rich' ? 'plain' : 'rich'));
@@ -83,6 +203,7 @@ export default function RichTextEditor({
         },
         nested: true,
       }),
+      SecretMark,
     ],
     [placeholder],
   );
@@ -307,8 +428,32 @@ export default function RichTextEditor({
     );
   }
 
+  const handleSecretClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (editable) return;
+    const target = event.target as HTMLElement;
+    const span = target.closest<HTMLElement>('.notion-secret-span');
+    if (!span) return;
+    const indexAttr = span.getAttribute('data-secret-index');
+    const index = indexAttr !== null ? Number(indexAttr) : -1;
+    if (Number.isNaN(index) || index < 0) return;
+
+    const isCopyButton = target.closest('[data-secret-copy="true"]') !== null;
+    if (isCopyButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      void copySecretSpan(index, span);
+    } else {
+      event.preventDefault();
+      toggleSecretReveal(index);
+    }
+  };
+
   return (
-    <div className="rich-text-editor-wrapper overflow-hidden rounded-md border border-surface-200 bg-white dark:border-surface-700 dark:bg-surface-850">
+    <div
+      ref={secretWrapperRef}
+      className={`rich-text-editor-wrapper overflow-hidden rounded-md border border-surface-200 bg-white dark:border-surface-700 dark:bg-surface-850 ${editable ? '' : 'secret-view-mode'}`}
+      onClick={handleSecretClick}
+    >
       {editable && (
         <MarkdownToolbar
           editor={editor}
@@ -317,77 +462,90 @@ export default function RichTextEditor({
         />
       )}
 
-      <BubbleMenu
-        editor={editor}
-        tippyOptions={{ duration: 150, placement: 'top' }}
-        className="flex items-center gap-0.5 rounded-lg border border-surface-200 bg-white px-1 py-1 shadow-lg dark:border-surface-700 dark:bg-surface-850"
-      >
-        <BubbleBtn
-          active={editor.isActive('bold')}
-          label="Bold"
-          onClick={() => editor.chain().focus().toggleBold().run()}
+      {editable && (
+        <BubbleMenu
+          editor={editor}
+          tippyOptions={{ duration: 150, placement: 'top' }}
+          className="flex items-center gap-0.5 rounded-lg border border-surface-200 bg-white px-1 py-1 shadow-lg dark:border-surface-700 dark:bg-surface-850"
         >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M6 4h8a4 4 0 014 4 4 4 0 01-4 4H6z M6 12h9a4 4 0 014 4 4 4 0 01-4 4H6z"
-          />
-        </BubbleBtn>
-        <BubbleBtn
-          active={editor.isActive('italic')}
-          label="Italic"
-          onClick={() => editor.chain().focus().toggleItalic().run()}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M10 4h2m0 0a4 4 0 014 4v8a4 4 0 01-4 4h-2m0-16L8 20"
-          />
-        </BubbleBtn>
-        <BubbleBtn
-          active={editor.isActive('strike')}
-          label="Strikethrough"
-          onClick={() => editor.chain().focus().toggleStrike().run()}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M17.5 12H15m-3 0H6m6 0a3 3 0 01-3 3H6m9-3a3 3 0 00-3-3H6m4 0V4m0 16v-4"
-          />
-        </BubbleBtn>
-        <BubbleBtn
-          active={editor.isActive('code')}
-          label="Code"
-          onClick={() => editor.chain().focus().toggleCode().run()}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"
-          />
-        </BubbleBtn>
-        <div className="mx-0.5 h-4 w-px bg-surface-200 dark:bg-surface-700" />
-        <BubbleBtn
-          active={editor.isActive('link')}
-          label="Link"
-          onClick={() => {
-            const prev = editor.getAttributes('link').href as string;
-            const url = window.prompt('Enter URL:', prev || '');
-            if (url === null) return;
-            if (url === '') {
-              editor.chain().focus().extendMarkRange('link').unsetLink().run();
-            } else {
-              editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
-            }
-          }}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
-          />
-        </BubbleBtn>
-      </BubbleMenu>
+          <BubbleBtn
+            active={editor.isActive('bold')}
+            label="Bold"
+            onClick={() => editor.chain().focus().toggleBold().run()}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M6 4h8a4 4 0 014 4 4 4 0 01-4 4H6z M6 12h9a4 4 0 014 4 4 4 0 01-4 4H6z"
+            />
+          </BubbleBtn>
+          <BubbleBtn
+            active={editor.isActive('italic')}
+            label="Italic"
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M10 4h2m0 0a4 4 0 014 4v8a4 4 0 01-4 4h-2m0-16L8 20"
+            />
+          </BubbleBtn>
+          <BubbleBtn
+            active={editor.isActive('strike')}
+            label="Strikethrough"
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M17.5 12H15m-3 0H6m6 0a3 3 0 01-3 3H6m9-3a3 3 0 00-3-3H6m4 0V4m0 16v-4"
+            />
+          </BubbleBtn>
+          <BubbleBtn
+            active={editor.isActive('code')}
+            label="Code"
+            onClick={() => editor.chain().focus().toggleCode().run()}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"
+            />
+          </BubbleBtn>
+          <BubbleBtn
+            active={editor.isActive('secret')}
+            label={t('editor.secret.toggle')}
+            onClick={() => editor.chain().focus().toggleSecret().run()}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+            />
+          </BubbleBtn>
+          <div className="mx-0.5 h-4 w-px bg-surface-200 dark:bg-surface-700" />
+          <BubbleBtn
+            active={editor.isActive('link')}
+            label="Link"
+            onClick={() => {
+              const prev = editor.getAttributes('link').href as string;
+              const url = window.prompt('Enter URL:', prev || '');
+              if (url === null) return;
+              if (url === '') {
+                editor.chain().focus().extendMarkRange('link').unsetLink().run();
+              } else {
+                editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+              }
+            }}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
+            />
+          </BubbleBtn>
+        </BubbleMenu>
+      )}
 
       {editable && (
         <FloatingMenu

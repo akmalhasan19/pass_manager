@@ -28,6 +28,8 @@ import type {
   PendingExtensionPairing,
   PairingApprovalPayload,
   PairingResolvedEvent,
+  CrossVaultUnlockTargetRequest,
+  CrossVaultTransferRequest,
 } from '../shared/types';
 
 const api = {
@@ -202,6 +204,10 @@ const api = {
       ipcRenderer.on(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED, (_event, info) => callback(info)),
     removeExternalChangeDetectedListener: () =>
       ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_EXTERNAL_CHANGE_DETECTED),
+    inspectTransferTarget: (req: CrossVaultUnlockTargetRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_INSPECT_TRANSFER_TARGET, req),
+    transferItems: (req: CrossVaultTransferRequest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VAULT_TRANSFER_ITEMS, req),
   },
 
   backup: {
@@ -298,6 +304,8 @@ const api = {
     getAttachmentItemIds: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_ATTACHMENT_ITEM_IDS),
     duplicate: (itemId: string, options?: ItemDuplicateOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_DUPLICATE, { itemId, options }),
+    recordUsage: (itemId: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_RECORD_USAGE, { itemId }),
+    resetUsage: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_RESET_USAGE),
     onItemsChanged: (callback: (payload: { reason?: string; itemId?: string }) => void) =>
       ipcRenderer.on(IPC_CHANNELS.VAULT_ITEMS_CHANGED, (_event, payload) => callback(payload)),
     removeItemsChangedListener: () =>

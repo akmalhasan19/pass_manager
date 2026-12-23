@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
-import { HIBP_CACHE_KEY } from '../../shared/constants';
+import { HIBP_CACHE_KEY, USAGE_TRACKING_CONFIG } from '../../shared/constants';
 import type {
   BreachCheckReport,
   BreachedPasswordEntry,
@@ -64,6 +64,19 @@ function readSettingsRawValue(key: string): string | null {
   } finally {
     stmt.free();
   }
+}
+
+/** Reads `dormantAccountDays` from settings (clamped), falling back to the default. */
+function readDormantAccountDays(): number {
+  const raw = readSettingsRawValue('dormantAccountDays');
+  const parsed = raw === null ? NaN : Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS;
+  }
+  return Math.min(
+    USAGE_TRACKING_CONFIG.MAX_DORMANT_DAYS,
+    Math.max(USAGE_TRACKING_CONFIG.MIN_DORMANT_DAYS, parsed),
+  );
 }
 
 function isValidPersistedEntry(value: unknown): value is PersistedBreachEntry {
@@ -234,7 +247,11 @@ export function registerHealthHandlers(): void {
           }
         }
 
-        const report = analyzeHealth(items, passwords, { oldDays, customDateFields });
+        const report = analyzeHealth(items, passwords, {
+          oldDays,
+          customDateFields,
+          dormantDays: readDormantAccountDays(),
+        });
 
         return { success: true, data: report };
       } finally {
