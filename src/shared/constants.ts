@@ -460,7 +460,21 @@ export const WEBDAV_SYNC_CONFIG = {
   DB_FILENAME: 'vault.db',
   AUTH_FILENAME: 'vault.auth.json',
   ATTACHMENTS_DIR: 'attachments',
+  /** Batas maksimum subdirektori yang dipindai saat discovery vault remote (mencegah DoS). */
+  MAX_DISCOVERY_ENTRIES: 50,
+  /** Pilihan interval periodic background sync dalam menit (0 = nonaktif). */
+  VALID_PERIODIC_INTERVALS_MINUTES: [0, 5, 15, 30, 60] as const,
+  DEFAULT_PERIODIC_INTERVAL_MINUTES: 15,
+  /** Jadwal exponential backoff (ms) untuk offline retry queue setelah auto-sync gagal. */
+  RETRY_BACKOFF_SCHEDULE_MS: [15_000, 30_000, 60_000, 120_000, 300_000] as readonly number[],
+  MAX_AUTO_RETRIES: 5,
 } as const;
 
 /** Key operator pencarian terstruktur yang didukung (v0.17.0 Fase 1). */
 export const SEARCH_OPERATOR_KEYS = ['tag', 'in', 'has', 'is', 'url'] as const;
+
+/** Konfigurasi custom fields pada browser extension (v0.18.0 Fitur 3). */
+export const EXTENSION_CUSTOM_FIELD_CONFIG = {
+  /** Selaras dengan QUICK_PICKER_CUSTOM_FIELD_CONFIG.MAX_FIELDS_PER_ITEM. */
+  MAX_FIELDS_PER_ITEM: 30,
+} as const;

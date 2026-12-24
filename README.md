@@ -2,7 +2,7 @@
 
 A zero-knowledge desktop password manager with a Notion-like interface. Built with Electron, React, TypeScript, and Tailwind CSS.
 
-> **Version 0.17.0** — Structured search operators, encrypted item-level revision history, and built-in zero-knowledge WebDAV sync.
+> **Version 0.18.0** — New-device WebDAV onboarding, periodic background sync with offline retry, and custom fields parity in the browser extension.
 
 ---
 
@@ -13,7 +13,9 @@ A zero-knowledge desktop password manager with a Notion-like interface. Built wi
 - **Notion-like UX**: Collapsible sidebar, slash-command-rich text editor, quick-find (Cmd+K) with command palette (`>` mode), inline quick-copy for username/password/TOTP, emoji covers.
 - **Structured Search Operators**: Global Quick Find and Quick Picker support `tag:`, `in:`, `has:`, `is:`, and `url:` filters (including negation, quoted values, autocomplete hints, and removable filter pills) without indexing secrets.
 - **Item Revision History**: Encrypted, coalesced per-item snapshots cover Notes (`/secret`), custom fields, OTP, and metadata, with metadata-only timelines, safe previews, transactional restore, and undo revisions.
-- **Zero-Knowledge WebDAV Sync**: Sync the encrypted SPDB vault, auth metadata, manifest, and `.enc` attachments to your own WebDAV server with integrity checks, differential transfers, conflict snapshots, and smart merge.
+- **Zero-Knowledge WebDAV Sync**: Sync the encrypted SPDB vault, auth metadata, manifest, and `.enc` attachments to your own WebDAV server with integrity checks, differential transfers, conflict snapshots, and smart merge. Configure an optional periodic background sync interval while unlocked and let transient network failures retry automatically with exponential backoff (`pending_retry` status) and run again when connectivity returns.
+- **New-Device WebDAV Onboarding**: On a fresh device, use **Connect from WebDAV** on the lock screen to discover remote vaults, verify the encrypted vault (SPDB + SHA-256 + decryption) in staging, pull it locally, and unlock it with the same Master Password — no dummy vault or manual download needed.
+- **Extension Custom Fields Parity**: The browser extension popup lists custom fields (metadata-only labels/types/hidden state) and copies a chosen value to the concealed clipboard via the main process, with anti-IDOR checks and sensitive-value hygiene matching the desktop Quick Picker.
 - **Auto-Backup Snapshots**: Scheduled local `.spmv` v2 snapshots with read-only integrity verification (SHA-256), one-click restore as a new vault, or overwrite the active vault with Master Password re-authentication and an automatic `pre_restore` safety snapshot.
 - **Browser Extension**: Chrome/Firefox/Edge extension with Native Messaging + ECDH WebSocket pairing, anti-phishing, TOTP & credit-card autofill, and a right-click context menu fallback (unlock, password generator, fill login/OTP/card).
 - **Password Generator**: Cryptographically secure generation with customizable length and character sets.

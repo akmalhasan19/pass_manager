@@ -95,6 +95,7 @@ const WEBDAV_STATUS_BADGE_CLASSES: Record<WebDavSyncStatus, string> = {
   syncing: 'bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-300',
   synced: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
   conflict: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
+  pending_retry: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
   error: 'bg-danger-50 text-danger-500 dark:bg-danger-500/10 dark:text-danger-400',
 };
 
@@ -219,6 +220,7 @@ export default function SettingsView(): React.ReactElement {
   const [webDavAutoSyncUnlock, setWebDavAutoSyncUnlock] = useState(true);
   const [webDavAutoSyncSave, setWebDavAutoSyncSave] = useState(true);
   const [webDavAllowInsecureLocalhost, setWebDavAllowInsecureLocalhost] = useState(false);
+  const [webDavPeriodicInterval, setWebDavPeriodicInterval] = useState(15);
   const [webDavMessage, setWebDavMessage] = useState('');
   const [webDavError, setWebDavError] = useState('');
   const [showDisconnectWebDavConfirm, setShowDisconnectWebDavConfirm] = useState(false);
@@ -235,6 +237,7 @@ export default function SettingsView(): React.ReactElement {
     setWebDavAutoSyncUnlock(webDavConfig.autoSyncOnUnlock);
     setWebDavAutoSyncSave(webDavConfig.autoSyncOnSave);
     setWebDavAllowInsecureLocalhost(webDavConfig.allowInsecureLocalhost);
+    setWebDavPeriodicInterval(webDavConfig.periodicSyncIntervalMinutes ?? 15);
   }, [webDavConfig]);
 
   useEffect(() => {
@@ -263,6 +266,7 @@ export default function SettingsView(): React.ReactElement {
       autoSyncOnUnlock: webDavAutoSyncUnlock,
       autoSyncOnSave: webDavAutoSyncSave,
       allowInsecureLocalhost: webDavAllowInsecureLocalhost,
+      periodicSyncIntervalMinutes: webDavPeriodicInterval,
       ...(password.length > 0 ? { password } : {}),
     };
   }, [
@@ -270,6 +274,7 @@ export default function SettingsView(): React.ReactElement {
     webDavAutoSyncSave,
     webDavAutoSyncUnlock,
     webDavEnabled,
+    webDavPeriodicInterval,
     webDavRemotePath,
     webDavServerUrl,
     webDavUsername,
@@ -334,6 +339,7 @@ export default function SettingsView(): React.ReactElement {
       setWebDavAutoSyncUnlock(true);
       setWebDavAutoSyncSave(true);
       setWebDavAllowInsecureLocalhost(false);
+      setWebDavPeriodicInterval(15);
       setWebDavMessage(t('settings.sync.webdav.disconnected'));
       showSuccess(t('settings.sync.webdav.disconnected'));
     } else {
@@ -2676,6 +2682,18 @@ export default function SettingsView(): React.ReactElement {
                         ).toLocaleString(getIntlLocale(locale))
                       : t('settings.sync.webdav.never')}
                   </p>
+                  {webDavConfig?.pendingUpload && (
+                    <p className="mb-3 text-xs text-amber-600 dark:text-amber-400" role="status">
+                      {t('settings.sync.webdav.retry.pending')}
+                      {webDavConfig.nextRetryAt
+                        ? ` ${t('settings.sync.webdav.retry.nextRetry', {
+                            time: new Date(webDavConfig.nextRetryAt).toLocaleTimeString(
+                              getIntlLocale(locale),
+                            ),
+                          })}`
+                        : ''}
+                    </p>
+                  )}
                   {(webDavLastError || webDavConfig?.lastError) && (
                     <p className="mb-3 text-xs text-danger-500" role="alert">
                       {webDavLastError || webDavConfig?.lastError}
@@ -2777,6 +2795,26 @@ export default function SettingsView(): React.ReactElement {
                     </label>
                     <p className="text-[11px] text-surface-400">
                       {t('settings.sync.webdav.allowInsecureLocalhostHint')}
+                    </p>
+                  </div>
+
+                  <div className="mb-3">
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.sync.webdav.periodic.label')}
+                      <select
+                        value={webDavPeriodicInterval}
+                        onChange={(e) => setWebDavPeriodicInterval(Number(e.target.value))}
+                        className="notion-input mt-1 h-9 w-full text-sm sm:w-64"
+                      >
+                        <option value={0}>{t('settings.sync.webdav.periodic.off')}</option>
+                        <option value={5}>{t('settings.sync.webdav.periodic.5m')}</option>
+                        <option value={15}>{t('settings.sync.webdav.periodic.15m')}</option>
+                        <option value={30}>{t('settings.sync.webdav.periodic.30m')}</option>
+                        <option value={60}>{t('settings.sync.webdav.periodic.60m')}</option>
+                      </select>
+                    </label>
+                    <p className="mt-1 text-[11px] text-surface-400">
+                      {t('settings.sync.webdav.periodic.hint')}
                     </p>
                   </div>
 

@@ -34,15 +34,23 @@ import { APP_VERSION, WEBDAV_SYNC_CONFIG } from '../../shared/constants';
 import { containsPathTraversal, isPathWithinDirectory } from '../../shared/fileSecurity';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { logger } from '../../shared/logger';
+import { sanitizeForField } from '../../shared/sanitize';
+import { validateVaultName } from '../../shared/validation';
+import { isValidVaultId } from '../../shared/vaultPathStrategy';
 import type {
   SmartMergeCommitPayload,
   VaultMergePreview,
   WebDavConflictResolution,
+  WebDavConnectVaultInput,
+  WebDavConnectVaultResult,
+  WebDavConnectionInput,
+  WebDavRemoteVaultSummary,
   WebDavStatusEvent,
   WebDavSyncConfigInput,
   WebDavSyncConfigView,
   WebDavSyncResult,
 } from '../../shared/types';
+import { VaultRegistryError } from '../../shared/types';
 import {
   atomicWriteFile,
   closeDatabaseWithoutSave,
@@ -55,12 +63,18 @@ import {
 } from '../database/connection';
 import { deriveDbSubkey } from '../crypto/envelopeCrypto';
 import { decryptString, encryptString } from '../crypto/encryption';
-import { getVaultById } from '../file-system/vaultRegistry';
+import {
+  deleteVault,
+  getVaultById,
+  registerManagedVaultWithId,
+  resolveVaultDatabasePath,
+} from '../file-system/vaultRegistry';
 import { resolveVaultAttachmentsDir, resolveVaultAuthPath } from '../file-system/vaultPathResolver';
+import { validateAuthMetadata } from '../file-system/vaultAuthStorage';
 import { createVaultSnapshot } from './autoBackupService';
 import { buildSearchIndex } from './searchIndexService';
 import { executeSmartMerge, inspectVaultMerge } from './vaultSyncMergeService';
-import { recordAuditEvent } from './auditLogService';
+import { recordAuditEvent, recordPreUnlockAuditEvent } from './auditLogService';
 import {
   WebDavClient,
   WebDavError,
@@ -88,6 +102,7 @@ export type WebDavSyncErrorCode =
   | 'PRECONDITION_FAILED'
   | 'FORBIDDEN_OPERATION'
   | 'RESOLUTION_FAILED'
+  | 'VAULT_ALREADY_LINKED'
   | 'SYNC_FAILED';
 
 export class WebDavSyncError extends Error {
@@ -118,6 +133,10 @@ interface StoredWebDavProfile {
   lastSyncedDbSha256: string | null;
   lastRemoteEtag: string | null;
   lastError: string | null;
+  periodicSyncIntervalMinutes: number;
+  pendingUpload: boolean;
+  consecutiveRetryFailures: number;
+  nextRetryAt: number | null;
 }
 
 interface StoredWebDavFile {
@@ -158,11 +177,23 @@ const ATTACHMENTS_DIR = WEBDAV_SYNC_CONFIG.ATTACHMENTS_DIR;
 const DB_FILENAME = WEBDAV_SYNC_CONFIG.DB_FILENAME;
 const AUTH_FILENAME = WEBDAV_SYNC_CONFIG.AUTH_FILENAME;
 const MANIFEST_FILENAME = WEBDAV_SYNC_CONFIG.MANIFEST_FILENAME;
+const JSON_REMOTE_MAX_BYTES = Math.min(WEBDAV_SYNC_CONFIG.MAX_REMOTE_FILE_BYTES, 2 * 1024 * 1024);
 
 const inFlightSync = new Map<string, Promise<unknown>>();
 const pendingAutoSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const periodicSyncTimers = new Map<string, ReturnType<typeof setInterval>>();
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const ONLINE_HINT_THROTTLE_MS = 3_000;
+let lastOnlineHintAt = 0;
 let autoSyncSuppressDepth = 0;
 let statusListener: ((event: WebDavStatusEvent) => void) | null = null;
+
+function isValidPeriodicInterval(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    (WEBDAV_SYNC_CONFIG.VALID_PERIODIC_INTERVALS_MINUTES as readonly number[]).includes(value)
+  );
+}
 
 export interface WebDavSessionProvider {
   getActiveVaultId(): string | null;
@@ -259,6 +290,18 @@ function normalizeStoredProfile(raw: unknown): StoredWebDavProfile | null {
     lastSyncedDbSha256: isHex64(r.lastSyncedDbSha256) ? r.lastSyncedDbSha256 : null,
     lastRemoteEtag: typeof r.lastRemoteEtag === 'string' ? r.lastRemoteEtag : null,
     lastError: typeof r.lastError === 'string' ? r.lastError : null,
+    periodicSyncIntervalMinutes: isValidPeriodicInterval(r.periodicSyncIntervalMinutes)
+      ? r.periodicSyncIntervalMinutes
+      : WEBDAV_SYNC_CONFIG.DEFAULT_PERIODIC_INTERVAL_MINUTES,
+    pendingUpload: r.pendingUpload === true,
+    consecutiveRetryFailures:
+      typeof r.consecutiveRetryFailures === 'number' &&
+      Number.isInteger(r.consecutiveRetryFailures) &&
+      r.consecutiveRetryFailures >= 0
+        ? r.consecutiveRetryFailures
+        : 0,
+    nextRetryAt:
+      typeof r.nextRetryAt === 'number' && Number.isFinite(r.nextRetryAt) ? r.nextRetryAt : null,
   };
 }
 
@@ -338,6 +381,9 @@ function patchProfile(
   const next: StoredWebDavProfile = { ...existing, ...patch };
   store.profiles[vaultId] = next;
   writeStoreFile(store);
+  if (patch.pendingUpload === false) {
+    clearRetryTimer(vaultId);
+  }
   return next;
 }
 
@@ -355,6 +401,9 @@ function profileToView(profile: StoredWebDavProfile): WebDavSyncConfigView {
     lastSyncedDbSha256: profile.lastSyncedDbSha256,
     lastRemoteEtag: profile.lastRemoteEtag,
     lastError: profile.lastError,
+    periodicSyncIntervalMinutes: profile.periodicSyncIntervalMinutes,
+    pendingUpload: profile.pendingUpload,
+    nextRetryAt: profile.nextRetryAt,
   };
 }
 
@@ -445,9 +494,16 @@ function validateConfigInput(input: WebDavSyncConfigInput): {
   autoSyncOnSave: boolean;
   allowInsecureLocalhost: boolean;
   password: string;
+  periodicSyncIntervalMinutes: number | undefined;
 } {
   if (!input || typeof input !== 'object') {
     throw new WebDavSyncError('Invalid WebDAV configuration.', 'INVALID_CONFIG');
+  }
+  if (
+    input.periodicSyncIntervalMinutes !== undefined &&
+    !isValidPeriodicInterval(input.periodicSyncIntervalMinutes)
+  ) {
+    throw new WebDavSyncError('Invalid periodic sync interval.', 'INVALID_CONFIG');
   }
   if (
     typeof input.enabled !== 'boolean' ||
@@ -492,6 +548,7 @@ function validateConfigInput(input: WebDavSyncConfigInput): {
     autoSyncOnSave: input.autoSyncOnSave,
     allowInsecureLocalhost,
     password,
+    periodicSyncIntervalMinutes: input.periodicSyncIntervalMinutes,
   };
 }
 
@@ -540,10 +597,23 @@ export function saveWebDavConfig(
     lastSyncedDbSha256: identityChanged ? null : (existing?.lastSyncedDbSha256 ?? null),
     lastRemoteEtag: identityChanged ? null : (existing?.lastRemoteEtag ?? null),
     lastError: identityChanged ? null : (existing?.lastError ?? null),
+    periodicSyncIntervalMinutes:
+      validated.periodicSyncIntervalMinutes ??
+      existing?.periodicSyncIntervalMinutes ??
+      WEBDAV_SYNC_CONFIG.DEFAULT_PERIODIC_INTERVAL_MINUTES,
+    pendingUpload: identityChanged ? false : (existing?.pendingUpload ?? false),
+    consecutiveRetryFailures: identityChanged ? 0 : (existing?.consecutiveRetryFailures ?? 0),
+    nextRetryAt: identityChanged ? null : (existing?.nextRetryAt ?? null),
   };
 
   store.profiles[vaultId] = profile;
   writeStoreFile(store);
+
+  // Reconfigure the periodic scheduler live when enabled/interval changes.
+  if (identityChanged || !profile.enabled) {
+    clearRetryTimer(vaultId);
+  }
+  startPeriodicWebDavSync(vaultId);
   return profileToView(profile);
 }
 
@@ -605,6 +675,565 @@ export async function testWebDavConnection(
     };
   } finally {
     password = secureClearString(password);
+  }
+}
+
+function validateConnectionInput(input: WebDavConnectionInput): {
+  serverUrl: string;
+  username: string;
+  password: string;
+  remotePath: string;
+  allowInsecureLocalhost: boolean;
+} {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new WebDavSyncError('Invalid WebDAV connection details.', 'INVALID_CONFIG');
+  }
+  const allowInsecureLocalhost = input.allowInsecureLocalhost === true;
+  const serverUrl = typeof input.serverUrl === 'string' ? input.serverUrl.trim() : '';
+  if (serverUrl.length === 0) {
+    throw new WebDavSyncError('WebDAV server URL is required.', 'INVALID_CONFIG');
+  }
+  try {
+    validateWebDavServerUrl(serverUrl, allowInsecureLocalhost);
+  } catch (error) {
+    throw new WebDavSyncError(
+      error instanceof Error ? error.message : 'Invalid WebDAV server URL.',
+      'INVALID_CONFIG',
+    );
+  }
+  const username = typeof input.username === 'string' ? input.username : '';
+  if (username.length > 256 || hasControlChars(username)) {
+    throw new WebDavSyncError('Invalid WebDAV username.', 'INVALID_CONFIG');
+  }
+  const password = typeof input.password === 'string' ? input.password : '';
+  if (password.length > 4096) {
+    throw new WebDavSyncError('WebDAV password is too long.', 'INVALID_CONFIG');
+  }
+  let remotePath: string;
+  try {
+    remotePath = normalizeRemotePath(input.remotePath ?? '/');
+  } catch {
+    throw new WebDavSyncError('Invalid WebDAV remote folder path.', 'INVALID_CONFIG');
+  }
+  return { serverUrl, username, password, remotePath, allowInsecureLocalhost };
+}
+
+function createOnboardingClient(
+  connection: {
+    serverUrl: string;
+    username: string;
+    password: string;
+    remotePath: string;
+    allowInsecureLocalhost: boolean;
+  },
+  password: string,
+): WebDavClient {
+  try {
+    return new WebDavClient(
+      {
+        serverUrl: connection.serverUrl,
+        username: connection.username,
+        password,
+        remotePath: connection.remotePath,
+        allowInsecureLocalhost: connection.allowInsecureLocalhost,
+      },
+      {
+        timeoutMs: WEBDAV_SYNC_CONFIG.REQUEST_TIMEOUT_MS,
+        maxRemoteFileBytes: WEBDAV_SYNC_CONFIG.MAX_REMOTE_FILE_BYTES,
+      },
+    );
+  } catch (error) {
+    if (error instanceof WebDavSyncError || error instanceof WebDavError) throw error;
+    throw new WebDavSyncError('Invalid WebDAV configuration.', 'INVALID_CONFIG');
+  }
+}
+
+function wipePasswordFromInput(input: unknown): void {
+  try {
+    if (input && typeof input === 'object') {
+      (input as { password?: unknown }).password = '';
+    }
+  } catch {
+    // Best-effort wipe of the IPC-cloned input object.
+  }
+}
+
+/**
+ * Discovers remote vaults under the configured WebDAV base folder.
+ * 100% metadata-only: only manifest metadata and the non-sensitive
+ * `masterKeySlot.keyfileRequired` flag are read. Never downloads the DB.
+ */
+export async function discoverRemoteWebDavVaults(
+  input: WebDavConnectionInput,
+): Promise<WebDavRemoteVaultSummary[]> {
+  const connection = validateConnectionInput(input);
+  let password = connection.password;
+  try {
+    const client = createOnboardingClient(connection, password);
+    const entries = await client.listDirectory('');
+    const cappedEntries = entries.slice(0, WEBDAV_SYNC_CONFIG.MAX_DISCOVERY_ENTRIES);
+    const hasRootManifest = cappedEntries.some(
+      (entry) => !entry.isDirectory && entry.name === MANIFEST_FILENAME,
+    );
+
+    const directoryCandidates: string[] = [];
+    if (hasRootManifest) directoryCandidates.push('');
+    for (const entry of cappedEntries) {
+      if (!entry.isDirectory) continue;
+      if (!isValidVaultId(entry.name)) continue;
+      if (!directoryCandidates.includes(entry.name)) {
+        directoryCandidates.push(entry.name);
+      }
+      if (directoryCandidates.length >= WEBDAV_SYNC_CONFIG.MAX_DISCOVERY_ENTRIES) break;
+    }
+
+    const summaries: WebDavRemoteVaultSummary[] = [];
+    for (const directory of directoryCandidates) {
+      if (summaries.length >= WEBDAV_SYNC_CONFIG.MAX_DISCOVERY_ENTRIES) break;
+      const prefix = directory.length > 0 ? `${directory}/` : '';
+      try {
+        const manifestRes = await client.getJson<unknown>(`${prefix}${MANIFEST_FILENAME}`, {
+          maxBytes: JSON_REMOTE_MAX_BYTES,
+        });
+        if (!manifestRes) continue;
+        const rawManifest = manifestRes.data;
+        let vaultId = directory;
+        if (vaultId.length === 0) {
+          if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
+            continue;
+          }
+          const rawVaultId = (rawManifest as Record<string, unknown>).vaultId;
+          if (typeof rawVaultId !== 'string' || !isValidVaultId(rawVaultId)) continue;
+          vaultId = rawVaultId;
+        }
+        const manifest = parseManifest(rawManifest, vaultId);
+
+        const authRes = await client.getBytes(`${prefix}${AUTH_FILENAME}`, {
+          maxBytes: JSON_REMOTE_MAX_BYTES,
+        });
+        if (!authRes) continue;
+        let parsedAuth: unknown;
+        try {
+          parsedAuth = JSON.parse(authRes.bytes.toString('utf-8'));
+        } catch {
+          continue;
+        } finally {
+          secureClear(authRes.bytes);
+        }
+        if (!parsedAuth || typeof parsedAuth !== 'object' || Array.isArray(parsedAuth)) continue;
+        const authRecord = parsedAuth as Record<string, unknown>;
+        if (validateAuthMetadata(authRecord) !== null) continue;
+        const masterSlot = authRecord.masterKeySlot;
+        const keyfileRequired =
+          !!masterSlot &&
+          typeof masterSlot === 'object' &&
+          !Array.isArray(masterSlot) &&
+          (masterSlot as Record<string, unknown>).keyfileRequired === true;
+
+        summaries.push({
+          vaultId,
+          dbSha256: manifest.dbSha256,
+          updatedAt: manifest.updatedAt,
+          attachmentCount: Object.keys(manifest.attachments).length,
+          appVersion: manifest.appVersion,
+          alreadyExistsLocally: getVaultById(vaultId) !== null,
+          keyfileRequired,
+        });
+      } catch (error) {
+        logger.warn('Skipping invalid remote vault during WebDAV discovery', {
+          code: getSafeErrorCode(error),
+        });
+      }
+    }
+    summaries.sort((a, b) => b.updatedAt - a.updatedAt);
+    return summaries;
+  } catch (error) {
+    if (error instanceof WebDavSyncError || error instanceof WebDavError) throw error;
+    throw new WebDavSyncError('WebDAV vault discovery failed.', 'SYNC_FAILED');
+  } finally {
+    password = secureClearString(password);
+    wipePasswordFromInput(input);
+  }
+}
+
+async function downloadRemoteFileToStaging(
+  client: WebDavClient,
+  remotePath: string,
+  stagingPath: string,
+  missingMessage: string,
+  missingCode: WebDavSyncErrorCode,
+  maxBytes?: number,
+): Promise<{ etag: string | null }> {
+  const result = await client.getBytes(remotePath, {
+    maxBytes: maxBytes ?? WEBDAV_SYNC_CONFIG.MAX_REMOTE_FILE_BYTES,
+  });
+  if (!result) {
+    throw new WebDavSyncError(missingMessage, missingCode);
+  }
+  try {
+    atomicWriteFile(stagingPath, result.bytes);
+    return { etag: result.etag };
+  } finally {
+    secureClear(result.bytes);
+  }
+}
+
+async function fetchRemoteDbEtagInDirectory(
+  client: WebDavClient,
+  directory: string,
+): Promise<string | null> {
+  try {
+    const entries = await client.listDirectory(directory);
+    const dbEntry = entries.find((entry) => !entry.isDirectory && entry.name === DB_FILENAME);
+    return dbEntry?.etag ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pulls a remote vault into local managed storage and links it for sync.
+ *
+ * All-or-nothing: every downloaded artifact is staged and fully verified
+ * (SPDB magic, SHA-256, auth metadata schema, safe attachment names) before
+ * any permanent vault file or registry entry is written. Any failure rolls
+ * back all partially committed state.
+ */
+export async function connectWebDavVault(
+  input: WebDavConnectVaultInput,
+): Promise<WebDavConnectVaultResult> {
+  let password = '';
+  let stagingDir: string | null = null;
+  let finalAttachmentsDir: string | null = null;
+  let attachmentsDirCreated = false;
+  let registeredVaultId: string | null = null;
+  let verifiedAuthBytes: Buffer | null = null;
+  let verifiedDbBytes: Buffer | null = null;
+  const committedFiles: string[] = [];
+
+  try {
+    const connection = validateConnectionInput(input);
+    password = connection.password;
+
+    const remoteVaultId = typeof input.remoteVaultId === 'string' ? input.remoteVaultId : '';
+    if (!isValidVaultId(remoteVaultId)) {
+      throw new WebDavSyncError('Invalid remote vault identifier.', 'INVALID_VAULT_ID');
+    }
+
+    const rawName = typeof input.localVaultName === 'string' ? input.localVaultName : '';
+    if (validateVaultName(rawName)) {
+      throw new WebDavSyncError('Invalid local vault name.', 'INVALID_CONFIG');
+    }
+    const sanitizedName = sanitizeForField('vaultName', rawName);
+    if (validateVaultName(sanitizedName)) {
+      throw new WebDavSyncError('Invalid local vault name.', 'INVALID_CONFIG');
+    }
+    const localVaultName = sanitizedName.trim();
+
+    if (getVaultById(remoteVaultId)) {
+      throw new WebDavSyncError(
+        'This vault is already linked on this device.',
+        'VAULT_ALREADY_LINKED',
+      );
+    }
+
+    const client = createOnboardingClient(connection, password);
+
+    stagingDir = mkdtempSync(join(tmpdir(), 'securepass-webdav-onboard-'));
+    const stagingAttachmentsDir = join(stagingDir, ATTACHMENTS_DIR);
+
+    // --- Download manifest to staging ---
+    const manifestRes = await client.getBytes(`${remoteVaultId}/${MANIFEST_FILENAME}`, {
+      maxBytes: JSON_REMOTE_MAX_BYTES,
+    });
+    if (!manifestRes) {
+      throw new WebDavSyncError('Remote sync manifest is missing.', 'INVALID_MANIFEST');
+    }
+    let parsedManifestRaw: unknown;
+    try {
+      try {
+        parsedManifestRaw = JSON.parse(manifestRes.bytes.toString('utf-8'));
+      } catch {
+        throw new WebDavSyncError('Remote sync manifest is invalid.', 'INVALID_MANIFEST');
+      }
+      atomicWriteFile(join(stagingDir, MANIFEST_FILENAME), manifestRes.bytes);
+    } finally {
+      secureClear(manifestRes.bytes);
+    }
+    const manifest = parseManifest(parsedManifestRaw, remoteVaultId);
+    const attachmentNames = Object.keys(manifest.attachments);
+
+    // --- Download auth, DB, and referenced attachments to staging ---
+    await downloadRemoteFileToStaging(
+      client,
+      `${remoteVaultId}/${AUTH_FILENAME}`,
+      join(stagingDir, AUTH_FILENAME),
+      'Remote vault auth metadata is missing.',
+      'INTEGRITY_CHECK_FAILED',
+      JSON_REMOTE_MAX_BYTES,
+    );
+    const dbDownload = await downloadRemoteFileToStaging(
+      client,
+      `${remoteVaultId}/${DB_FILENAME}`,
+      join(stagingDir, DB_FILENAME),
+      'Remote vault database is missing.',
+      'REMOTE_DB_MISSING',
+    );
+    if (attachmentNames.length > 0) {
+      mkdirSync(stagingAttachmentsDir, { recursive: true });
+    }
+    for (const name of attachmentNames) {
+      if (!isSafeAttachmentFilename(name)) {
+        throw new WebDavSyncError(
+          'Remote manifest contains an unsafe attachment filename.',
+          'INVALID_ATTACHMENT_NAME',
+        );
+      }
+      const expectedSha = manifest.attachments[name];
+      if (!isHex64(expectedSha)) {
+        throw new WebDavSyncError(
+          'Remote sync manifest contains an invalid attachment entry.',
+          'INVALID_MANIFEST',
+        );
+      }
+      await downloadRemoteFileToStaging(
+        client,
+        `${remoteVaultId}/${ATTACHMENTS_DIR}/${name}`,
+        join(stagingAttachmentsDir, name),
+        'A remote attachment referenced by the manifest is missing.',
+        'REMOTE_ATTACHMENT_MISSING',
+      );
+    }
+
+    // --- Full integrity verification in staging (before touching permanent dirs) ---
+    verifiedAuthBytes = readFileSync(join(stagingDir, AUTH_FILENAME));
+    if (sha256Hex(verifiedAuthBytes) !== manifest.authSha256) {
+      throw new WebDavSyncError(
+        'Remote vault auth metadata failed SHA-256 integrity verification.',
+        'INTEGRITY_CHECK_FAILED',
+      );
+    }
+    let parsedAuth: unknown;
+    try {
+      parsedAuth = JSON.parse(verifiedAuthBytes.toString('utf-8'));
+    } catch {
+      throw new WebDavSyncError('Remote vault auth metadata is invalid.', 'INTEGRITY_CHECK_FAILED');
+    }
+    if (!parsedAuth || typeof parsedAuth !== 'object' || Array.isArray(parsedAuth)) {
+      throw new WebDavSyncError('Remote vault auth metadata is invalid.', 'INTEGRITY_CHECK_FAILED');
+    }
+    const authRecord = parsedAuth as Record<string, unknown>;
+    if (validateAuthMetadata(authRecord) !== null) {
+      throw new WebDavSyncError('Remote vault auth metadata is invalid.', 'INTEGRITY_CHECK_FAILED');
+    }
+    const masterSlot = authRecord.masterKeySlot;
+    const keyfileRequired =
+      !!masterSlot &&
+      typeof masterSlot === 'object' &&
+      !Array.isArray(masterSlot) &&
+      (masterSlot as Record<string, unknown>).keyfileRequired === true;
+
+    verifiedDbBytes = readFileSync(join(stagingDir, DB_FILENAME));
+    if (verifiedDbBytes.length === 0) {
+      throw new WebDavSyncError('Remote vault database is empty.', 'INTEGRITY_CHECK_FAILED');
+    }
+    if (verifiedDbBytes.length > WEBDAV_SYNC_CONFIG.MAX_REMOTE_FILE_BYTES) {
+      throw new WebDavSyncError(
+        'Remote vault database exceeds the maximum allowed size.',
+        'INTEGRITY_CHECK_FAILED',
+      );
+    }
+    if (!hasValidSpdbMagic(verifiedDbBytes)) {
+      throw new WebDavSyncError(
+        'Remote vault database has an invalid or missing SPDB header.',
+        'INTEGRITY_CHECK_FAILED',
+      );
+    }
+    if (sha256Hex(verifiedDbBytes) !== manifest.dbSha256) {
+      throw new WebDavSyncError(
+        'Remote vault database failed SHA-256 integrity verification.',
+        'INTEGRITY_CHECK_FAILED',
+      );
+    }
+
+    for (const name of attachmentNames) {
+      const expectedSha = manifest.attachments[name];
+      let attachmentBytes: Buffer | null = null;
+      try {
+        attachmentBytes = readFileSync(join(stagingAttachmentsDir, name));
+        if (sha256Hex(attachmentBytes) !== expectedSha) {
+          throw new WebDavSyncError(
+            'Remote attachment failed integrity verification.',
+            'INTEGRITY_CHECK_FAILED',
+          );
+        }
+      } finally {
+        if (attachmentBytes) secureClear(attachmentBytes);
+      }
+    }
+
+    // --- Prepare credential storage (never plaintext on disk) ---
+    let credentialStorage: CredentialStorage = 'safe_storage';
+    let encryptedPassword: string | null = null;
+    let credentialsSaved = false;
+    if (isSafeStorageAvailable()) {
+      try {
+        const encrypted = safeStorage.encryptString(password);
+        encryptedPassword = Buffer.from(encrypted).toString('base64');
+        credentialsSaved = true;
+      } catch {
+        encryptedPassword = null;
+        credentialsSaved = false;
+        credentialStorage = 'safe_storage';
+      }
+    }
+
+    // --- Commit staged artifacts atomically to managed vault locations ---
+    const finalDbPath = resolveVaultDatabasePath(remoteVaultId);
+    const finalAuthPath = resolveVaultAuthPath(remoteVaultId);
+    finalAttachmentsDir = resolveVaultAttachmentsDir(remoteVaultId);
+
+    atomicWriteFile(finalDbPath, verifiedDbBytes);
+    committedFiles.push(finalDbPath);
+    atomicWriteFile(finalAuthPath, verifiedAuthBytes);
+    committedFiles.push(finalAuthPath);
+
+    if (attachmentNames.length > 0) {
+      mkdirSync(finalAttachmentsDir, { recursive: true });
+      attachmentsDirCreated = true;
+      for (const name of attachmentNames) {
+        let attachmentBytes: Buffer | null = null;
+        try {
+          const stagedPath = join(stagingAttachmentsDir, name);
+          attachmentBytes = readFileSync(stagedPath);
+          const targetPath = join(finalAttachmentsDir, name);
+          if (!isPathWithinDirectory(finalAttachmentsDir, targetPath)) {
+            throw new WebDavSyncError(
+              'Attachment path escapes the vault attachments directory.',
+              'INVALID_ATTACHMENT_NAME',
+            );
+          }
+          atomicWriteFile(targetPath, attachmentBytes);
+          committedFiles.push(targetPath);
+        } finally {
+          if (attachmentBytes) secureClear(attachmentBytes);
+        }
+      }
+    }
+
+    let entry;
+    try {
+      entry = registerManagedVaultWithId({
+        id: remoteVaultId,
+        name: localVaultName,
+        databasePath: finalDbPath,
+      });
+    } catch (error) {
+      if (error instanceof VaultRegistryError) {
+        const code =
+          error.code === 'VAULT_ALREADY_EXISTS'
+            ? 'VAULT_ALREADY_LINKED'
+            : ('SYNC_FAILED' as WebDavSyncErrorCode);
+        const message =
+          error.code === 'DUPLICATE_VAULT_NAME'
+            ? 'A vault with this name already exists.'
+            : error.code === 'VAULT_ALREADY_EXISTS'
+              ? 'This vault is already linked on this device.'
+              : error.code === 'INVALID_VAULT_NAME'
+                ? 'Invalid local vault name.'
+                : 'Vault could not be registered.';
+        throw new WebDavSyncError(message, code);
+      }
+      throw error;
+    }
+    registeredVaultId = entry.id;
+
+    // --- Persist WebDAV profile (password encrypted via OS keyring only) ---
+    const dbEtag = dbDownload.etag ?? (await fetchRemoteDbEtagInDirectory(client, remoteVaultId));
+    const store = readStoreFile();
+    const profile: StoredWebDavProfile = {
+      enabled: true,
+      serverUrl: connection.serverUrl,
+      username: connection.username,
+      credentialStorage,
+      encryptedPassword,
+      remotePath: connection.remotePath,
+      autoSyncOnUnlock: input.autoSyncOnUnlock !== false,
+      autoSyncOnSave: input.autoSyncOnSave !== false,
+      allowInsecureLocalhost: connection.allowInsecureLocalhost,
+      lastSyncedAt: Date.now(),
+      lastSyncedDbSha256: manifest.dbSha256,
+      lastRemoteEtag: dbEtag,
+      lastError: null,
+      periodicSyncIntervalMinutes: isValidPeriodicInterval(input.periodicSyncIntervalMinutes)
+        ? input.periodicSyncIntervalMinutes
+        : WEBDAV_SYNC_CONFIG.DEFAULT_PERIODIC_INTERVAL_MINUTES,
+      pendingUpload: false,
+      consecutiveRetryFailures: 0,
+      nextRetryAt: null,
+    };
+    store.profiles[remoteVaultId] = profile;
+    writeStoreFile(store);
+
+    recordPreUnlockAuditEvent(remoteVaultId, {
+      eventType: 'webdav_vault_connected',
+      severity: 'info',
+      source: 'desktop',
+      metadata: {
+        remoteHost: client.getRemoteHost(),
+        attachmentCount: attachmentNames.length,
+      },
+    });
+    logger.info('Vault connected from WebDAV', {
+      vaultId: remoteVaultId,
+      remoteHost: client.getRemoteHost(),
+      attachmentCount: attachmentNames.length,
+    });
+
+    return {
+      vault: entry,
+      downloadedAttachments: attachmentNames.length,
+      credentialsSaved,
+      keyfileRequired,
+    };
+  } catch (error) {
+    // All-or-nothing rollback of any partially committed state.
+    if (registeredVaultId) {
+      try {
+        deleteVault(registeredVaultId);
+      } catch {
+        // Best-effort registry rollback.
+      }
+      registeredVaultId = null;
+    }
+    for (const filePath of committedFiles) {
+      try {
+        if (existsSync(filePath)) rmSync(filePath, { force: true });
+      } catch {
+        // Best-effort file rollback.
+      }
+    }
+    if (attachmentsDirCreated && finalAttachmentsDir) {
+      try {
+        rmSync(finalAttachmentsDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort directory rollback.
+      }
+    }
+    if (error instanceof WebDavSyncError || error instanceof WebDavError) throw error;
+    throw new WebDavSyncError('WebDAV vault connection failed.', 'SYNC_FAILED');
+  } finally {
+    if (verifiedAuthBytes) secureClear(verifiedAuthBytes);
+    if (verifiedDbBytes) secureClear(verifiedDbBytes);
+    password = secureClearString(password);
+    wipePasswordFromInput(input);
+    if (stagingDir) {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp cleanup errors.
+      }
+    }
   }
 }
 
@@ -1032,6 +1661,10 @@ function makeStatusEvent(
     status,
     lastSyncedAt: profile?.lastSyncedAt ?? null,
     lastError,
+    periodicSyncIntervalMinutes:
+      profile?.periodicSyncIntervalMinutes ?? WEBDAV_SYNC_CONFIG.DEFAULT_PERIODIC_INTERVAL_MINUTES,
+    pendingUpload: profile?.pendingUpload ?? false,
+    nextRetryAt: profile?.nextRetryAt ?? null,
     ...(mergePreview ? { mergePreview } : {}),
   };
 }
@@ -1041,6 +1674,7 @@ function recordSyncAudit(
     | 'webdav_sync_completed'
     | 'webdav_sync_conflict'
     | 'webdav_sync_failed'
+    | 'webdav_sync_retried'
     | 'sync_conflict_resolved',
   profile: StoredWebDavProfile | null,
   metadata: Record<string, string | number | boolean>,
@@ -1147,6 +1781,9 @@ async function runSyncVaultNow(vaultId: string, activeDek: Buffer): Promise<WebD
           lastSyncedDbSha256: localState.dbSha256,
           lastRemoteEtag: dbEtag,
           lastError: null,
+          pendingUpload: false,
+          consecutiveRetryFailures: 0,
+          nextRetryAt: null,
         }) ?? profile;
       emitStatus(makeStatusEvent(vaultId, 'synced', profile, null));
       recordSyncAudit('webdav_sync_completed', profile, {
@@ -1179,6 +1816,9 @@ async function runSyncVaultNow(vaultId: string, activeDek: Buffer): Promise<WebD
           lastSyncedDbSha256: localState.dbSha256,
           lastRemoteEtag: dbEtag,
           lastError: null,
+          pendingUpload: false,
+          consecutiveRetryFailures: 0,
+          nextRetryAt: null,
         }) ?? profile;
       emitStatus(makeStatusEvent(vaultId, 'synced', profile, null));
       logger.info('WebDAV sync completed', {
@@ -1253,6 +1893,9 @@ async function runSyncVaultNow(vaultId: string, activeDek: Buffer): Promise<WebD
           lastSyncedDbSha256: localState.dbSha256,
           lastRemoteEtag: dbEtag,
           lastError: null,
+          pendingUpload: false,
+          consecutiveRetryFailures: 0,
+          nextRetryAt: null,
         }) ?? profile;
       emitStatus(makeStatusEvent(vaultId, 'synced', profile, null));
       recordSyncAudit('webdav_sync_completed', profile, {
@@ -1307,6 +1950,9 @@ async function runSyncVaultNow(vaultId: string, activeDek: Buffer): Promise<WebD
           lastSyncedDbSha256: remoteManifest.dbSha256,
           lastRemoteEtag: remoteDbRes.etag ?? (await fetchRemoteDbEtag(clientWithVault)),
           lastError: null,
+          pendingUpload: false,
+          consecutiveRetryFailures: 0,
+          nextRetryAt: null,
         }) ?? profile;
       emitStatus(makeStatusEvent(vaultId, 'synced', profile, null));
       recordSyncAudit('webdav_sync_completed', profile, {
@@ -1338,8 +1984,13 @@ async function runSyncVaultNow(vaultId: string, activeDek: Buffer): Promise<WebD
     );
   } catch (error) {
     const safeMessage = getSafeErrorMessage(error);
-    const failedProfile = patchProfile(vaultId, { lastError: safeMessage }) ?? readProfile(vaultId);
-    emitStatus(makeStatusEvent(vaultId, 'error', failedProfile, safeMessage));
+    let failedProfile: StoredWebDavProfile | null;
+    if (isTransientNetworkError(error)) {
+      failedProfile = scheduleOfflineRetry(vaultId, error) ?? readProfile(vaultId);
+    } else {
+      failedProfile = patchProfile(vaultId, { lastError: safeMessage }) ?? readProfile(vaultId);
+      emitStatus(makeStatusEvent(vaultId, 'error', failedProfile, safeMessage));
+    }
     recordSyncAudit('webdav_sync_failed', failedProfile ?? profile, {
       syncOutcome: 'failed',
     });
@@ -1599,6 +2250,9 @@ async function runResolveWebDavConflict(
           lastSyncedDbSha256: remoteManifest.dbSha256,
           lastRemoteEtag: remoteDbEtag,
           lastError: null,
+          pendingUpload: false,
+          consecutiveRetryFailures: 0,
+          nextRetryAt: null,
         }) ?? profile;
       emitStatus(makeStatusEvent(vaultId, 'synced', profile, null));
       recordSyncAudit('sync_conflict_resolved', profile, {
@@ -1684,6 +2338,9 @@ async function runResolveWebDavConflict(
         lastSyncedDbSha256: localState.dbSha256,
         lastRemoteEtag: newEtag,
         lastError: null,
+        pendingUpload: false,
+        consecutiveRetryFailures: 0,
+        nextRetryAt: null,
       }) ?? profile;
 
     emitStatus(makeStatusEvent(vaultId, 'synced', profile, null));
@@ -1771,7 +2428,195 @@ export function scheduleAutoSyncAfterSave(vaultId?: string): void {
   }
 }
 
-/** Cancels debounced auto-sync timers (lock / quit / disconnect). */
+/** Clears any scheduled offline-retry timer for a vault. */
+function clearRetryTimer(vaultId: string): void {
+  const timer = retryTimers.get(vaultId);
+  if (timer) {
+    clearTimeout(timer);
+    retryTimers.delete(vaultId);
+  }
+}
+
+/**
+ * Classifies whether an error is worth retrying automatically. Only transient
+ * network failures and gateway/throttling HTTP statuses qualify. Auth errors
+ * (401/403), invalid config, integrity/decrypt failures, conflicts, and other
+ * permanent errors are never retried.
+ */
+export function isTransientNetworkError(error: unknown): boolean {
+  if (!(error instanceof WebDavError)) return false;
+  if (error.code === 'NETWORK_ERROR' || error.code === 'TIMEOUT') return true;
+  if (
+    typeof error.status === 'number' &&
+    (error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Starts (or restarts) the periodic background sync timer for a vault. Only
+ * runs when the profile is enabled and the interval is > 0. Ticks are skipped
+ * silently when the vault is not the active unlocked vault, a sync is already
+ * in flight, or auto-sync is suppressed (e.g. during a sync-triggered save).
+ */
+export function startPeriodicWebDavSync(vaultId: string): void {
+  assertSafeVaultId(vaultId);
+  stopPeriodicWebDavSync(vaultId);
+  const profile = readProfile(vaultId);
+  if (!profile || !profile.enabled) return;
+  const intervalMinutes = profile.periodicSyncIntervalMinutes;
+  if (!isValidPeriodicInterval(intervalMinutes) || intervalMinutes <= 0) return;
+
+  const timer = setInterval(() => {
+    try {
+      if (autoSyncSuppressDepth > 0) return;
+      const activeVaultId = sessionProvider?.getActiveVaultId();
+      if (!activeVaultId || activeVaultId !== vaultId) return;
+      const activeDek = sessionProvider?.getMasterKey();
+      if (!activeDek || activeDek.length !== 32) return;
+      if (inFlightSync.has(vaultId)) return;
+      void syncVaultNow(vaultId, activeDek).catch((error) => {
+        logger.warn('WebDAV periodic sync failed', {
+          vaultId,
+          code: getSafeErrorCode(error),
+        });
+      });
+    } catch {
+      // Periodic ticks must never throw uncaught.
+    }
+  }, intervalMinutes * 60_000);
+  if (typeof timer.unref === 'function') timer.unref();
+  periodicSyncTimers.set(vaultId, timer);
+}
+
+/** Stops the periodic sync timer for one vault, or all vaults when omitted. */
+export function stopPeriodicWebDavSync(vaultId?: string): void {
+  if (vaultId) {
+    const timer = periodicSyncTimers.get(vaultId);
+    if (timer) {
+      clearInterval(timer);
+      periodicSyncTimers.delete(vaultId);
+    }
+    return;
+  }
+  for (const timer of periodicSyncTimers.values()) {
+    clearInterval(timer);
+  }
+  periodicSyncTimers.clear();
+}
+
+/**
+ * Records a transient sync failure as a pending upload and schedules an
+ * exponential-backoff auto-retry (15s → 30s → 60s → 120s → 300s, max 5).
+ * Once the cap is exceeded, keeps `pendingUpload: true` and emits `'error'`.
+ */
+function scheduleOfflineRetry(vaultId: string, error: unknown): StoredWebDavProfile | null {
+  const existing = readProfile(vaultId);
+  if (!existing || !existing.enabled) return existing;
+
+  const safeMessage = getSafeErrorMessage(error);
+  const nextFailures = existing.consecutiveRetryFailures + 1;
+  clearRetryTimer(vaultId);
+
+  if (nextFailures <= WEBDAV_SYNC_CONFIG.MAX_AUTO_RETRIES) {
+    const schedule = WEBDAV_SYNC_CONFIG.RETRY_BACKOFF_SCHEDULE_MS;
+    const delayMs = schedule[Math.min(nextFailures - 1, schedule.length - 1)];
+    const nextRetryAt = Date.now() + delayMs;
+    const pendingProfile =
+      patchProfile(vaultId, {
+        pendingUpload: true,
+        consecutiveRetryFailures: nextFailures,
+        nextRetryAt,
+        lastError: safeMessage,
+      }) ?? existing;
+
+    emitStatus(makeStatusEvent(vaultId, 'pending_retry', pendingProfile, safeMessage));
+
+    const attempt = nextFailures;
+    const timer = setTimeout(() => {
+      retryTimers.delete(vaultId);
+      try {
+        const latest = readProfile(vaultId);
+        if (!latest || !latest.enabled || !latest.pendingUpload) return;
+        const activeVaultId = sessionProvider?.getActiveVaultId();
+        const activeDek = sessionProvider?.getMasterKey();
+        if (!activeVaultId || activeVaultId !== vaultId || !activeDek) return;
+        if (inFlightSync.has(vaultId)) return;
+
+        void syncVaultNow(vaultId, activeDek)
+          .then((result) => {
+            if (result.outcome === 'conflict') return;
+            const syncedProfile = readProfile(vaultId);
+            recordSyncAudit('webdav_sync_retried', syncedProfile ?? latest, {
+              retryAttempt: attempt,
+            });
+          })
+          .catch((retryError) => {
+            logger.warn('WebDAV auto-retry sync failed', {
+              vaultId,
+              code: getSafeErrorCode(retryError),
+            });
+          });
+      } catch {
+        // Retry ticks must never throw uncaught.
+      }
+    }, delayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    retryTimers.set(vaultId, timer);
+    return pendingProfile;
+  }
+
+  const exhaustedProfile =
+    patchProfile(vaultId, {
+      pendingUpload: true,
+      consecutiveRetryFailures: nextFailures,
+      nextRetryAt: null,
+      lastError: safeMessage,
+    }) ?? existing;
+  emitStatus(makeStatusEvent(vaultId, 'error', exhaustedProfile, safeMessage));
+  return exhaustedProfile;
+}
+
+/**
+ * Handles a renderer "network is back" hint. Throttled to at most once every
+ * 3 seconds. Immediately triggers `syncVaultNow()` once when the active vault
+ * has a pending upload and no sync is currently in flight.
+ */
+export function handleNetworkOnlineHint(vaultId?: string): boolean {
+  try {
+    const now = Date.now();
+    if (now - lastOnlineHintAt < ONLINE_HINT_THROTTLE_MS) return false;
+
+    const activeVaultId = sessionProvider?.getActiveVaultId() ?? null;
+    const target = vaultId ?? activeVaultId;
+    if (!target || !SAFE_VAULT_ID.test(target) || target !== activeVaultId) return false;
+
+    const activeDek = sessionProvider?.getMasterKey();
+    if (!activeDek || activeDek.length !== 32) return false;
+    if (inFlightSync.has(target)) return false;
+
+    const profile = readProfile(target);
+    if (!profile || !profile.enabled || !profile.pendingUpload) return false;
+
+    lastOnlineHintAt = now;
+    clearRetryTimer(target);
+    patchProfile(target, { nextRetryAt: null });
+
+    void syncVaultNow(target, activeDek).catch((error) => {
+      logger.warn('WebDAV online-hint sync failed', {
+        vaultId: target,
+        code: getSafeErrorCode(error),
+      });
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Cancels debounced auto-sync, periodic, and retry timers (lock / quit / disconnect). */
 export function cancelPendingWebDavSync(vaultId?: string): void {
   if (vaultId) {
     const timer = pendingAutoSyncTimers.get(vaultId);
@@ -1779,12 +2624,19 @@ export function cancelPendingWebDavSync(vaultId?: string): void {
       clearTimeout(timer);
       pendingAutoSyncTimers.delete(vaultId);
     }
+    clearRetryTimer(vaultId);
+    stopPeriodicWebDavSync(vaultId);
     return;
   }
   for (const timer of pendingAutoSyncTimers.values()) {
     clearTimeout(timer);
   }
   pendingAutoSyncTimers.clear();
+  for (const timer of retryTimers.values()) {
+    clearTimeout(timer);
+  }
+  retryTimers.clear();
+  stopPeriodicWebDavSync();
 }
 
 /**

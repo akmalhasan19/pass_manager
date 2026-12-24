@@ -39,7 +39,8 @@
         "UPDATE_EXTENSION_SETTINGS",
         "FOCUS_APP",
         "LIST_CARDS",
-        "GET_CARD_DETAILS"
+        "GET_CARD_DETAILS",
+        "GET_ITEM_CUSTOM_FIELDS"
       ],
       "description": "Message types sent from the browser extension TO the Electron host."
     },
@@ -58,6 +59,7 @@
         "FOCUS_APP_RESPONSE",
         "CARDS_LIST_RESPONSE",
         "CARD_DETAILS_RESPONSE",
+        "ITEM_CUSTOM_FIELDS_RESPONSE",
         "HOST_SHUTDOWN",
         "ERROR"
       ],
@@ -80,7 +82,8 @@
         "INTERNAL_ERROR",
         "RATE_LIMITED",
         "UNAUTHORIZED",
-        "CARD_NOT_FOUND"
+        "CARD_NOT_FOUND",
+        "CUSTOM_FIELD_NOT_FOUND"
       ],
       "description": "Standardized error codes for protocol-level errors."
     },
@@ -138,6 +141,11 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "description": "Seconds until current OTP code expires."
+        },
+        "customFieldCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of custom fields attached to this item."
         }
       }
     },
@@ -213,8 +221,15 @@
             },
             "field": {
               "type": "string",
-              "enum": ["username", "password", "otp"],
+              "enum": ["username", "password", "otp", "custom_field"],
               "description": "Which field to copy to clipboard."
+            },
+            "customFieldId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Required when field is custom_field. Validated anti-IDOR in the host."
             },
             "clearAfterSeconds": {
               "type": "integer",
@@ -222,7 +237,18 @@
               "maximum": 300,
               "description": "Auto-clear timeout in seconds. Default 45."
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "field": { "const": "custom_field" } },
+                "required": ["field"]
+              },
+              "then": {
+                "required": ["customFieldId"]
+              }
+            }
+          ]
         }
       ]
     },
@@ -347,7 +373,7 @@
             },
             "field": {
               "type": "string",
-              "enum": ["username", "password", "otp"],
+              "enum": ["username", "password", "otp", "custom_field"],
               "description": "Which field was copied."
             },
             "clearAfterSeconds": {
@@ -477,6 +503,11 @@
         "hasOtp": {
           "type": "boolean",
           "description": "Whether this item has OTP configured."
+        },
+        "customFieldCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of custom fields attached to this item."
         }
       }
     },
@@ -741,6 +772,73 @@
         }
       ]
     },
+    "GetItemCustomFieldsRequest": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "itemId"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "GET_ITEM_CUSTOM_FIELDS"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Vault item ID whose custom field metadata is requested."
+            }
+          }
+        }
+      ]
+    },
+    "ExtensionCustomFieldMeta": {
+      "type": "object",
+      "required": ["id", "label", "fieldType"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "label": {
+          "type": "string"
+        },
+        "fieldType": {
+          "type": "string",
+          "enum": ["text", "hidden", "url", "date"]
+        }
+      }
+    },
+    "ItemCustomFieldsResponse": {
+      "allOf": [
+        { "$ref": "#/definitions/ProtocolMessage" },
+        {
+          "type": "object",
+          "required": ["type", "itemId", "fields"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "ITEM_CUSTOM_FIELDS_RESPONSE"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fields": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/ExtensionCustomFieldMeta" },
+              "maxItems": 30,
+              "description": "Metadata-only custom fields (no values)."
+            }
+          }
+        }
+      ]
+    },
     "HostRequest": {
       "oneOf": [
         { "$ref": "#/definitions/GetCredentialsRequest" },
@@ -751,7 +849,8 @@
         { "$ref": "#/definitions/SearchItemsRequest" },
         { "$ref": "#/definitions/FocusAppRequest" },
         { "$ref": "#/definitions/ListCardsRequest" },
-        { "$ref": "#/definitions/GetCardDetailsRequest" }
+        { "$ref": "#/definitions/GetCardDetailsRequest" },
+        { "$ref": "#/definitions/GetItemCustomFieldsRequest" }
       ],
       "description": "Any message sent from the browser extension to the Electron host."
     },
@@ -767,6 +866,7 @@
         { "$ref": "#/definitions/FocusAppResponse" },
         { "$ref": "#/definitions/CardsListResponse" },
         { "$ref": "#/definitions/CardDetailsResponse" },
+        { "$ref": "#/definitions/ItemCustomFieldsResponse" },
         { "$ref": "#/definitions/ErrorResponse" }
       ],
       "description": "Any message sent from the Electron host to the browser extension."

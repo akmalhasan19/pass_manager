@@ -41,6 +41,9 @@ import {
   type FocusAppResponse,
   type ListCardsRequest,
   type GetCardDetailsRequest,
+  type GetItemCustomFieldsRequest,
+  type ItemCustomFieldsResponse,
+  type ExtensionCustomFieldMeta,
   type ErrorResponse,
 } from './nativeMessaging';
 
@@ -251,16 +254,37 @@ function validateCopyToClipboardRequest(
     };
   }
 
-  const validFields = ['username', 'password', 'otp'] as const;
+  const validFields = ['username', 'password', 'otp', 'custom_field'] as const;
   if (!validFields.includes(raw.field as (typeof validFields)[number])) {
     return {
       ok: false,
       error: {
         code: ErrorCode.INVALID_MESSAGE,
-        message: 'Missing or invalid "field" value. Must be "username", "password", or "otp".',
+        message:
+          'Missing or invalid "field" value. Must be "username", "password", "otp", or "custom_field".',
         field: 'field',
       },
     };
+  }
+
+  const field = raw.field as 'username' | 'password' | 'otp' | 'custom_field';
+  let customFieldId: string | undefined;
+  if (field === 'custom_field') {
+    if (
+      !isNonEmptyString(raw.customFieldId) ||
+      raw.customFieldId.length > 50 ||
+      !/^[A-Za-z0-9_-]+$/.test(raw.customFieldId)
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: ErrorCode.INVALID_MESSAGE,
+          message: 'Missing or invalid "customFieldId" field for custom_field copy.',
+          field: 'customFieldId',
+        },
+      };
+    }
+    customFieldId = raw.customFieldId;
   }
 
   const clearAfterSeconds =
@@ -274,8 +298,45 @@ function validateCopyToClipboardRequest(
       ...base,
       type: HostRequestType.COPY_TO_CLIPBOARD,
       itemId: raw.itemId,
-      field: raw.field as 'username' | 'password' | 'otp',
+      field,
+      ...(customFieldId !== undefined ? { customFieldId } : {}),
       clearAfterSeconds,
+    },
+  };
+}
+
+function validateGetItemCustomFieldsRequest(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<GetItemCustomFieldsRequest> {
+  if (!isNonEmptyString(raw.itemId)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "itemId" field.',
+        field: 'itemId',
+      },
+    };
+  }
+
+  if (raw.itemId.length > 50 || !/^[A-Za-z0-9_-]+$/.test(raw.itemId)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Invalid "itemId" format.',
+        field: 'itemId',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: HostRequestType.GET_ITEM_CUSTOM_FIELDS,
+      itemId: raw.itemId,
     },
   };
 }
@@ -707,6 +768,9 @@ export function validateIncomingRequest(data: unknown): ValidationResult<HostReq
     case HostRequestType.GET_CARD_DETAILS:
       return validateGetCardDetailsRequest(base, raw);
 
+    case HostRequestType.GET_ITEM_CUSTOM_FIELDS:
+      return validateGetItemCustomFieldsRequest(base, raw);
+
     default:
       return {
         ok: false,
@@ -778,6 +842,12 @@ function validateCredentialsResponse(
           ? item.additionalUrls.filter((url): url is string => typeof url === 'string').slice(0, 10)
           : undefined,
         matchedUrl: typeof item.matchedUrl === 'string' ? item.matchedUrl : undefined,
+        customFieldCount:
+          typeof item.customFieldCount === 'number' &&
+          Number.isInteger(item.customFieldCount) &&
+          item.customFieldCount >= 0
+            ? item.customFieldCount
+            : undefined,
       },
     },
   };
@@ -867,7 +937,7 @@ function validateClipboardConfirmationResponse(
   base: ProtocolMessage,
   raw: Record<string, unknown>,
 ): ValidationResult<ClipboardConfirmationResponse> {
-  const validFields = ['username', 'password', 'otp'] as const;
+  const validFields = ['username', 'password', 'otp', 'custom_field'] as const;
   const field = raw.field as string;
 
   if (!validFields.includes(field as (typeof validFields)[number])) {
@@ -886,7 +956,7 @@ function validateClipboardConfirmationResponse(
     value: {
       ...base,
       type: ExtensionResponseType.CLIPBOARD_CONFIRMATION,
-      field: field as 'username' | 'password' | 'otp',
+      field: field as 'username' | 'password' | 'otp' | 'custom_field',
       clearAfterSeconds: typeof raw.clearAfterSeconds === 'number' ? raw.clearAfterSeconds : 45,
     },
   };
@@ -996,6 +1066,11 @@ function validateSearchItemsResponse(
       emoji: typeof item.emoji === 'string' ? item.emoji : null,
       isFavorite: item.isFavorite === true,
       hasOtp: item.hasOtp === true,
+      ...(typeof item.customFieldCount === 'number' &&
+      Number.isInteger(item.customFieldCount) &&
+      item.customFieldCount >= 0
+        ? { customFieldCount: item.customFieldCount }
+        : {}),
     });
   }
 
@@ -1006,6 +1081,65 @@ function validateSearchItemsResponse(
       type: ExtensionResponseType.SEARCH_ITEMS_RESPONSE,
       items,
       totalCount: typeof raw.totalCount === 'number' ? raw.totalCount : items.length,
+    },
+  };
+}
+
+const VALID_CUSTOM_FIELD_TYPES = ['text', 'hidden', 'url', 'date'] as const;
+
+function validateItemCustomFieldsResponse(
+  base: ProtocolMessage,
+  raw: Record<string, unknown>,
+): ValidationResult<ItemCustomFieldsResponse> {
+  if (!isNonEmptyString(raw.itemId)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "itemId" field.',
+        field: 'itemId',
+      },
+    };
+  }
+
+  if (!Array.isArray(raw.fields)) {
+    return {
+      ok: false,
+      error: {
+        code: ErrorCode.INVALID_MESSAGE,
+        message: 'Missing or invalid "fields" array.',
+        field: 'fields',
+      },
+    };
+  }
+
+  const fields: ExtensionCustomFieldMeta[] = [];
+  for (const entry of raw.fields) {
+    if (!entry || typeof entry !== 'object') continue;
+    const field = entry as Record<string, unknown>;
+    if (
+      !isNonEmptyString(field.id) ||
+      typeof field.label !== 'string' ||
+      typeof field.fieldType !== 'string' ||
+      !(VALID_CUSTOM_FIELD_TYPES as readonly string[]).includes(field.fieldType)
+    ) {
+      continue;
+    }
+    fields.push({
+      id: field.id,
+      label: field.label,
+      fieldType: field.fieldType as ExtensionCustomFieldMeta['fieldType'],
+    });
+    if (fields.length >= 30) break;
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...base,
+      type: ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE,
+      itemId: raw.itemId,
+      fields,
     },
   };
 }
@@ -1094,6 +1228,9 @@ export function validateIncomingResponse(data: unknown): ValidationResult<Extens
 
     case ExtensionResponseType.FOCUS_APP_RESPONSE:
       return validateFocusAppResponse(base, raw);
+
+    case ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE:
+      return validateItemCustomFieldsResponse(base, raw);
 
     case ExtensionResponseType.ERROR:
       return validateErrorResponse(base, raw);

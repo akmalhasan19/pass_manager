@@ -115,11 +115,18 @@ export default function MainAppPage(): React.ReactElement {
       refreshVisibleData();
       void useWebDavStore.getState().loadConfig();
     };
+    // Fase 3 (v0.18.0): hint the main process when connectivity returns so any
+    // pending offline upload can be retried immediately.
+    const onOnline = () => {
+      void window.electron?.webdav?.notifyOnline?.();
+    };
     window.addEventListener(WEBDAV_CONFLICT_EVENT, onWebDavConflict);
     window.addEventListener(WEBDAV_DATA_CHANGED_EVENT, onWebDavDataChanged);
+    window.addEventListener('online', onOnline);
     return () => {
       window.removeEventListener(WEBDAV_CONFLICT_EVENT, onWebDavConflict);
       window.removeEventListener(WEBDAV_DATA_CHANGED_EVENT, onWebDavDataChanged);
+      window.removeEventListener('online', onOnline);
       cleanup();
     };
   }, [refreshVisibleData]);

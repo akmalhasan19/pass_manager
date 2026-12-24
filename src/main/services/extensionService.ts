@@ -34,6 +34,7 @@ import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import {
   CARD_AUTOFILL_CONFIG,
+  EXTENSION_CUSTOM_FIELD_CONFIG,
   MAX_FIELD_LENGTHS,
   PASSWORD_HISTORY_MAX_ENTRIES,
 } from '../../shared/constants';
@@ -59,9 +60,12 @@ import type {
   SearchItemMetadata,
   ListCardsRequest,
   GetCardDetailsRequest,
+  GetItemCustomFieldsRequest,
+  ExtensionCustomFieldMeta,
   CardBrand,
   CardSummaryMetadata,
 } from '../../shared/protocols/nativeMessaging';
+import { assertValidId } from '../../shared/sqlSafety';
 import { HostRequestType, ExtensionResponseType } from '../../shared/protocols/nativeMessaging';
 import { logger } from '../../shared/logger';
 import { writeToClipboard } from './clipboardService';
@@ -463,7 +467,7 @@ function buildEncryptedCredential(
   masterKey: Buffer,
   sessionKey: Buffer,
   includeOtp: boolean,
-  matching?: { matchedUrl?: string; additionalUrls?: string[] },
+  matching?: { matchedUrl?: string; additionalUrls?: string[]; customFieldCount?: number },
 ): EncryptedCredentialItem {
   let passwordEncrypted = '';
 
@@ -528,6 +532,9 @@ function buildEncryptedCredential(
   }
   if (additionalUrls.length > 0) {
     credential.additionalUrls = additionalUrls;
+  }
+  if (matching?.customFieldCount !== undefined) {
+    credential.customFieldCount = matching.customFieldCount;
   }
 
   return credential;
@@ -1072,10 +1079,12 @@ function handleGetMatchingItems(
       };
     }
 
+    const customFieldCounts = customFieldRepo.getCountsByItem();
     const encryptedItems = matched.map(({ item, matchedUrl, additionalUrls }) =>
       buildEncryptedCredential(item, masterKey, session.sharedKey, false, {
         matchedUrl,
         additionalUrls,
+        customFieldCount: customFieldCounts.get(item.id) ?? 0,
       }),
     );
 
@@ -1143,13 +1152,17 @@ function handleCopyToClipboard(
 
   try {
     let valueToCopy: string | null = null;
+    let clipboardType: 'username' | 'password' | 'otp' | 'other' = 'other';
+    let customFieldType: CustomField['fieldType'] | null = null;
 
     switch (request.field) {
       case 'username': {
         valueToCopy = item.username ?? '';
+        clipboardType = 'username';
         break;
       }
       case 'password': {
+        clipboardType = 'password';
         if (!item.passwordEncrypted) {
           return {
             requestId: request.requestId,
@@ -1169,6 +1182,7 @@ function handleCopyToClipboard(
         break;
       }
       case 'otp': {
+        clipboardType = 'otp';
         if (!item.otpSecretEncrypted) {
           return {
             requestId: request.requestId,
@@ -1194,6 +1208,52 @@ function handleCopyToClipboard(
           if (otpSecret) secureClearString(otpSecret);
           secureClear(otpBuf);
         }
+        break;
+      }
+      case 'custom_field': {
+        if (!request.customFieldId) {
+          return {
+            requestId: request.requestId,
+            timestamp: Date.now(),
+            protocolVersion: 1,
+            type: ExtensionResponseType.ERROR,
+            code: ErrorCode.INVALID_MESSAGE,
+            message: 'Missing or invalid "customFieldId" field.',
+          };
+        }
+        try {
+          assertValidId(request.customFieldId, 'customField');
+        } catch {
+          return {
+            requestId: request.requestId,
+            timestamp: Date.now(),
+            protocolVersion: 1,
+            type: ExtensionResponseType.ERROR,
+            code: ErrorCode.INVALID_MESSAGE,
+            message: 'Missing or invalid "customFieldId" field.',
+          };
+        }
+        const field = customFieldRepo.getById(request.customFieldId);
+        // Anti-IDOR: field must belong to the requested item (do not distinguish
+        // "not found" from "belongs to another item").
+        if (!field || field.itemId !== request.itemId) {
+          return {
+            requestId: request.requestId,
+            timestamp: Date.now(),
+            protocolVersion: 1,
+            type: ExtensionResponseType.ERROR,
+            code: ErrorCode.CUSTOM_FIELD_NOT_FOUND,
+            message: 'Custom field not found for this item.',
+          };
+        }
+        const valueBuf = Buffer.from(field.valueEncrypted);
+        try {
+          valueToCopy = decryptString(valueBuf, masterKey);
+        } finally {
+          secureClear(valueBuf);
+        }
+        clipboardType = field.fieldType === 'hidden' ? 'password' : 'other';
+        customFieldType = field.fieldType;
         break;
       }
       default: {
@@ -1226,7 +1286,7 @@ function handleCopyToClipboard(
     const copyResult = (() => {
       try {
         return writeToClipboard(valueToCopy, {
-          type: request.field,
+          type: clipboardType,
           clearAfterSeconds: clearSeconds,
           showToast: true,
         });
@@ -1241,6 +1301,15 @@ function handleCopyToClipboard(
       clearAfterSeconds: copyResult.clearAfterSeconds,
     });
     recordItemUsage(item.id, 'extension');
+    recordVaultActivity('extension');
+    if (customFieldType) {
+      recordAuditEvent({
+        eventType: 'extension_custom_field_copied',
+        severity: 'info',
+        source: 'extension',
+        metadata: { itemId: request.itemId, fieldType: customFieldType },
+      });
+    }
 
     return {
       requestId: request.requestId,
@@ -1569,6 +1638,87 @@ function handleUpdateItem(request: UpdateItemRequest, _session: SessionState): E
 }
 
 /**
+ * Handle GET_ITEM_CUSTOM_FIELDS: metadata-only custom field list for one item.
+ *
+ * SECURITY: returns ONLY `{ id, label, fieldType }`. `valueEncrypted` is never
+ * decrypted and never sent to the extension DOM. The actual copy happens in
+ * `handleCopyToClipboard` (`field: 'custom_field'`) in the main process.
+ */
+function handleGetItemCustomFields(
+  request: GetItemCustomFieldsRequest,
+  session: SessionState,
+): ExtensionResponse {
+  const vaultError = validateVaultContext(session);
+  if (vaultError) {
+    return { ...vaultError, requestId: request.requestId };
+  }
+
+  if (!isDatabaseOpen()) {
+    return createVaultLockedResponse(request);
+  }
+
+  try {
+    assertValidId(request.itemId, 'item');
+  } catch {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INVALID_MESSAGE,
+      message: 'Missing or invalid "itemId" field.',
+    };
+  }
+
+  const item = itemRepo.getById(request.itemId);
+  if (!item) {
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.ITEM_NOT_FOUND,
+      message: `Item not found: ${request.itemId}`,
+    };
+  }
+
+  try {
+    const fields: ExtensionCustomFieldMeta[] = customFieldRepo
+      .getByItemId(item.id)
+      .slice(0, EXTENSION_CUSTOM_FIELD_CONFIG.MAX_FIELDS_PER_ITEM)
+      .map((field) => ({
+        id: field.id,
+        label: field.label,
+        fieldType: field.fieldType,
+      }));
+
+    recordVaultActivity('extension');
+
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE,
+      itemId: item.id,
+      fields,
+    };
+  } catch (cause) {
+    logger.error('Failed to load custom field metadata for extension', {
+      itemId: request.itemId,
+      cause: cause instanceof Error ? cause.message : String(cause),
+    });
+    return {
+      requestId: request.requestId,
+      timestamp: Date.now(),
+      protocolVersion: 1,
+      type: ExtensionResponseType.ERROR,
+      code: ErrorCode.INTERNAL_ERROR,
+      message: `Failed to load custom fields: ${cause instanceof Error ? cause.message : String(cause)}`,
+    };
+  }
+}
+
+/**
  * Handle SEARCH_ITEMS: Metadata-only vault search for the popup.
  *
  * Uses the in-memory search index (notes excluded per Fase 5 plan) and
@@ -1597,6 +1747,7 @@ function handleSearchItems(request: SearchItemsRequest, _session: SessionState):
       limit,
     });
 
+    const customFieldCounts = customFieldRepo.getCountsByItem();
     const items: SearchItemMetadata[] = [];
     for (const result of results) {
       const item = itemRepo.getById(result.id);
@@ -1609,6 +1760,7 @@ function handleSearchItems(request: SearchItemsRequest, _session: SessionState):
         emoji: item.emoji ?? null,
         isFavorite: item.isFavorite,
         hasOtp: item.otpSecretEncrypted !== null && item.otpSecretEncrypted !== undefined,
+        customFieldCount: customFieldCounts.get(item.id) ?? 0,
       });
     }
 
@@ -1818,6 +1970,9 @@ export function handleExtensionRequest(
 
     case HostRequestType.GET_CARD_DETAILS:
       return handleGetCardDetails(request as GetCardDetailsRequest, session);
+
+    case HostRequestType.GET_ITEM_CUSTOM_FIELDS:
+      return handleGetItemCustomFields(request as GetItemCustomFieldsRequest, session);
 
     default: {
       const _exhaustive: never = request;

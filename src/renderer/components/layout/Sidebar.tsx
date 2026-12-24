@@ -121,9 +121,11 @@ export default function Sidebar(): React.ReactElement {
         ? 'bg-accent-500 animate-pulse'
         : webDavStatus === 'conflict'
           ? 'bg-amber-500'
-          : webDavStatus === 'error'
-            ? 'bg-danger-500'
-            : 'bg-surface-400';
+          : webDavStatus === 'pending_retry'
+            ? 'bg-amber-500 animate-pulse'
+            : webDavStatus === 'error'
+              ? 'bg-danger-500'
+              : 'bg-surface-400';
 
   const [exportFolderTarget, setExportFolderTarget] = useState<{
     id: string;
@@ -979,10 +981,18 @@ export default function Sidebar(): React.ReactElement {
         {webDavEnabled && (
           <button
             type="button"
-            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-200/60 disabled:opacity-60 dark:text-surface-300 dark:hover:bg-surface-700/60"
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface-200/60 disabled:opacity-60 dark:hover:bg-surface-700/60 ${
+              webDavStatus === 'pending_retry'
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-surface-700 dark:text-surface-300'
+            }`}
             disabled={isSyncingWebDav}
             onClick={() => void handleQuickWebDavSync()}
-            title={t(`settings.sync.webdav.status.${webDavStatus}`)}
+            title={
+              webDavStatus === 'pending_retry'
+                ? `${t('settings.sync.webdav.status.pending_retry')} — ${t('settings.sync.webdav.retry.pendingBadge')}`
+                : t(`settings.sync.webdav.status.${webDavStatus}`)
+            }
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -1001,7 +1011,9 @@ export default function Sidebar(): React.ReactElement {
             <span className="flex-1 truncate text-left">
               {isSyncingWebDav
                 ? t('settings.sync.webdav.syncing')
-                : t('settings.sync.webdav.syncNow')}
+                : webDavStatus === 'pending_retry'
+                  ? t('settings.sync.webdav.retry.pendingBadge')
+                  : t('settings.sync.webdav.syncNow')}
             </span>
             <span className={`h-2 w-2 shrink-0 rounded-full ${webDavDotClass}`} />
           </button>

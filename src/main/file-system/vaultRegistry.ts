@@ -404,6 +404,124 @@ export function createVault(input: CreateVaultInput): VaultRegistryEntry {
   return entry;
 }
 
+export interface RegisterManagedVaultWithIdInput {
+  /** Explicit UUID v4 vault id preserved from the source vault (e.g. WebDAV onboarding). */
+  id: string;
+  name: string;
+  /** Absolute path to the managed database file. Defaults to `vaults/vault-{id}.db`. */
+  databasePath?: string;
+}
+
+/**
+ * Registers a managed vault with an explicit UUID v4 id.
+ *
+ * Used when adopting an already-encrypted vault from another device (e.g.
+ * pulling from WebDAV) where the AAD-bound `vaultId` must be preserved to keep
+ * `masterKeySlot` / `recoveryKeySlot` valid. Rejects duplicates cleanly before
+ * writing the registry (backed up first).
+ */
+export function registerManagedVaultWithId(
+  input: RegisterManagedVaultWithIdInput,
+): VaultRegistryEntry {
+  const registry = loadRegistry();
+
+  if (!input || typeof input !== 'object') {
+    throw new VaultRegistryError('Invalid vault registration input', 'INVALID_VAULT_ENTRY');
+  }
+
+  if (typeof input.id !== 'string' || !isValidVaultId(input.id)) {
+    throw new VaultRegistryError('Vault id is not a valid UUID v4', 'INVALID_VAULT_ID', {
+      id: input.id,
+    });
+  }
+
+  if (registry.vaults.some((v) => v.id === input.id)) {
+    throw new VaultRegistryError('A vault with this id already exists', 'VAULT_ALREADY_EXISTS', {
+      id: input.id,
+    });
+  }
+
+  const rawValidationError = validateVaultName(input.name);
+  if (rawValidationError) {
+    throw new VaultRegistryError('Vault name is invalid', 'INVALID_VAULT_NAME', {
+      errorKey: rawValidationError,
+    });
+  }
+
+  const sanitizedName = sanitizeForField('vaultName', input.name);
+  const validationError = validateVaultName(sanitizedName);
+  if (validationError) {
+    throw new VaultRegistryError('Vault name is invalid', 'INVALID_VAULT_NAME', {
+      errorKey: validationError,
+    });
+  }
+
+  const normalizedName = sanitizedName.trim();
+  const normalizedForComparison = normalizeForComparison(normalizedName);
+  const duplicateName = registry.vaults.find(
+    (v) => normalizeForComparison(v.name) === normalizedForComparison,
+  );
+  if (duplicateName) {
+    throw new VaultRegistryError(
+      'A vault with the name "' + normalizedName + '" already exists',
+      'DUPLICATE_VAULT_NAME',
+      { existingName: duplicateName.name },
+    );
+  }
+
+  let databasePath: string;
+  if (input.databasePath !== undefined && input.databasePath !== null) {
+    if (typeof input.databasePath !== 'string' || input.databasePath.trim().length === 0) {
+      throw new VaultRegistryError('Invalid vault database path', 'INVALID_VAULT_ENTRY', {
+        id: input.id,
+      });
+    }
+    const trimmedPath = input.databasePath.trim();
+    if (containsPathTraversal(trimmedPath) || !isAbsolute(trimmedPath)) {
+      throw new VaultRegistryError(
+        'Vault database path must be an absolute path without traversal sequences',
+        'INVALID_VAULT_ENTRY',
+        { id: input.id },
+      );
+    }
+    databasePath = trimmedPath;
+  } else {
+    databasePath = resolveVaultDatabasePath(input.id);
+  }
+
+  const now = Date.now();
+  const isFirstVault = registry.vaults.length === 0;
+  const maxSortOrder = registry.vaults.reduce((max, v) => Math.max(max, v.sortOrder), 0);
+
+  const entry: VaultRegistryEntry = {
+    id: input.id,
+    name: normalizedName,
+    databasePath,
+    createdAt: now,
+    lastOpenedAt: null,
+    lastOpenedVersion: null,
+    description: null,
+    color: null,
+    icon: null,
+    isDefault: isFirstVault,
+    sortOrder: maxSortOrder + 1,
+    isCustomLocation: false,
+    storageMode: 'managed',
+    vaultDirectory: null,
+  };
+
+  // Atomic save with a pre-mutation backup of the existing registry file.
+  backupRegistryFile();
+  registry.vaults.push(entry);
+  saveRegistry(registry);
+
+  logger.info('Managed vault registered with explicit id', {
+    vaultId: input.id,
+    name: normalizedName,
+  });
+  return entry;
+}
+
 export type UpdateVaultInput = Partial<
   Pick<
     VaultRegistryEntry,

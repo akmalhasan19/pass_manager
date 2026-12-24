@@ -41,6 +41,7 @@ export enum HostRequestType {
   FOCUS_APP = 'FOCUS_APP',
   LIST_CARDS = 'LIST_CARDS',
   GET_CARD_DETAILS = 'GET_CARD_DETAILS',
+  GET_ITEM_CUSTOM_FIELDS = 'GET_ITEM_CUSTOM_FIELDS',
 }
 
 /** Messages sent from the Electron host TO the browser extension. */
@@ -57,6 +58,7 @@ export enum ExtensionResponseType {
   FOCUS_APP_RESPONSE = 'FOCUS_APP_RESPONSE',
   CARDS_LIST_RESPONSE = 'CARDS_LIST_RESPONSE',
   CARD_DETAILS_RESPONSE = 'CARD_DETAILS_RESPONSE',
+  ITEM_CUSTOM_FIELDS_RESPONSE = 'ITEM_CUSTOM_FIELDS_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
 }
@@ -137,13 +139,39 @@ export interface CopyToClipboardRequest extends ProtocolMessage {
   itemId: string;
 
   /** Which field to copy. */
-  field: 'username' | 'password' | 'otp';
+  field: 'username' | 'password' | 'otp' | 'custom_field';
+
+  /** Wajib saat field === 'custom_field'. Divalidasi anti-IDOR di Main Process. */
+  customFieldId?: string;
 
   /**
    * Auto-clear timeout in seconds. After this duration the clipboard
    * is wiped. Defaults to 45 seconds.
    */
   clearAfterSeconds?: number;
+}
+
+/**
+ * Request metadata-only custom field list for a single item.
+ * The host returns ONLY `{ id, label, fieldType }` — never decrypted values.
+ */
+export interface GetItemCustomFieldsRequest extends ProtocolMessage {
+  type: HostRequestType.GET_ITEM_CUSTOM_FIELDS;
+  itemId: string;
+}
+
+/** Metadata-only custom field projection (zero secret). */
+export interface ExtensionCustomFieldMeta {
+  id: string;
+  label: string;
+  fieldType: 'text' | 'hidden' | 'url' | 'date';
+}
+
+/** Response to GET_ITEM_CUSTOM_FIELDS containing metadata-only fields. */
+export interface ItemCustomFieldsResponse extends ProtocolMessage {
+  type: ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE;
+  itemId: string;
+  fields: ExtensionCustomFieldMeta[];
 }
 
 /**
@@ -302,6 +330,9 @@ export interface EncryptedCredentialItem {
 
   /** Seconds remaining until the current OTP code expires. Null if no OTP. */
   otpRemainingSeconds: number | null;
+
+  /** Number of custom fields attached to this item (metadata-only count). */
+  customFieldCount?: number;
 }
 
 /**
@@ -360,7 +391,7 @@ export interface ClipboardConfirmationResponse extends ProtocolMessage {
   type: ExtensionResponseType.CLIPBOARD_CONFIRMATION;
 
   /** Which field was copied. */
-  field: 'username' | 'password' | 'otp';
+  field: 'username' | 'password' | 'otp' | 'custom_field';
 
   /** The auto-clear timeout applied (in seconds). */
   clearAfterSeconds: number;
@@ -394,6 +425,8 @@ export interface SearchItemMetadata {
   emoji: string | null;
   isFavorite: boolean;
   hasOtp: boolean;
+  /** Number of custom fields attached to this item (metadata-only count). */
+  customFieldCount?: number;
 }
 
 /** Response to SEARCH_ITEMS containing metadata-only search results. */
@@ -540,6 +573,7 @@ export enum ErrorCode {
   PAIRING_REJECTED = 'PAIRING_REJECTED',
   PAIRING_TIMEOUT = 'PAIRING_TIMEOUT',
   CARD_NOT_FOUND = 'CARD_NOT_FOUND',
+  CUSTOM_FIELD_NOT_FOUND = 'CUSTOM_FIELD_NOT_FOUND',
 }
 
 // ---------------------------------------------------------------------------
@@ -558,7 +592,8 @@ export type HostRequest =
   | UpdateExtensionSettingsRequest
   | FocusAppRequest
   | ListCardsRequest
-  | GetCardDetailsRequest;
+  | GetCardDetailsRequest
+  | GetItemCustomFieldsRequest;
 
 /** All response message types that can be sent from the host to the extension. */
 export type ExtensionResponse =
@@ -574,6 +609,7 @@ export type ExtensionResponse =
   | FocusAppResponse
   | CardsListResponse
   | CardDetailsResponse
+  | ItemCustomFieldsResponse
   | HostShutdownResponse
   | ErrorResponse;
 
@@ -632,6 +668,10 @@ export function isListCardsRequest(msg: HostRequest): msg is ListCardsRequest {
 
 export function isGetCardDetailsRequest(msg: HostRequest): msg is GetCardDetailsRequest {
   return msg.type === HostRequestType.GET_CARD_DETAILS;
+}
+
+export function isGetItemCustomFieldsRequest(msg: HostRequest): msg is GetItemCustomFieldsRequest {
+  return msg.type === HostRequestType.GET_ITEM_CUSTOM_FIELDS;
 }
 
 export function isExtensionResponse(msg: ProtocolAnyMessage): msg is ExtensionResponse {
@@ -694,6 +734,12 @@ export function isCardsListResponse(msg: ExtensionResponse): msg is CardsListRes
 
 export function isCardDetailsResponse(msg: ExtensionResponse): msg is CardDetailsResponse {
   return msg.type === ExtensionResponseType.CARD_DETAILS_RESPONSE;
+}
+
+export function isItemCustomFieldsResponse(
+  msg: ExtensionResponse,
+): msg is ItemCustomFieldsResponse {
+  return msg.type === ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE;
 }
 
 export function isHostShutdownResponse(msg: ExtensionResponse): msg is HostShutdownResponse {

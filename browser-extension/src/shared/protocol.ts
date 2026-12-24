@@ -31,6 +31,7 @@ export enum HostRequestType {
   FOCUS_APP = 'FOCUS_APP',
   LIST_CARDS = 'LIST_CARDS',
   GET_CARD_DETAILS = 'GET_CARD_DETAILS',
+  GET_ITEM_CUSTOM_FIELDS = 'GET_ITEM_CUSTOM_FIELDS',
 }
 
 export enum ExtensionResponseType {
@@ -46,6 +47,7 @@ export enum ExtensionResponseType {
   FOCUS_APP_RESPONSE = 'FOCUS_APP_RESPONSE',
   CARDS_LIST_RESPONSE = 'CARDS_LIST_RESPONSE',
   CARD_DETAILS_RESPONSE = 'CARD_DETAILS_RESPONSE',
+  ITEM_CUSTOM_FIELDS_RESPONSE = 'ITEM_CUSTOM_FIELDS_RESPONSE',
   HOST_SHUTDOWN = 'HOST_SHUTDOWN',
   ERROR = 'ERROR',
 }
@@ -73,6 +75,7 @@ export enum ErrorCode {
   PAIRING_REJECTED = 'PAIRING_REJECTED',
   PAIRING_TIMEOUT = 'PAIRING_TIMEOUT',
   CARD_NOT_FOUND = 'CARD_NOT_FOUND',
+  CUSTOM_FIELD_NOT_FOUND = 'CUSTOM_FIELD_NOT_FOUND',
 }
 
 // ---------------------------------------------------------------------------
@@ -105,8 +108,28 @@ export interface GetMatchingItemsRequest extends ProtocolMessage {
 export interface CopyToClipboardRequest extends ProtocolMessage {
   type: HostRequestType.COPY_TO_CLIPBOARD;
   itemId: string;
-  field: 'username' | 'password' | 'otp';
+  field: 'username' | 'password' | 'otp' | 'custom_field';
+  /** Required when field === 'custom_field'. Validated anti-IDOR by the host. */
+  customFieldId?: string;
   clearAfterSeconds?: number;
+}
+
+export interface GetItemCustomFieldsRequest extends ProtocolMessage {
+  type: HostRequestType.GET_ITEM_CUSTOM_FIELDS;
+  itemId: string;
+}
+
+/** Metadata-only custom field projection (zero secret). */
+export interface ExtensionCustomFieldMeta {
+  id: string;
+  label: string;
+  fieldType: 'text' | 'hidden' | 'url' | 'date';
+}
+
+export interface ItemCustomFieldsResponse extends ProtocolMessage {
+  type: ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE;
+  itemId: string;
+  fields: ExtensionCustomFieldMeta[];
 }
 
 export interface LockVaultRequest extends ProtocolMessage {
@@ -186,7 +209,8 @@ export type HostRequest =
   | UpdateExtensionSettingsRequest
   | FocusAppRequest
   | ListCardsRequest
-  | GetCardDetailsRequest;
+  | GetCardDetailsRequest
+  | GetItemCustomFieldsRequest;
 
 // ---------------------------------------------------------------------------
 // Response payloads (host → extension)
@@ -204,6 +228,7 @@ export interface EncryptedCredentialItem {
   emoji: string | null;
   otpCode: string | null;
   otpRemainingSeconds: number | null;
+  customFieldCount?: number;
 }
 
 export interface CredentialsResponse extends ProtocolMessage {
@@ -243,7 +268,7 @@ export interface VaultLockedResponse extends ProtocolMessage {
 
 export interface ClipboardConfirmationResponse extends ProtocolMessage {
   type: ExtensionResponseType.CLIPBOARD_CONFIRMATION;
-  field: 'username' | 'password' | 'otp';
+  field: 'username' | 'password' | 'otp' | 'custom_field';
   clearAfterSeconds: number;
 }
 
@@ -293,6 +318,7 @@ export interface SearchItemMetadata {
   emoji: string | null;
   isFavorite: boolean;
   hasOtp: boolean;
+  customFieldCount?: number;
 }
 
 export interface SearchItemsResponse extends ProtocolMessage {
@@ -340,6 +366,7 @@ export type ExtensionResponse =
   | FocusAppResponse
   | CardsListResponse
   | CardDetailsResponse
+  | ItemCustomFieldsResponse
   | HostShutdownResponse
   | ErrorResponse;
 

@@ -107,6 +107,11 @@ export const IPC_CHANNELS = {
   WEBDAV_SYNC_NOW: 'webdav:syncNow',
   WEBDAV_RESOLVE_CONFLICT: 'webdav:resolveConflict',
   WEBDAV_STATUS_CHANGED: 'webdav:statusChanged',
+  // WebDAV New-Device Onboarding (v0.18.0) — callable before vault unlock
+  WEBDAV_DISCOVER_VAULTS: 'webdav:discoverVaults',
+  WEBDAV_CONNECT_VAULT: 'webdav:connectVault',
+  // WebDAV offline retry hint (v0.18.0 Fase 3) — renderer online event
+  WEBDAV_NOTIFY_ONLINE: 'webdav:notifyOnline',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',

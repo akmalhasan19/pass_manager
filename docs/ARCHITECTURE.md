@@ -896,6 +896,26 @@ Settings / Sidebar / MainAppPage
 
 The state machine covers first push, up-to-date, fast-forward push/pull, HTTP 412 races, and true conflicts. Remote DB bytes are size-capped, SPDB/SHA-256 checked, and decryption-tested before atomic replacement. Conflicts create a `pre_conflict` snapshot and reuse `inspectVaultMerge` / `executeSmartMerge` plus `SyncMergeConflictModal`; differential attachment sync rejects traversal names. HTTPS is required for public hosts, loopback HTTP requires explicit opt-in, redirects are manual, and logs contain only safe host/status metadata.
 
+## WebDAV Onboarding, Background Sync & Extension Custom Fields (v0.18.0)
+
+Detailed design and rationale: [DESIGN-WEBDAV-ONBOARDING-BACKGROUND-SYNC-EXTENSION-CUSTOM-FIELDS.md](DESIGN-WEBDAV-ONBOARDING-BACKGROUND-SYNC-EXTENSION-CUSTOM-FIELDS.md).
+
+### New-device onboarding (`Connect from WebDAV`)
+
+`LinkWebDavVaultDialog` is available from the lock screen before any local vault exists. It discovers candidate vaults via `webdav:discoverVaults` (UUID v4 IDs, metadata-only summary), pulls the selected encrypted vault into a temporary staging area, and verifies SPDB magic/format, manifest SHA-256, and decryption/`vault.auth.json` consistency before registering a local vault that preserves the original `remoteVaultId` and `recoveryKeySlot`. Failures roll back staging; the WebDAV password lives only in renderer refs and is wiped on close/unmount/success. Credentials are stored through `safeStorage` when available or a DEK-wrapped fallback, never as plaintext on disk.
+
+### Periodic background sync & offline retry
+
+The persisted profile adds `periodicSyncIntervalMinutes` (0 disables, options 5/15/30/60) plus dirty-state fields `pendingUpload`, `consecutiveRetryFailures`, and `nextRetryAt`. While the vault is unlocked, `webdavSyncService.ts` schedules periodic ticks (skipped when a sync is in flight), starts them when settings are saved/unlocked, and cancels them on lock or suspend. Save-triggered auto-sync (5 s debounce) marks `pendingUpload`; transient network/5xx failures transition the status to `pending_retry` with exponential backoff 15 s → 300 s (capped at 5 attempts) while auth/integrity/conflict errors are not retried. A renderer `online` listener calls `webdav:notifyOnline` to reset the waiting period and attempt an immediate push. Status surfaces in Settings/Data and the Sidebar quick-sync badge; retry/resume/completion events are audited with metadata only (`remoteHost`, attempt count).
+
+### Browser extension custom fields parity
+
+Native Messaging Protocol v1 stays additive-only (`PROTOCOL_VERSION = 1`): `GET_ITEM_CUSTOM_FIELDS` returns metadata only (`id`, `label`, `type`, `isHidden`) and `COPY_TO_CLIPBOARD` accepts `field: 'custom_field'` with `customFieldId`. `extensionService.ts` validates item ownership (anti-IDOR), decrypts only the requested value transiently, copies via concealed clipboard, wipes plaintext/buffers in `finally`, and records metadata-only usage/audit. `SearchItemMetadata`/`EncryptedCredentialItem` gain optional `customFieldCount`, rendered as a badge in the extension popup; the schema (`native-messaging-v1.schema.json`) adds the additive messages, and popup sanitization uses `escapeHtml`.
+
+### v0.18.0 tests
+
+New suites: `tests/unit/services/extensionService.customFields.test.ts`, `browser-extension/tests/custom-fields-popup.test.ts`, `tests/unit/services/webdavOnboarding.test.ts`, `tests/unit/services/webdavPeriodicAndRetry.test.ts`, integration `webdavOnboardingFlow.test.ts` and `webdavOfflineRetryFlow.test.ts`, and Playwright `v18-webdav-onboarding-retry-extension-fields.spec.ts`.
+
 ## Build Pipeline
 
 ```
@@ -944,6 +964,7 @@ tests/
 │   └── v15-concealed-clipboard-url-match-duplicate-merge # Concealed clipboard toggle, URL match mode, duplicate merge flow
 │   └── v16-usage-tracking-masked-notes-cross-vault # Usage tracking settings/reset, masked secret notes reveal/copy/search exclusion, cross-vault copy/move + vault switch
 │   └── v17-revisions-webdav-search-operators # Structured operators/pills, revision preview/restore, WebDAV conflict + smart merge
+│   └── v18-webdav-onboarding-retry-extension-fields # Lock Screen Connect from WebDAV, periodic interval, pending_retry + recovery
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation
@@ -951,9 +972,10 @@ tests/
     └── bundle size         # Build output analysis
 ```
 
-`browser-extension/tests/` (Vitest, 17 files / 304 tests) covers extension
+`browser-extension/tests/` (Vitest, 18 files / 309 tests) covers extension
 crypto, native messaging, anti-phishing, sanitization, suspicious-activity
 detection, content-script update prompts, the popup generator, context menus,
-content-script context fill, keyboard autofill, rate limiting, and card
-autofill; the extension builds to `browser-extension/dist/{chrome,firefox,edge}/`
-via `npm run build:chrome|firefox|edge` (or `npm run build:all`).
+content-script context fill, keyboard autofill, rate limiting, card autofill,
+and custom-fields popup rendering/copy; the extension builds to
+`browser-extension/dist/{chrome,firefox,edge}/` via
+`npm run build:chrome|firefox|edge` (or `npm run build:all`).

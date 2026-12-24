@@ -236,11 +236,13 @@ function registerAllHandlers(): void {
   // then notify the renderer (AUTH_LOCKED is sent by the lock callback; the
   // legacy power-monitor DOM events are still forwarded for existing listeners).
   powerMonitor.on('lock-screen', () => {
+    cancelPendingWebDavSync();
     handleOsLockTrigger('os_lock_screen');
     mainWindow?.webContents.send(IPC_CHANNELS.POWER_MONITOR_LOCK_SCREEN);
   });
 
   powerMonitor.on('suspend', () => {
+    cancelPendingWebDavSync();
     handleOsLockTrigger('os_suspend');
     mainWindow?.webContents.send(IPC_CHANNELS.POWER_MONITOR_SUSPEND);
   });

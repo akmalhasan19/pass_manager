@@ -100,6 +100,7 @@ import {
   type CardsListResponse,
   type GetCardDetailsRequest,
   type CardDetailsResponse,
+  type GetItemCustomFieldsRequest,
 } from '../shared/protocol';
 
 // ---------------------------------------------------------------------------
@@ -124,6 +125,7 @@ const RATE_LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   [HostRequestType.FOCUS_APP]: { maxRequests: 10, windowMs: 60_000 },
   [HostRequestType.LIST_CARDS]: { maxRequests: 10, windowMs: 60_000 },
   [HostRequestType.GET_CARD_DETAILS]: { maxRequests: 10, windowMs: 60_000 },
+  [HostRequestType.GET_ITEM_CUSTOM_FIELDS]: { maxRequests: 20, windowMs: 60_000 },
   FILL_CARD: { maxRequests: 10, windowMs: 60_000 },
 };
 
@@ -1157,6 +1159,12 @@ async function handleContentMessage(
     case HostRequestType.GET_CARD_DETAILS:
       response = await sendEncryptedRequest<ExtensionResponse>(
         message as GetCardDetailsRequest,
+      );
+      break;
+
+    case HostRequestType.GET_ITEM_CUSTOM_FIELDS:
+      response = await sendEncryptedRequest<ExtensionResponse>(
+        message as GetItemCustomFieldsRequest,
       );
       break;
 

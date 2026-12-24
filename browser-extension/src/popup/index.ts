@@ -28,6 +28,9 @@ import {
   type CardsListResponse,
   type GetCardDetailsRequest,
   type CardDetailsResponse,
+  type GetItemCustomFieldsRequest,
+  type ExtensionCustomFieldMeta,
+  type ItemCustomFieldsResponse,
 } from '../shared/protocol';
 import { secureClearString } from '../shared/secureMemory';
 import { generatePassword, generatePassphrase } from '@app-shared/passwordGenerator';
@@ -82,6 +85,36 @@ const genFillBtn = document.getElementById('genFillBtn')!;
 
 let allItems: EncryptedCredentialItem[] = [];
 let expandedItemId: string | null = null;
+
+// ---------------------------------------------------------------------------
+// Fase 1 v0.18.0: custom fields metadata cache (RAM-only, metadata-only)
+// ---------------------------------------------------------------------------
+
+/**
+ * Metadata-only cache of custom fields keyed by item ID.
+ * Never contains secret values; lives only in popup RAM and is cleared on close.
+ */
+const customFieldsCache = new Map<string, ExtensionCustomFieldMeta[]>();
+
+window.addEventListener('pagehide', () => {
+  customFieldsCache.clear();
+});
+
+const CUSTOM_FIELD_TYPE_LABELS: Record<ExtensionCustomFieldMeta['fieldType'], string> = {
+  hidden: 'Hidden',
+  url: 'URL',
+  date: 'Date',
+  text: 'Text',
+};
+
+function getCustomFieldTypeLabel(fieldType: ExtensionCustomFieldMeta['fieldType']): string {
+  return CUSTOM_FIELD_TYPE_LABELS[fieldType] ?? 'Text';
+}
+
+function renderCustomFieldBadge(customFieldCount?: number): string {
+  if (!customFieldCount || customFieldCount <= 0) return '';
+  return `<span class="custom-field-badge" title="${customFieldCount} custom field${customFieldCount === 1 ? '' : 's'}">🧩 ${customFieldCount}</span>`;
+}
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let currentPreferences: ExtensionPreferences | null = null;
 
@@ -416,11 +449,12 @@ function createItemRow(item: EncryptedCredentialItem): HTMLElement {
 
   const faviconHtml = renderFaviconHtml(item.url, item.title);
   const otpBadge = item.otpCode ? '<span class="otp-badge">OTP</span>' : '';
+  const customFieldBadge = renderCustomFieldBadge(item.customFieldCount);
 
   itemEl.innerHTML = `
     <div class="credential-favicon">${faviconHtml}</div>
     <div class="credential-info">
-      <div class="credential-title">${escapeHtml(item.title || 'Untitled')}${otpBadge}</div>
+      <div class="credential-title">${escapeHtml(item.title || 'Untitled')}${otpBadge}${customFieldBadge}</div>
       <div class="credential-username">${escapeHtml(item.username)}</div>
     </div>
     <div class="credential-row-actions" aria-label="Quick copy actions">
@@ -448,6 +482,8 @@ function createActionsRow(item: EncryptedCredentialItem): HTMLElement {
   actionsRow.style.display = 'none';
   actionsRow.dataset.forId = item.id;
 
+  const hasCustomFields = !!item.customFieldCount && item.customFieldCount > 0;
+
   const actions = document.createElement('div');
   actions.className = 'credential-actions';
   actions.innerHTML = `
@@ -465,18 +501,35 @@ function createActionsRow(item: EncryptedCredentialItem): HTMLElement {
     <button class="action-btn" data-action="copy-otp">
       <span class="action-icon" aria-hidden="true">#</span> Copy OTP
     </button>` : ''}
+    ${hasCustomFields ? `
+    <button class="action-btn" data-action="toggle-fields" aria-expanded="false">
+      <span class="action-icon" aria-hidden="true">🧩</span> Fields
+    </button>` : ''}
   `;
+
+  const fieldsPanel = document.createElement('div');
+  fieldsPanel.className = 'custom-fields-panel';
+  fieldsPanel.dataset.fieldsForId = item.id;
+  fieldsPanel.style.display = 'none';
+  fieldsPanel.addEventListener('click', (event) => event.stopPropagation());
 
   actions.addEventListener('click', (event) => event.stopPropagation());
 
   for (const btn of actions.querySelectorAll<HTMLButtonElement>('[data-action]')) {
     btn.addEventListener('click', (event) => {
       event.stopPropagation();
+      if (btn.dataset.action === 'toggle-fields') {
+        void toggleCustomFieldsPanel(item.id, fieldsPanel, btn);
+        return;
+      }
       handleAction(btn.dataset.action!, item);
     });
   }
 
   actionsRow.appendChild(actions);
+  if (hasCustomFields) {
+    actionsRow.appendChild(fieldsPanel);
+  }
   return actionsRow;
 }
 
@@ -523,7 +576,9 @@ async function handleAction(action: string, item: EncryptedCredentialItem): Prom
 
 async function copyToClipboard(
   itemId: string,
-  field: 'username' | 'password' | 'otp',
+  field: 'username' | 'password' | 'otp' | 'custom_field',
+  customFieldId?: string,
+  customFieldLabel?: string,
 ): Promise<void> {
   const preferences = currentPreferences ?? await getExtensionPreferences();
   currentPreferences = preferences;
@@ -531,6 +586,7 @@ async function copyToClipboard(
     type: HostRequestType.COPY_TO_CLIPBOARD,
     itemId,
     field,
+    ...(field === 'custom_field' && customFieldId ? { customFieldId } : {}),
     clearAfterSeconds: preferences.clearClipboardAfterCopy
       ? preferences.clipboardClearAfterSeconds
       : undefined,
@@ -544,15 +600,131 @@ async function copyToClipboard(
 
     if (response?.type === ExtensionResponseType.CLIPBOARD_CONFIRMATION) {
       const conf = response as ClipboardConfirmationResponse;
-      const label = field === 'otp' ? 'OTP code' : field === 'username' ? 'Username' : 'Password';
+      const label =
+        field === 'custom_field'
+          ? (customFieldLabel || 'Field')
+          : field === 'otp'
+            ? 'OTP code'
+            : field === 'username'
+              ? 'Username'
+              : 'Password';
       showToast(`${label} copied - will clear in ${conf.clearAfterSeconds}s`);
     } else if (response?.type === ExtensionResponseType.VAULT_LOCKED) {
       showToast('Vault is locked. Unlock in the desktop app.');
+    } else if (
+      response?.type === ExtensionResponseType.ERROR &&
+      (response as ErrorResponse).code === ErrorCode.CUSTOM_FIELD_NOT_FOUND
+    ) {
+      showToast('Custom field not found for this item.');
     } else {
       showToast('Failed to copy. Try again.');
     }
   } catch {
     showToast('Desktop app not connected. Open SecurePass Manager and retry.');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fase 1 v0.18.0: lazy-loaded metadata-only custom fields panel
+// ---------------------------------------------------------------------------
+
+async function fetchItemCustomFields(
+  itemId: string,
+): Promise<ExtensionCustomFieldMeta[] | null> {
+  const cached = customFieldsCache.get(itemId);
+  if (cached) return cached;
+
+  const request: GetItemCustomFieldsRequest = {
+    type: HostRequestType.GET_ITEM_CUSTOM_FIELDS,
+    itemId,
+    requestId: crypto.randomUUID(),
+    timestamp: Date.now(),
+    protocolVersion: 1,
+  };
+
+  try {
+    const response = (await chrome.runtime.sendMessage(request)) as ExtensionResponse | undefined;
+
+    if (response?.type === ExtensionResponseType.ITEM_CUSTOM_FIELDS_RESPONSE) {
+      const fields = (response as ItemCustomFieldsResponse).fields ?? [];
+      customFieldsCache.set(itemId, fields);
+      return fields;
+    }
+    if (response?.type === ExtensionResponseType.VAULT_LOCKED) {
+      showToast('Vault is locked. Unlock in the desktop app.');
+      return null;
+    }
+    if (response?.type === ExtensionResponseType.HOST_SHUTDOWN) {
+      showToast('SecurePass Manager is closed. Open the app and retry.');
+      return null;
+    }
+    if (response?.type === ExtensionResponseType.ERROR) {
+      showToast((response as ErrorResponse).message || 'Could not load custom fields.');
+      return null;
+    }
+    return null;
+  } catch {
+    showToast('Desktop app not connected. Open SecurePass Manager and retry.');
+    return null;
+  }
+}
+
+async function toggleCustomFieldsPanel(
+  itemId: string,
+  panel: HTMLElement,
+  toggleBtn: HTMLButtonElement,
+): Promise<void> {
+  const isOpen = panel.style.display !== 'none';
+  if (isOpen) {
+    panel.style.display = 'none';
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    return;
+  }
+
+  panel.style.display = '';
+  toggleBtn.setAttribute('aria-expanded', 'true');
+
+  if (panel.dataset.loaded === 'true') return;
+
+  panel.innerHTML = '<div class="custom-fields-state">Loading fields...</div>';
+  const fields = await fetchItemCustomFields(itemId);
+  if (!panel.isConnected) return;
+
+  if (fields === null) {
+    panel.innerHTML = '<div class="custom-fields-state">Could not load custom fields.</div>';
+    return;
+  }
+
+  panel.dataset.loaded = 'true';
+
+  if (fields.length === 0) {
+    panel.innerHTML = '<div class="custom-fields-state">No custom fields.</div>';
+    return;
+  }
+
+  // SECURITY: metadata-only render (label + type badge + copy button).
+  // Secret values are never received by the popup; copy runs in Main Process.
+  panel.innerHTML = fields
+    .map((field) => {
+      const typeLabel = getCustomFieldTypeLabel(field.fieldType);
+      const safeLabel = escapeHtml(field.label || 'Untitled field');
+      return `
+        <div class="custom-field-row">
+          <span class="custom-field-label" title="${safeLabel}">${safeLabel}</span>
+          <span class="custom-field-type">${escapeHtml(typeLabel)}</span>
+          <button type="button" class="custom-field-copy" data-custom-field-id="${escapeHtml(field.id)}" title="Copy ${safeLabel}">Copy</button>
+        </div>`;
+    })
+    .join('');
+
+  for (const btn of panel.querySelectorAll<HTMLButtonElement>('[data-custom-field-id]')) {
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const fieldId = btn.dataset.customFieldId;
+      if (!fieldId) return;
+      const field = fields.find((entry) => entry.id === fieldId);
+      void copyToClipboard(itemId, 'custom_field', fieldId, field?.label);
+    });
   }
 }
 
@@ -719,16 +891,33 @@ function renderVaultSearchResults(items: SearchItemMetadata[]): void {
     row.dataset.id = item.id;
 
     const faviconHtml = renderFaviconHtml(item.url, item.title);
+    const hasCustomFields = !!item.customFieldCount && item.customFieldCount > 0;
 
     row.innerHTML = `
       <div class="credential-favicon">${faviconHtml}</div>
       <div class="credential-info">
-        <div class="credential-title">${escapeHtml(item.title || 'Untitled')}</div>
+        <div class="credential-title">${escapeHtml(item.title || 'Untitled')}${renderCustomFieldBadge(item.customFieldCount)}</div>
         <div class="credential-username">${escapeHtml(item.username)}</div>
       </div>
-      <div></div>
+      <div class="credential-row-actions">
+        ${hasCustomFields ? '<button type="button" class="fields-toggle-btn" aria-expanded="false">Fields</button>' : ''}
+      </div>
       <div class="credential-chevron" aria-hidden="true">></div>
     `;
+
+    const fieldsPanel = document.createElement('div');
+    fieldsPanel.className = 'custom-fields-panel';
+    fieldsPanel.dataset.fieldsForId = item.id;
+    fieldsPanel.style.display = 'none';
+    fieldsPanel.addEventListener('click', (event) => event.stopPropagation());
+
+    const fieldsToggle = row.querySelector<HTMLButtonElement>('.fields-toggle-btn');
+    if (hasCustomFields && fieldsToggle) {
+      fieldsToggle.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void toggleCustomFieldsPanel(item.id, fieldsPanel, fieldsToggle);
+      });
+    }
 
     row.addEventListener('click', () => {
       void triggerAutofill({
@@ -740,6 +929,9 @@ function renderVaultSearchResults(items: SearchItemMetadata[]): void {
     });
 
     section.appendChild(row);
+    if (hasCustomFields) {
+      section.appendChild(fieldsPanel);
+    }
   }
 
   content.appendChild(section);

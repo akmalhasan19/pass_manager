@@ -57,6 +57,8 @@ const ALLOWED_METADATA_KEYS = [
   'syncOutcome',
   'remoteHost',
   'attachmentCount',
+  'fieldType',
+  'retryAttempt',
 ] as const;
 
 const MAX_METADATA_STRING_LENGTH = 128;
@@ -109,6 +111,7 @@ const DEFAULT_SUMMARIES: Record<SecurityAuditEventType, string> = {
   extension_pairing_rejected: 'Browser extension pairing rejected',
   extension_revoked: 'Browser extension access revoked',
   extension_card_read: 'Card details read by browser extension',
+  extension_custom_field_copied: 'Custom field copied via browser extension',
   hibp_breach_check_completed: 'Breached password check completed',
   items_merged: 'Duplicate items merged',
   items_transferred_out: 'Items transferred to another vault',
@@ -121,6 +124,8 @@ const DEFAULT_SUMMARIES: Record<SecurityAuditEventType, string> = {
   webdav_sync_completed: 'WebDAV sync completed',
   webdav_sync_conflict: 'WebDAV sync conflict detected',
   webdav_sync_failed: 'WebDAV sync failed',
+  webdav_sync_retried: 'WebDAV pending sync recovered by auto-retry',
+  webdav_vault_connected: 'Vault connected from WebDAV',
 };
 
 /**
@@ -140,6 +145,8 @@ export const DEFAULT_AUDIT_EVENT_SEVERITIES: Partial<
   webdav_sync_completed: 'info',
   webdav_sync_conflict: 'warning',
   webdav_sync_failed: 'warning',
+  webdav_sync_retried: 'info',
+  webdav_vault_connected: 'info',
 };
 
 export interface RecordAuditEventInput {

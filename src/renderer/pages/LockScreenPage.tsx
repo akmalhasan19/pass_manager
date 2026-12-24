@@ -15,7 +15,8 @@ import CreateVaultDialog from '../components/lock-screen/CreateVaultDialog';
 import ImportVaultDialog from '../components/lock-screen/ImportVaultDialog';
 import RestoreVaultDialog from '../components/lock-screen/RestoreVaultDialog';
 import LinkPortableVaultDialog from '../components/lock-screen/LinkPortableVaultDialog';
-import type { ImportFormat } from '../../shared/types';
+import LinkWebDavVaultDialog from '../components/lock-screen/LinkWebDavVaultDialog';
+import type { ImportFormat, WebDavConnectVaultResult } from '../../shared/types';
 import { generatePassphrase } from '../../shared/passwordGenerator';
 import RecoveryKitModal from '../components/security/RecoveryKitModal';
 import ExtensionPairingModal from '../components/extension/ExtensionPairingModal';
@@ -69,6 +70,7 @@ export default function LockScreenPage(): React.ReactElement {
   const [showImportVaultDialog, setShowImportVaultDialog] = useState(false);
   const [showRestoreVaultDialog, setShowRestoreVaultDialog] = useState(false);
   const [showLinkPortableDialog, setShowLinkPortableDialog] = useState(false);
+  const [showLinkWebDavDialog, setShowLinkWebDavDialog] = useState(false);
   // Emergency Recovery Kit (Phase 3): link shown only when the selected
   // vault has a recoveryKeySlot.
   const [recoveryMode, setRecoveryMode] = useState(false);
@@ -368,6 +370,15 @@ export default function LockScreenPage(): React.ReactElement {
       return restoreVault(filePath, name);
     },
     [restoreVault],
+  );
+
+  const handleWebDavConnected = useCallback(
+    async (result: WebDavConnectVaultResult): Promise<void> => {
+      await checkAuth();
+      setSelectedVaultId(result.vault.id);
+      resetForm();
+    },
+    [checkAuth, setSelectedVaultId, resetForm],
   );
 
   const handleCheckVaultNameExists = useCallback(
@@ -1150,6 +1161,30 @@ export default function LockScreenPage(): React.ReactElement {
             {t('portableVault.linkButton')}
           </button>
 
+          {/* Connect from WebDAV (new-device onboarding; available before unlock) */}
+          <button
+            type="button"
+            onClick={() => setShowLinkWebDavDialog(true)}
+            disabled={isLoading || isCreatingVault || isLinkingVault || isRestoringVault}
+            className="flex items-center gap-1.5 text-xs text-accent-500 transition-colors hover:text-accent-600 dark:text-accent-400 dark:hover:text-accent-300"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-3.5 w-3.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M12 12v9m0 0l-3-3m3 3l3-3"
+              />
+            </svg>
+            {t('lockScreen.connectWebDav.button')}
+          </button>
+
           {/* Vault Management Buttons (shown on lock screen when vaults exist) */}
           {!isSetup && vaults.length > 0 && (
             <div className="flex w-full flex-wrap items-center justify-center gap-3 pt-1">
@@ -1259,6 +1294,12 @@ export default function LockScreenPage(): React.ReactElement {
         onClose={() => setShowLinkPortableDialog(false)}
         onLink={linkPortable}
         isLinking={isLinkingVault}
+      />
+
+      <LinkWebDavVaultDialog
+        isOpen={showLinkWebDavDialog}
+        onClose={() => setShowLinkWebDavDialog(false)}
+        onConnected={handleWebDavConnected}
       />
 
       <RecoveryKitModal

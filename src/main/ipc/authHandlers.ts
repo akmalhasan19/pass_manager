@@ -68,7 +68,11 @@ import {
   maybeRunScheduledBackup,
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
-import { autoSyncOnUnlock, cancelPendingWebDavSync } from '../services/webdavSyncService';
+import {
+  autoSyncOnUnlock,
+  cancelPendingWebDavSync,
+  startPeriodicWebDavSync,
+} from '../services/webdavSyncService';
 import { flushAndClearUsageTracking } from '../services/usageTrackingService';
 import { checkThrottle, recordFailure, resetThrottle } from '../services/unlockThrottleService';
 import {
@@ -1330,6 +1334,9 @@ export async function unlockVault(
     scheduleSearchIndexBuild();
     scheduleTrashAutoPurge();
     startWatchdogForActiveVault();
+
+    // Start periodic background WebDAV sync scheduler for the unlocked vault.
+    startPeriodicWebDavSync(vaultId);
 
     // Non-blocking WebDAV auto-sync on unlock (honors autoSyncOnUnlock flag).
     const unlockedDek = activeDek;

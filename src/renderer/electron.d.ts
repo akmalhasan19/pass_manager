@@ -82,6 +82,10 @@ import {
   WebDavSyncResult,
   WebDavStatusEvent,
   WebDavConflictResolution,
+  WebDavConnectionInput,
+  WebDavRemoteVaultSummary,
+  WebDavConnectVaultInput,
+  WebDavConnectVaultResult,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -272,6 +276,9 @@ export interface ElectronWebDavAPI {
   ): Promise<IpcResult<{ ok: boolean; status?: number; message?: string }>>;
   syncNow(vaultId?: string): Promise<IpcResult<WebDavSyncResult>>;
   resolveConflict(resolution: WebDavConflictResolution): Promise<IpcResult<WebDavSyncResult>>;
+  discoverVaults(input: WebDavConnectionInput): Promise<IpcResult<WebDavRemoteVaultSummary[]>>;
+  connectVault(input: WebDavConnectVaultInput): Promise<IpcResult<WebDavConnectVaultResult>>;
+  notifyOnline(vaultId?: string): Promise<IpcResult<{ triggered: boolean }>>;
   onStatusChanged(callback: (status: WebDavStatusEvent) => void): void;
   removeStatusChangedListener(): void;
 }

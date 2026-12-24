@@ -37,6 +37,8 @@ interface WebDavStoreState {
   status: WebDavSyncStatus;
   lastSyncedAt: number | null;
   lastError: string | null;
+  pendingUpload: boolean;
+  nextRetryAt: number | null;
   isSaving: boolean;
   isTesting: boolean;
   isSyncing: boolean;
@@ -65,6 +67,8 @@ const INITIAL_STATE = {
   status: 'idle' as WebDavSyncStatus,
   lastSyncedAt: null as number | null,
   lastError: null as string | null,
+  pendingUpload: false,
+  nextRetryAt: null as number | null,
   isSaving: false,
   isTesting: false,
   isSyncing: false,
@@ -79,11 +83,21 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
     if (!webdav) return () => undefined;
 
     webdav.onStatusChanged((event: WebDavStatusEvent) => {
-      set({
+      set((state) => ({
         status: event.status,
         lastSyncedAt: event.lastSyncedAt,
         lastError: event.lastError,
-      });
+        pendingUpload: event.pendingUpload,
+        nextRetryAt: event.nextRetryAt,
+        config: state.config
+          ? {
+              ...state.config,
+              periodicSyncIntervalMinutes: event.periodicSyncIntervalMinutes,
+              pendingUpload: event.pendingUpload,
+              nextRetryAt: event.nextRetryAt,
+            }
+          : state.config,
+      }));
 
       if (event.status === 'conflict' && event.mergePreview) {
         emitWebDavConflict(event.mergePreview);
@@ -107,12 +121,29 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
         const cfg = result.data;
         set({
           config: cfg,
-          status: cfg.lastError ? 'error' : cfg.lastSyncedAt ? 'synced' : 'idle',
+          status: cfg.pendingUpload
+            ? cfg.nextRetryAt
+              ? 'pending_retry'
+              : 'error'
+            : cfg.lastError
+              ? 'error'
+              : cfg.lastSyncedAt
+                ? 'synced'
+                : 'idle',
           lastSyncedAt: cfg.lastSyncedAt ?? null,
           lastError: cfg.lastError ?? null,
+          pendingUpload: cfg.pendingUpload ?? false,
+          nextRetryAt: cfg.nextRetryAt ?? null,
         });
       } else if (result.success) {
-        set({ config: null, status: 'idle', lastSyncedAt: null, lastError: null });
+        set({
+          config: null,
+          status: 'idle',
+          lastSyncedAt: null,
+          lastError: null,
+          pendingUpload: false,
+          nextRetryAt: null,
+        });
       }
     } catch {
       // Keep existing state; the form remains usable.
@@ -128,7 +159,13 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
     try {
       const result = await webdav.saveConfig(config);
       if (result.success && result.data) {
-        set({ config: result.data });
+        const saved = result.data;
+        set((state) => ({
+          config: saved,
+          pendingUpload: saved.pendingUpload,
+          nextRetryAt: saved.nextRetryAt,
+          status: state.status === 'pending_retry' && !saved.pendingUpload ? 'idle' : state.status,
+        }));
         return { success: true };
       }
       return { success: false, error: result.error };
@@ -150,6 +187,8 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
           status: 'idle',
           lastSyncedAt: null,
           lastError: null,
+          pendingUpload: false,
+          nextRetryAt: null,
         });
         return { success: true };
       }
@@ -184,11 +223,16 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
       const result = await webdav.syncNow();
       if (result.success && result.data) {
         const data = result.data;
-        set({
+        set((state) => ({
           status: data.outcome === 'conflict' ? 'conflict' : 'synced',
           lastSyncedAt: data.syncedAt,
           lastError: null,
-        });
+          pendingUpload: false,
+          nextRetryAt: null,
+          config: state.config
+            ? { ...state.config, pendingUpload: false, nextRetryAt: null, lastError: null }
+            : state.config,
+        }));
         if (data.outcome === 'conflict' && data.mergePreview) {
           emitWebDavConflict(data.mergePreview);
         } else {
@@ -200,10 +244,15 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
           mergePreview: data.mergePreview,
         };
       }
-      set({ status: 'error', lastError: result.error ?? null });
+      set((state) => ({
+        status: state.status === 'pending_retry' ? 'pending_retry' : 'error',
+        lastError: result.error ?? null,
+      }));
       return { success: false, error: result.error };
     } catch {
-      set({ status: 'error' });
+      set((state) => ({
+        status: state.status === 'pending_retry' ? 'pending_retry' : 'error',
+      }));
       return { success: false };
     } finally {
       set({ isSyncing: false });
@@ -218,7 +267,16 @@ export const useWebDavStore = create<WebDavStoreState>((set) => ({
       const result = await webdav.resolveConflict(resolution);
       if (result.success) {
         const syncedAt = result.data?.syncedAt ?? Date.now();
-        set({ status: 'synced', lastSyncedAt: syncedAt, lastError: null });
+        set((state) => ({
+          status: 'synced',
+          lastSyncedAt: syncedAt,
+          lastError: null,
+          pendingUpload: false,
+          nextRetryAt: null,
+          config: state.config
+            ? { ...state.config, pendingUpload: false, nextRetryAt: null, lastError: null }
+            : state.config,
+        }));
         emitWebDavDataChanged();
         return { success: true };
       }

@@ -620,6 +620,34 @@ The parser is deterministic and quote-aware, with linear tokenization and free-t
 
 Schema migration is additive and idempotent (`v9 -> v10`), zero new dependencies were added, Native Messaging `PROTOCOL_VERSION` remains `1`, and EN/ID locale parity passes. Verification includes the v17 unit/integration suites, `tests/e2e/v17-revisions-webdav-search-operators.spec.ts`, full desktop quality gates, and browser-extension tests plus Chrome/Firefox/Edge builds.
 
+## WebDAV Onboarding, Background Sync & Extension Custom Fields Security (v0.18.0)
+
+Detailed design and invariants: [DESIGN-WEBDAV-ONBOARDING-BACKGROUND-SYNC-EXTENSION-CUSTOM-FIELDS.md](DESIGN-WEBDAV-ONBOARDING-BACKGROUND-SYNC-EXTENSION-CUSTOM-FIELDS.md).
+
+### New-Device WebDAV Onboarding (`Connect from WebDAV`)
+
+- Discovery and pull reuse the existing HTTPS-only `webdavClient` (public hosts require HTTPS; loopback HTTP requires explicit opt-in; no embedded credentials, query/fragment URLs, or cross-origin redirects; manual redirects, timeouts, and size caps).
+- Pulled vault data is staged and verified (SPDB header, manifest SHA-256, `vault.auth.json` consistency, decryption check) before a local vault is registered; any failure rolls back staging so corrupt or wrong-vault data never becomes a selectable vault. Vault IDs are validated as UUID v4 and an already-linked `remoteVaultId` is rejected (`VAULT_ALREADY_LINKED`) to avoid duplicate local registration.
+- The WebDAV password is held only in renderer refs while the dialog is open and is wiped on close, unmount, success, or error; it is never stored in React state. On the main side credentials use Electron `safeStorage` or the existing DEK-wrapped fallback, never plaintext on disk, and temporary password strings are cleared in `finally`.
+- Pulled vaults preserve the original `remoteVaultId` and encrypted `recoveryKeySlot`; recovery material is copied opaquely and never decrypted during onboarding. No schema migration is needed (`schema_version` stays `10`).
+
+### Periodic Background Sync & Offline Retry Queue
+
+- Periodic ticks run only while the vault is unlocked, skip when a sync is already in flight, and are cancelled on lock or suspend; timers are never persisted as secrets. Per-vault serialization mutex, ETag/`If-Match` race handling, and conflict snapshots remain unchanged.
+- Retries apply only to transient network/5xx failures with exponential backoff (15 s → 300 s, cap 5 attempts). Authentication/authorization errors (401/403), conflicts, and integrity failures are never auto-retried, preventing credential hammering and silent overwrites.
+- `online` recovery hints (`webdav:notifyOnline`) only trigger a fresh attempt under the same guards; they do not bypass verification or conflict handling. Audit events record metadata only (`remoteHost`, retry attempt, outcome), never credentials, paths with secrets, or vault content.
+
+### Extension Custom Fields Parity (Additive Protocol v1)
+
+- Native Messaging Protocol stays `PROTOCOL_VERSION = 1`; `GET_ITEM_CUSTOM_FIELDS` and `COPY_TO_CLIPBOARD` (`field: 'custom_field'` + `customFieldId`) are additive. The JSON schema validates the new messages and field constraints.
+- `GET_ITEM_CUSTOM_FIELDS` returns metadata only (`id`, `label`, `type`, `isHidden`) — no `value`/`valueEncrypted` — and enforces item ownership (anti-IDOR) on both the list and copy paths. `CUSTOM_FIELD_NOT_FOUND` avoids leaking whether another item's field exists.
+- Copying decrypts only the requested field transiently in the main process, routes through the concealed clipboard service, records metadata-only usage/audit (label/value never logged), and wipes plaintext/decrypted buffers with `secureClear()` / `secureClearString()` in `finally`.
+- The extension popup sanitizes all dynamic labels/types via `escapeHtml`, lazy-loads custom field metadata on demand, and sends only the item/field identifiers for copy; hidden fields respect the existing concealed-value UX.
+
+### v0.18.0 Invariant Verification
+
+Zero database schema migration (`schema_version` remains `10`), zero new npm dependencies in root or `browser-extension`, Native Messaging `PROTOCOL_VERSION` remains `1`, zero sensitive logging in new/changed paths, and `secureClear()` / `secureClearString()` are present in `finally` paths for WebDAV, onboarding, conflict/merge, and extension secret handling. EN/ID i18n parity passes (`localeParity.test.ts`). Verification includes the new v18 unit suites (`extensionService.customFields`, `webdavOnboarding`, `webdavPeriodicAndRetry`), `browser-extension/tests/custom-fields-popup.test.ts`, integration suites (`webdavOnboardingFlow`, `webdavOfflineRetryFlow`), Playwright `v18-webdav-onboarding-retry-extension-fields.spec.ts`, the full desktop quality gates, and browser-extension tests/builds for Chrome, Firefox, and Edge.
+
 ---
 
 ## Responsible Disclosure
@@ -660,6 +688,7 @@ If you discover a security vulnerability in SecurePass Manager, please report it
 |------|---------|---------|----------|
 | 2026-06-14 | 0.1.0 | Automated + manual review | No critical/high findings. 4 medium recommendations addressed: sandbox enabled, base-uri CSP added, old key zeroing, connect-src note. |
 | 2026-12-17 | 0.4.0 | Automated + manual review | Final v0.4.0 security-invariant audit passed: zero sensitive logging, zero `dangerouslySetInnerHTML`, zero `temp/` leftovers (purge on startup/lock/quit), zero modulo bias, all `ObjectURL`s revoked. |
+| 2026-12-24 | 0.18.0 | Automated + manual review | Final v0.18.0 security-invariant audit passed: zero new dependencies, `schema_version` remains 10, `PROTOCOL_VERSION` remains 1, zero added sensitive logging, `secureClear`/`secureClearString` verified in `finally` paths for WebDAV onboarding/background retry and extension custom-field copy. |
 
 ---
 

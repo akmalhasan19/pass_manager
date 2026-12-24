@@ -1715,7 +1715,10 @@ export type SecurityAuditEventType =
   | 'webdav_config_updated'
   | 'webdav_sync_completed'
   | 'webdav_sync_conflict'
-  | 'webdav_sync_failed';
+  | 'webdav_sync_failed'
+  | 'webdav_sync_retried'
+  | 'webdav_vault_connected'
+  | 'extension_custom_field_copied';
 
 export interface SecurityAuditEvent {
   id: string;
@@ -1863,7 +1866,13 @@ export interface ItemRevisionDetail extends ItemRevisionMeta {
 
 // --- Fitur 2: Built-in Zero-Knowledge WebDAV Sync (v0.17.0) ---
 
-export type WebDavSyncStatus = 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
+export type WebDavSyncStatus =
+  | 'idle'
+  | 'syncing'
+  | 'synced'
+  | 'conflict'
+  | 'pending_retry'
+  | 'error';
 
 export interface WebDavSyncConfigView {
   enabled: boolean;
@@ -1878,6 +1887,9 @@ export interface WebDavSyncConfigView {
   lastSyncedDbSha256: string | null;
   lastRemoteEtag: string | null;
   lastError: string | null;
+  periodicSyncIntervalMinutes: number;
+  pendingUpload: boolean;
+  nextRetryAt: number | null;
 }
 
 export interface WebDavSyncConfigInput {
@@ -1890,6 +1902,48 @@ export interface WebDavSyncConfigInput {
   autoSyncOnUnlock: boolean;
   autoSyncOnSave: boolean;
   allowInsecureLocalhost?: boolean;
+  periodicSyncIntervalMinutes?: number;
+}
+
+// --- Fitur 1: WebDAV New-Device Onboarding (v0.18.0) ---
+
+export interface WebDavConnectionInput {
+  serverUrl: string;
+  username: string;
+  password: string;
+  remotePath: string;
+  allowInsecureLocalhost?: boolean;
+}
+
+/** Ringkasan metadata vault remote hasil discovery (100% non-sensitif). */
+export interface WebDavRemoteVaultSummary {
+  vaultId: string;
+  dbSha256: string;
+  updatedAt: number;
+  attachmentCount: number;
+  appVersion: string;
+  /** True jika vaultId sudah terdaftar di vault-registry.json perangkat ini. */
+  alreadyExistsLocally: boolean;
+  /** True jika vault.auth.json remote mensyaratkan Keyfile 2FA. */
+  keyfileRequired: boolean;
+}
+
+export interface WebDavConnectVaultInput extends WebDavConnectionInput {
+  remoteVaultId: string;
+  /** Nama tampilan lokal untuk vault ini di vault-registry.json. */
+  localVaultName: string;
+  /** Opsional: aktifkan auto-sync langsung setelah terhubung (default: true). */
+  autoSyncOnUnlock?: boolean;
+  autoSyncOnSave?: boolean;
+  periodicSyncIntervalMinutes?: number;
+}
+
+export interface WebDavConnectVaultResult {
+  vault: VaultRegistryEntry;
+  downloadedAttachments: number;
+  /** False jika OS keyring (safeStorage) tidak tersedia sehingga user perlu simpan ulang password WebDAV setelah unlock. */
+  credentialsSaved: boolean;
+  keyfileRequired: boolean;
 }
 
 export interface WebDavSyncResult {
@@ -1906,6 +1960,9 @@ export interface WebDavStatusEvent {
   status: WebDavSyncStatus;
   lastSyncedAt: number | null;
   lastError: string | null;
+  periodicSyncIntervalMinutes: number;
+  pendingUpload: boolean;
+  nextRetryAt: number | null;
   /** Diisi saat status === 'conflict' agar UI auto-sync dapat membuka modal merge. */
   mergePreview?: VaultMergePreview;
 }

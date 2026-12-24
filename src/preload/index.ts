@@ -34,6 +34,8 @@ import type {
   WebDavSyncConfigInput,
   WebDavConflictResolution,
   WebDavStatusEvent,
+  WebDavConnectionInput,
+  WebDavConnectVaultInput,
 } from '../shared/types';
 
 const api = {
@@ -336,6 +338,12 @@ const api = {
     syncNow: (vaultId?: string) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_SYNC_NOW, { vaultId }),
     resolveConflict: (resolution: WebDavConflictResolution) =>
       ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_RESOLVE_CONFLICT, { resolution }),
+    discoverVaults: (input: WebDavConnectionInput) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_DISCOVER_VAULTS, input),
+    connectVault: (input: WebDavConnectVaultInput) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_CONNECT_VAULT, input),
+    notifyOnline: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_NOTIFY_ONLINE, { vaultId }),
     onStatusChanged: (callback: (status: WebDavStatusEvent) => void) =>
       ipcRenderer.on(IPC_CHANNELS.WEBDAV_STATUS_CHANGED, (_event, status) => callback(status)),
     removeStatusChangedListener: () =>

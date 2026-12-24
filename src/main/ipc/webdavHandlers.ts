@@ -11,6 +11,8 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels';
 import type {
   SmartMergeCommitPayload,
   WebDavConflictResolution,
+  WebDavConnectVaultInput,
+  WebDavConnectionInput,
   WebDavStatusEvent,
   WebDavSyncConfigInput,
   WebDavSyncResult,
@@ -22,7 +24,10 @@ import {
   WebDavSyncError,
   clearWebDavConfig,
   configureWebDavSessionProvider,
+  connectWebDavVault,
+  discoverRemoteWebDavVaults,
   getWebDavConfig,
+  handleNetworkOnlineHint,
   resolveWebDavConflict,
   saveWebDavConfig,
   scheduleAutoSyncAfterSave,
@@ -98,6 +103,64 @@ function normalizeResolutionInput(raw: unknown): WebDavConflictResolution | null
     };
   }
   return null;
+}
+
+function normalizeConnectionInput(raw: unknown): WebDavConnectionInput | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.serverUrl !== 'string') return null;
+  if (typeof record.username !== 'string') return null;
+  if (typeof record.password !== 'string') return null;
+  const remotePath = record.remotePath === undefined ? '/' : record.remotePath;
+  if (typeof remotePath !== 'string') return null;
+  if (
+    record.allowInsecureLocalhost !== undefined &&
+    typeof record.allowInsecureLocalhost !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    serverUrl: record.serverUrl,
+    username: record.username,
+    password: record.password,
+    remotePath,
+    ...(record.allowInsecureLocalhost === true ? { allowInsecureLocalhost: true } : {}),
+  };
+}
+
+function normalizeConnectInput(raw: unknown): WebDavConnectVaultInput | null {
+  const base = normalizeConnectionInput(raw);
+  if (!base) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.remoteVaultId !== 'string') return null;
+  if (typeof record.localVaultName !== 'string') return null;
+  if (record.autoSyncOnUnlock !== undefined && typeof record.autoSyncOnUnlock !== 'boolean') {
+    return null;
+  }
+  if (record.autoSyncOnSave !== undefined && typeof record.autoSyncOnSave !== 'boolean') {
+    return null;
+  }
+  if (
+    record.periodicSyncIntervalMinutes !== undefined &&
+    (typeof record.periodicSyncIntervalMinutes !== 'number' ||
+      !Number.isFinite(record.periodicSyncIntervalMinutes))
+  ) {
+    return null;
+  }
+  return {
+    ...base,
+    remoteVaultId: record.remoteVaultId,
+    localVaultName: record.localVaultName,
+    ...(typeof record.autoSyncOnUnlock === 'boolean'
+      ? { autoSyncOnUnlock: record.autoSyncOnUnlock }
+      : {}),
+    ...(typeof record.autoSyncOnSave === 'boolean'
+      ? { autoSyncOnSave: record.autoSyncOnSave }
+      : {}),
+    ...(typeof record.periodicSyncIntervalMinutes === 'number'
+      ? { periodicSyncIntervalMinutes: record.periodicSyncIntervalMinutes }
+      : {}),
+  };
 }
 
 export function registerWebDavHandlers(): void {
@@ -249,6 +312,72 @@ export function registerWebDavHandlers(): void {
               : 'SYNC_ERROR',
         });
         return { success: false, error: message };
+      }
+    },
+  );
+
+  // --- New-device onboarding (allowed before any vault is unlocked) ---
+
+  ipcMain.handle(IPC_CHANNELS.WEBDAV_DISCOVER_VAULTS, async (_event, raw?: unknown) => {
+    const input = normalizeConnectionInput(raw);
+    if (!input) {
+      return { success: false, error: 'Invalid WebDAV connection details.' };
+    }
+    try {
+      const vaults = await discoverRemoteWebDavVaults(input);
+      return { success: true, data: vaults };
+    } catch (error) {
+      const message = toSafeErrorMessage(error);
+      logger.warn('WebDAV vault discovery request failed', {
+        code:
+          error instanceof WebDavSyncError || error instanceof WebDavError
+            ? error.code
+            : 'SYNC_ERROR',
+      });
+      return { success: false, error: message };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WEBDAV_CONNECT_VAULT, async (_event, raw?: unknown) => {
+    const input = normalizeConnectInput(raw);
+    if (!input) {
+      return { success: false, error: 'Invalid WebDAV connection details.' };
+    }
+    try {
+      const result = await connectWebDavVault(input);
+      return { success: true, data: result };
+    } catch (error) {
+      const message = toSafeErrorMessage(error);
+      logger.warn('WebDAV vault connect request failed', {
+        code:
+          error instanceof WebDavSyncError || error instanceof WebDavError
+            ? error.code
+            : 'SYNC_ERROR',
+      });
+      return { success: false, error: message };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBDAV_NOTIFY_ONLINE,
+    (
+      _event,
+      params?: { vaultId?: string },
+    ): { success: boolean; data?: { triggered: boolean }; error?: string } => {
+      try {
+        const requested = params?.vaultId;
+        let targetVaultId: string | undefined;
+        if (requested !== undefined && requested !== null) {
+          const resolved = resolveVaultId(requested);
+          if (!resolved) {
+            return { success: false, error: 'Invalid vault identifier.' };
+          }
+          targetVaultId = resolved;
+        }
+        const triggered = handleNetworkOnlineHint(targetVaultId);
+        return { success: true, data: { triggered } };
+      } catch {
+        return { success: false, error: 'WebDAV online notification failed.' };
       }
     },
   );
