@@ -450,6 +450,8 @@ export interface AppSettings {
   trackItemUsage: boolean;
   /** Days of inactivity after which a login item is reported as dormant (v0.16.0, Schema v9). */
   dormantAccountDays: number;
+  /** Enable encrypted item-level revision history (v0.17.0, Schema v10). */
+  itemRevisionsEnabled: boolean;
 }
 
 // --- Fitur 2: App-level Background Preferences (v0.4.0) ---
@@ -1707,7 +1709,13 @@ export type SecurityAuditEventType =
   | 'items_transferred_out'
   | 'items_transferred_in'
   | 'usage_stats_reset'
-  | 'audit_log_cleared';
+  | 'audit_log_cleared'
+  | 'item_revision_restored'
+  | 'item_revisions_cleared'
+  | 'webdav_config_updated'
+  | 'webdav_sync_completed'
+  | 'webdav_sync_conflict'
+  | 'webdav_sync_failed';
 
 export interface SecurityAuditEvent {
   id: string;
@@ -1808,4 +1816,122 @@ export interface PersistedBreachCache {
   failedCount: number;
   /** Hanya menyimpan itemId yang terdeteksi bocor (breachCount > 0) untuk menjaga ukuran kecil. */
   breachedItems: Record<string, PersistedBreachEntry>;
+}
+
+// --- Fitur 1: Item-Level Encrypted Revision History (v0.17.0, Schema v10) ---
+
+export type ItemRevisionReason = 'edit' | 'restore' | 'merge' | 'duplicate';
+
+export type ItemRevisionFieldKey =
+  | 'title'
+  | 'username'
+  | 'url'
+  | 'urlMatchMode'
+  | 'notes'
+  | 'customFields'
+  | 'otp';
+
+/** Metadata-only entry untuk daftar revisi (zero plaintext secret). */
+export interface ItemRevisionMeta {
+  id: string;
+  itemId: string;
+  changedFields: ItemRevisionFieldKey[];
+  reason: ItemRevisionReason;
+  createdAt: number;
+}
+
+/** Payload JSON terenkripsi penuh yang didekripsi hanya saat user membuka 1 revisi. */
+export interface ItemRevisionSnapshot {
+  version: 1;
+  title: string;
+  username: string;
+  url: string;
+  urlMatchMode: UrlMatchMode;
+  notes: string | null;
+  otp: TotpConfig | null;
+  customFields: Array<{
+    label: string;
+    fieldType: CustomFieldType;
+    value: string;
+    sortOrder: number;
+  }>;
+}
+
+export interface ItemRevisionDetail extends ItemRevisionMeta {
+  snapshot: ItemRevisionSnapshot;
+}
+
+// --- Fitur 2: Built-in Zero-Knowledge WebDAV Sync (v0.17.0) ---
+
+export type WebDavSyncStatus = 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
+
+export interface WebDavSyncConfigView {
+  enabled: boolean;
+  serverUrl: string;
+  username: string;
+  hasPassword: boolean;
+  remotePath: string;
+  autoSyncOnUnlock: boolean;
+  autoSyncOnSave: boolean;
+  allowInsecureLocalhost: boolean;
+  lastSyncedAt: number | null;
+  lastSyncedDbSha256: string | null;
+  lastRemoteEtag: string | null;
+  lastError: string | null;
+}
+
+export interface WebDavSyncConfigInput {
+  enabled: boolean;
+  serverUrl: string;
+  username: string;
+  /** Kosong/undefined = pertahankan password tersimpan yang sudah ada. */
+  password?: string;
+  remotePath: string;
+  autoSyncOnUnlock: boolean;
+  autoSyncOnSave: boolean;
+  allowInsecureLocalhost?: boolean;
+}
+
+export interface WebDavSyncResult {
+  outcome: 'pushed' | 'pulled' | 'up_to_date' | 'conflict';
+  syncedAt: number;
+  uploadedAttachments: number;
+  downloadedAttachments: number;
+  /** Diisi hanya saat outcome === 'conflict' agar UI langsung membuka SyncMergeConflictModal. */
+  mergePreview?: VaultMergePreview;
+}
+
+export interface WebDavStatusEvent {
+  vaultId: string;
+  status: WebDavSyncStatus;
+  lastSyncedAt: number | null;
+  lastError: string | null;
+  /** Diisi saat status === 'conflict' agar UI auto-sync dapat membuka modal merge. */
+  mergePreview?: VaultMergePreview;
+}
+
+export type WebDavConflictResolution =
+  | { strategy: 'smart_merge'; mergeChoices?: SmartMergeCommitPayload }
+  | { strategy: 'keep_local' }
+  | { strategy: 'keep_remote' };
+
+// --- Fitur 3: Structured Search Operators (v0.17.0) ---
+
+export type SearchHasFilter = '2fa' | 'notes' | 'attachments' | 'fields' | 'password';
+export type SearchIsFilter = 'fav' | 'favorite' | 'dormant';
+
+export interface ParsedSearchQuery {
+  raw: string;
+  freeTextTokens: string[];
+  tags: string[];
+  excludeTags: string[];
+  folders: string[];
+  excludeFolders: string[];
+  urls: string[];
+  excludeUrls: string[];
+  has: SearchHasFilter[];
+  excludeHas: SearchHasFilter[];
+  is: SearchIsFilter[];
+  excludeIs: SearchIsFilter[];
+  hasOperators: boolean;
 }

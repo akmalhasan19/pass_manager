@@ -196,6 +196,23 @@ function cleanupTrashEntryAttachments(entry: TrashEntry, key: Buffer | null): vo
   }
 }
 
+/**
+ * Defense-in-depth cleanup of encrypted item revisions belonging to a trashed
+ * item (the rows are already removed on item delete / FK cascade, but a
+ * permanent delete must never leave orphaned revision rows behind).
+ */
+function cleanupTrashEntryRevisions(entry: TrashEntry): void {
+  if (entry.originalType !== 'item') return;
+  const db = getDatabase();
+  if (!db) return;
+  try {
+    assertValidId(entry.originalId, 'item');
+    db.run('DELETE FROM item_revisions WHERE item_id = ?', [entry.originalId]);
+  } catch {
+    // Best-effort cleanup; never block trash operations.
+  }
+}
+
 function readTrashAutoPurgeDays(): number {
   const db = getDatabase();
   if (!db) {
@@ -708,6 +725,7 @@ export function registerTrashHandlers(): void {
       }
       const key = getMasterKey();
       cleanupTrashEntryAttachments(entry, key);
+      cleanupTrashEntryRevisions(entry);
       trashRepo.remove(id);
       saveDatabase();
       return { success: true };
@@ -727,6 +745,7 @@ export function registerTrashHandlers(): void {
       const key = getMasterKey();
       for (const entry of trashRepo.getAll()) {
         cleanupTrashEntryAttachments(entry, key);
+        cleanupTrashEntryRevisions(entry);
       }
       trashRepo.empty();
       saveDatabase();

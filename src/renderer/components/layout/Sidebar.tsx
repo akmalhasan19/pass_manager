@@ -13,6 +13,7 @@ import VaultSwitcher from './VaultSwitcher';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import ExportDialog from '../import-export/ExportDialog';
 import { useAuthStore } from '../../stores/authStore';
+import { useWebDavStore } from '../../stores/webdavStore';
 
 /** Standard tag color palette (hex only; validated by the backend). */
 const TAG_COLORS = [
@@ -95,6 +96,34 @@ export default function Sidebar(): React.ReactElement {
   const activeVaultName = useAuthStore((state) => state.activeVaultName);
   const { t } = useTranslation();
   const { showSuccess, showError } = useToast();
+  const webDavEnabled = useWebDavStore((state) => state.config?.enabled ?? false);
+  const webDavStatus = useWebDavStore((state) => state.status);
+  const isSyncingWebDav = useWebDavStore((state) => state.isSyncing);
+  const syncWebDavNow = useWebDavStore((state) => state.syncNow);
+
+  const handleQuickWebDavSync = useCallback(async () => {
+    const result = await syncWebDavNow();
+    if (result.success) {
+      if (result.outcome === 'conflict') {
+        showError(t('settings.sync.webdav.syncConflict'));
+      } else {
+        showSuccess(t('settings.sync.webdav.syncCompleted'));
+      }
+    } else {
+      showError(result.error || t('settings.sync.webdav.errors.syncFailed'));
+    }
+  }, [showError, showSuccess, syncWebDavNow, t]);
+
+  const webDavDotClass =
+    webDavStatus === 'synced'
+      ? 'bg-green-500'
+      : webDavStatus === 'syncing'
+        ? 'bg-accent-500 animate-pulse'
+        : webDavStatus === 'conflict'
+          ? 'bg-amber-500'
+          : webDavStatus === 'error'
+            ? 'bg-danger-500'
+            : 'bg-surface-400';
 
   const [exportFolderTarget, setExportFolderTarget] = useState<{
     id: string;
@@ -947,6 +976,36 @@ export default function Sidebar(): React.ReactElement {
 
       {/* Footer */}
       <div className="shrink-0 space-y-0.5 border-t border-surface-200/80 px-3 py-2 dark:border-surface-700/80">
+        {webDavEnabled && (
+          <button
+            type="button"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-200/60 disabled:opacity-60 dark:text-surface-300 dark:hover:bg-surface-700/60"
+            disabled={isSyncingWebDav}
+            onClick={() => void handleQuickWebDavSync()}
+            title={t(`settings.sync.webdav.status.${webDavStatus}`)}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              className="h-4 w-4 shrink-0 text-surface-500 dark:text-surface-400"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
+              />
+            </svg>
+            <span className="flex-1 truncate text-left">
+              {isSyncingWebDav
+                ? t('settings.sync.webdav.syncing')
+                : t('settings.sync.webdav.syncNow')}
+            </span>
+            <span className={`h-2 w-2 shrink-0 rounded-full ${webDavDotClass}`} />
+          </button>
+        )}
         <button
           className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm text-surface-700 transition-colors hover:bg-surface-200/60 dark:text-surface-300 dark:hover:bg-surface-700/60"
           onClick={() => setActiveView('settings')}

@@ -708,6 +708,7 @@ describe('masked secret span allow-list (v0.16.0)', () => {
       '<p>Public <span data-secret="true" class="notion-secret-span">hunter2</span></p>',
     );
     expect(result).toContain('data-secret="true"');
+    expect(result).toContain('class="notion-secret-span"');
     expect(result).toContain('hunter2');
     expect(result).toMatch(/<span[^>]*data-secret="true"[^>]*>hunter2<\/span>/);
   });
@@ -758,7 +759,8 @@ describe('masked secret span allow-list (v0.16.0)', () => {
     );
     expect(result).not.toContain('style=');
     expect(result).not.toContain('class="evil"');
-    expect(result).toContain('<span data-secret="true">ok</span>');
+    expect(result).toMatch(/<span[^>]*data-secret="true"[^>]*>ok<\/span>/);
+    expect(result).toContain('class="notion-secret-span"');
     expect(result).not.toMatch(/<p[^>]*data-secret/);
     expect(result).not.toContain('data-secret="yes"');
   });

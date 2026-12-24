@@ -96,7 +96,11 @@ function enforceSecretSpans(doc: Document): void {
     const value = el.getAttribute('data-secret');
     if (!isSpan || value !== 'true') {
       el.removeAttribute('data-secret');
+      return;
     }
+    // DOMPurify strips class attributes. Restore only the editor's fixed
+    // secret class on validated secret spans; arbitrary classes stay stripped.
+    el.classList.add('notion-secret-span');
   });
 }
 
@@ -296,8 +300,10 @@ export function sanitizeRichTextForPaste(html: string): string {
   // Pasted content must obey the same strict rule: only
   // `<span data-secret="true">` survives; every other `data-*` attribute is
   // already stripped by DOMPurify (`ALLOW_DATA_ATTR: false` + allowlist).
-  enforceSecretSpans(doc);
   stripInlineStyles(doc);
+  // Add the fixed editor class only after inline-style/class stripping so
+  // validated secret spans remain blurred in every sanitizer entry point.
+  enforceSecretSpans(doc);
 
   return doc.body.innerHTML;
 }

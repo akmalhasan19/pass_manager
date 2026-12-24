@@ -74,6 +74,14 @@ import {
   CrossVaultInspectTargetResult,
   CrossVaultTransferRequest,
   CrossVaultTransferResult,
+  ItemRevisionMeta,
+  ItemRevisionDetail,
+  ItemRevisionFieldKey,
+  WebDavSyncConfigView,
+  WebDavSyncConfigInput,
+  WebDavSyncResult,
+  WebDavStatusEvent,
+  WebDavConflictResolution,
 } from '../shared/types';
 
 export type IpcResult<T> = { success: boolean; data: T; error?: string };
@@ -236,11 +244,36 @@ export interface ElectronItemsAPI {
     isFavorite: boolean,
   ): Promise<IpcResult<BulkOperationResult>>;
   getAttachmentItemIds(): Promise<IpcResult<string[]>>;
+  getRevisions(itemId: string): Promise<IpcResult<ItemRevisionMeta[]>>;
+  getRevisionDetail(itemId: string, revisionId: string): Promise<IpcResult<ItemRevisionDetail>>;
+  restoreRevision(
+    itemId: string,
+    revisionId: string,
+    fields?: ItemRevisionFieldKey[],
+  ): Promise<IpcResult<ItemDecrypted>>;
+  clearRevisions(itemId: string): Promise<IpcResult<void>>;
   duplicate(itemId: string, options?: ItemDuplicateOptions): Promise<IpcResult<ItemDecrypted>>;
   recordUsage(itemId: string): Promise<IpcResult<void>>;
   resetUsage(): Promise<IpcResult<void>>;
   onItemsChanged(callback: (payload: { reason?: string; itemId?: string }) => void): void;
   removeItemsChangedListener(): void;
+}
+
+export interface ElectronWebDavAPI {
+  getConfig(vaultId?: string): Promise<IpcResult<WebDavSyncConfigView | null>>;
+  saveConfig(
+    config: WebDavSyncConfigInput,
+    vaultId?: string,
+  ): Promise<IpcResult<WebDavSyncConfigView>>;
+  clearConfig(vaultId?: string): Promise<IpcResult<void>>;
+  testConnection(
+    config: WebDavSyncConfigInput,
+    vaultId?: string,
+  ): Promise<IpcResult<{ ok: boolean; status?: number; message?: string }>>;
+  syncNow(vaultId?: string): Promise<IpcResult<WebDavSyncResult>>;
+  resolveConflict(resolution: WebDavConflictResolution): Promise<IpcResult<WebDavSyncResult>>;
+  onStatusChanged(callback: (status: WebDavStatusEvent) => void): void;
+  removeStatusChangedListener(): void;
 }
 
 export interface ElectronTagsAPI {
@@ -580,6 +613,7 @@ export interface ElectronAPI {
   vaults: ElectronVaultsAPI;
   folders: ElectronFoldersAPI;
   items: ElectronItemsAPI;
+  webdav: ElectronWebDavAPI;
   tags: ElectronTagsAPI;
   files: ElectronFilesAPI;
   covers: ElectronCoversAPI;

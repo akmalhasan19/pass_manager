@@ -53,6 +53,10 @@ const ALLOWED_METADATA_KEYS = [
   'transferMode',
   'targetVaultId',
   'sourceVaultId',
+  'revisionId',
+  'syncOutcome',
+  'remoteHost',
+  'attachmentCount',
 ] as const;
 
 const MAX_METADATA_STRING_LENGTH = 128;
@@ -111,6 +115,12 @@ const DEFAULT_SUMMARIES: Record<SecurityAuditEventType, string> = {
   items_transferred_in: 'Items transferred from another vault',
   usage_stats_reset: 'Usage statistics reset',
   audit_log_cleared: 'Audit log cleared',
+  item_revision_restored: 'Item revision restored',
+  item_revisions_cleared: 'Item revisions cleared',
+  webdav_config_updated: 'WebDAV sync configuration updated',
+  webdav_sync_completed: 'WebDAV sync completed',
+  webdav_sync_conflict: 'WebDAV sync conflict detected',
+  webdav_sync_failed: 'WebDAV sync failed',
 };
 
 /**
@@ -124,6 +134,12 @@ export const DEFAULT_AUDIT_EVENT_SEVERITIES: Partial<
   items_transferred_out: 'info',
   items_transferred_in: 'info',
   usage_stats_reset: 'info',
+  item_revision_restored: 'info',
+  item_revisions_cleared: 'warning',
+  webdav_config_updated: 'info',
+  webdav_sync_completed: 'info',
+  webdav_sync_conflict: 'warning',
+  webdav_sync_failed: 'warning',
 };
 
 export interface RecordAuditEventInput {

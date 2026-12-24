@@ -20,6 +20,7 @@ import EmojiPicker from '../ui/EmojiPicker';
 import CoverImage from '../ui/CoverImage';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import PasswordHistoryDrawer from '../items/PasswordHistoryDrawer';
+import ItemRevisionHistoryDrawer from '../items/ItemRevisionHistoryDrawer';
 import AttachmentPreviewModal from '../items/AttachmentPreviewModal';
 import CustomFieldsSection from '../items/CustomFieldsSection';
 import { InlineFormField } from '../ui/FormField';
@@ -139,6 +140,8 @@ export default function ItemDetailView({
   );
   const [showPassword, setShowPassword] = useState(false);
   const [showPasswordHistory, setShowPasswordHistory] = useState(false);
+  const [showRevisionHistory, setShowRevisionHistory] = useState(false);
+  const [revisionCount, setRevisionCount] = useState<number | null>(null);
   const [notes, setNotes] = useState(item?.notes || '');
   const [emoji, setEmoji] = useState(item?.emoji || '');
   const [coverImage, setCoverImage] = useState(item?.coverImage || '');
@@ -185,6 +188,38 @@ export default function ItemDetailView({
     setShowPassword(false);
     setShowPasswordHistory(false);
   }, [item]);
+
+  // Close the revision drawer only when switching to a different item.
+  // Same-item refreshes (e.g. after a restore) keep the drawer open so the
+  // newly archived "restore" revision can be used to undo immediately.
+  useEffect(() => {
+    setShowRevisionHistory(false);
+  }, [item?.id]);
+
+  // Metadata-only revision count for the header badge.
+  const revisionItemId = item?.id ?? null;
+  const revisionUpdatedAt = item?.updatedAt ?? null;
+  useEffect(() => {
+    if (!revisionItemId || isNewItem) {
+      setRevisionCount(null);
+      return;
+    }
+    let cancelled = false;
+    window.electron.items
+      .getRevisions(revisionItemId)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.success) {
+          setRevisionCount((result.data ?? []).length);
+        }
+      })
+      .catch(() => {
+        // Badge is best-effort; the drawer surfaces load errors itself.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [revisionItemId, revisionUpdatedAt, isNewItem]);
 
   useEffect(() => {
     if (!item) return;
@@ -446,6 +481,14 @@ export default function ItemDetailView({
 
   const handlePasswordHistoryRestored = useCallback((): void => {
     setShowPasswordHistory(false);
+    if (item) {
+      void onUpdate(item.id, {});
+    }
+  }, [item, onUpdate]);
+
+  const handleRevisionRestored = useCallback((): void => {
+    // Refresh the item (and local field state) after a restore. The drawer
+    // stays open so the archived pre-restore state can be restored back.
     if (item) {
       void onUpdate(item.id, {});
     }
@@ -1008,15 +1051,31 @@ export default function ItemDetailView({
             )}
 
             {!isNewItem && item && (
-              <button
-                type="button"
-                className="hover:text-primary mt-2 flex items-center gap-1.5 text-xs text-surface-400 transition-colors dark:text-surface-500"
-                onClick={() => setShowPasswordHistory((prev) => !prev)}
-                aria-expanded={showPasswordHistory}
-              >
-                <span aria-hidden="true">{'\u{1F552}'}</span>
-                {t('item.passwordHistory')}
-              </button>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  className="hover:text-primary flex items-center gap-1.5 text-xs text-surface-400 transition-colors dark:text-surface-500"
+                  onClick={() => setShowPasswordHistory((prev) => !prev)}
+                  aria-expanded={showPasswordHistory}
+                >
+                  <span aria-hidden="true">{'\u{1F552}'}</span>
+                  {t('item.passwordHistory')}
+                </button>
+                <button
+                  type="button"
+                  className="hover:text-primary flex items-center gap-1.5 text-xs text-surface-400 transition-colors dark:text-surface-500"
+                  onClick={() => setShowRevisionHistory((prev) => !prev)}
+                  aria-expanded={showRevisionHistory}
+                >
+                  <span aria-hidden="true">{'\u{1F553}'}</span>
+                  {t('item.revisions.button')}
+                  {revisionCount !== null && revisionCount > 0 && (
+                    <span className="rounded-full bg-surface-200 px-1.5 py-0.5 text-[10px] font-semibold text-surface-600 dark:bg-surface-700 dark:text-surface-300">
+                      {revisionCount}
+                    </span>
+                  )}
+                </button>
+              </div>
             )}
             {!isNewItem && item && (
               <PasswordHistoryDrawer
@@ -1024,6 +1083,15 @@ export default function ItemDetailView({
                 isOpen={showPasswordHistory}
                 onClose={() => setShowPasswordHistory(false)}
                 onRestored={handlePasswordHistoryRestored}
+              />
+            )}
+            {!isNewItem && item && (
+              <ItemRevisionHistoryDrawer
+                itemId={item.id}
+                isOpen={showRevisionHistory}
+                onClose={() => setShowRevisionHistory(false)}
+                onRestored={handleRevisionRestored}
+                onCountChange={setRevisionCount}
               />
             )}
           </div>

@@ -67,6 +67,7 @@ import { logger } from '../../shared/logger';
 import { writeToClipboard } from './clipboardService';
 import { recordVaultActivity } from './autoLockService';
 import { recordAuditEvent } from './auditLogService';
+import { captureItemRevisionBeforeUpdate } from './itemRevisionService';
 import { recordItemUsage } from './usageTrackingService';
 import { focusMainWindow, getMainWindow } from '../quickPicker/quickPickerManager';
 import type { AppNavigateEvent } from '../../shared/types';
@@ -1504,6 +1505,19 @@ function handleUpdateItem(request: UpdateItemRequest, _session: SessionState): E
         item.passwordUpdatedAt ?? item.updatedAt,
       );
       historyRepo.prune(item.id, PASSWORD_HISTORY_MAX_ENTRIES);
+    }
+
+    // Item-level revision hook: UPDATE_ITEM protocol v1 only carries the
+    // password (handled by password history above). Non-password fields are
+    // not part of this request, so no revision is created for password-only
+    // updates; the hook keeps the shared path wired for any future fields.
+    try {
+      captureItemRevisionBeforeUpdate({ item, payload: {}, dek: masterKey });
+    } catch (error) {
+      logger.warn('Failed to capture item revision from extension update', {
+        itemId: item.id,
+        cause: error instanceof Error ? error.message : String(error),
+      });
     }
 
     passwordEncrypted = encryptString(request.password, masterKey);

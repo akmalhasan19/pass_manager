@@ -377,11 +377,13 @@ test.describe('Core UX & Lifecycle E2E (Fase 6)', () => {
     const passphraseTab = generator.getByRole('button', { name: 'Passphrase' });
     await passphraseTab.click();
     await expect(passphraseTab).toHaveAttribute('aria-pressed', 'true');
+    // Use a separator that cannot occur inside an EFF word (notably "yo-yo").
+    await generator.getByLabel('Separator').selectOption('.');
 
     const valueEl = generator.locator('span.font-mono.select-all');
     await expect(valueEl).not.toHaveText('', { timeout: 5000 });
     const firstPassphrase = ((await valueEl.textContent()) ?? '').trim();
-    const words = firstPassphrase.split('-');
+    const words = firstPassphrase.split('.');
     expect(words.length).toBe(5);
     expect(words.every((word) => word.length > 0)).toBe(true);
     expect(firstPassphrase).toMatch(/\d/);
@@ -391,7 +393,7 @@ test.describe('Core UX & Lifecycle E2E (Fase 6)', () => {
     await expect(valueEl).not.toHaveText(firstPassphrase);
     const passphrase = ((await valueEl.textContent()) ?? '').trim();
     expect(passphrase).not.toBe(firstPassphrase);
-    expect(passphrase.split('-').length).toBe(5);
+    expect(passphrase.split('.').length).toBe(5);
 
     // Apply it to the item.
     await generator.getByRole('button', { name: 'Use password' }).click();

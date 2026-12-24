@@ -12,7 +12,7 @@ import {
 import { encryptString } from '../crypto/encryption';
 import { secureClear } from '../../shared/secureMemory';
 
-const CURRENT_VERSION = 9;
+const CURRENT_VERSION = 10;
 
 export function getAuthPath(): string {
   const userDataPath = app?.getPath?.('userData') ?? join(process.cwd(), 'data');
@@ -320,6 +320,27 @@ export function runMigrations(db?: SqlJsDatabase, encryptionKey?: Buffer): void 
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('dormantAccountDays', '365')",
       );
       targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '9')");
+    }
+
+    if (currentVersion < 10) {
+      // v9 -> v10: encrypted item-level revision history (notes, custom fields, OTP, metadata).
+      // Idempotent: CREATE TABLE/INDEX IF NOT EXISTS and INSERT OR IGNORE/REPLACE.
+      targetDb.run(`CREATE TABLE IF NOT EXISTS item_revisions (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        snapshot_encrypted BLOB NOT NULL,
+        changed_fields TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT 'edit'
+            CHECK (reason IN ('edit', 'restore', 'merge', 'duplicate')),
+        created_at INTEGER NOT NULL
+      )`);
+      targetDb.run(
+        'CREATE INDEX IF NOT EXISTS idx_item_revisions_item ON item_revisions(item_id, created_at DESC)',
+      );
+      targetDb.run(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('itemRevisionsEnabled', 'true')",
+      );
+      targetDb.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '10')");
     }
 
     targetDb.run('UPDATE settings SET value = ? WHERE key = ?', [

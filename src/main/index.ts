@@ -14,6 +14,8 @@ import { registerImportHandlers } from './ipc/importHandlers';
 import { registerExportHandlers } from './ipc/exportHandlers';
 import { registerVaultHandlers } from './ipc/vaultHandlers';
 import { registerBackupHandlers } from './ipc/backupHandlers';
+import { registerWebDavHandlers } from './ipc/webdavHandlers';
+import { cancelPendingWebDavSync } from './services/webdavSyncService';
 import { registerShortcutHandlers, cleanupShortcutHandlers } from './ipc/shortcutHandlers';
 import { registerQuickPickerHandlers, cleanupQuickPickerHandlers } from './ipc/quickPickerHandlers';
 import { registerClipboardHandlers, cleanupClipboardHandlers } from './ipc/clipboardHandlers';
@@ -210,6 +212,7 @@ function registerAllHandlers(): void {
   registerExportHandlers();
   registerVaultHandlers();
   registerBackupHandlers();
+  registerWebDavHandlers();
   registerShortcutHandlers();
   registerQuickPickerHandlers();
   registerClipboardHandlers();
@@ -346,6 +349,8 @@ if (!gotTheLock) {
     purgeTempDirectorySecurely();
     // Release the portable vault file watcher before exit.
     stopVaultSyncWatcher();
+    // Cancel any debounced WebDAV auto-sync timer before tearing down.
+    cancelPendingWebDavSync();
     // Stop the auto-lock watchdog before tearing down.
     stopAutoLockWatchdog();
     // SECURITY: Wipe RAM-buffered pre-unlock audit events before exit.

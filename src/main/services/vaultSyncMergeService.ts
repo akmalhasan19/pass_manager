@@ -8,7 +8,7 @@ import type {
   SmartMergeCommitPayload,
   VaultMergePreview,
 } from '../../shared/types';
-import { PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
+import { ITEM_REVISION_CONFIG, PASSWORD_HISTORY_MAX_ENTRIES } from '../../shared/constants';
 import { DEFAULT_URL_MATCH_MODE, isValidUrlMatchMode } from '../../shared/urlMatching';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
 import { decryptString } from '../crypto/encryption';
@@ -75,6 +75,15 @@ interface HistoryRow {
   changedAt: number;
 }
 
+interface ItemRevisionRow {
+  id: string;
+  itemId: string;
+  snapshotEncrypted: BlobValue;
+  changedFields: string;
+  reason: string;
+  createdAt: number;
+}
+
 interface TrashRow {
   id: string;
   originalType: 'folder' | 'item';
@@ -90,6 +99,7 @@ interface VaultSnapshot {
   items: ItemRow[];
   fieldsByItem: Map<string, CustomFieldRow[]>;
   historyByItem: Map<string, HistoryRow[]>;
+  itemRevisionsByItem: Map<string, ItemRevisionRow[]>;
   tagsByItem: Map<string, string[]>;
   trash: TrashRow[];
 }
@@ -105,6 +115,17 @@ function queryRows(db: SqlJsDatabase, sql: string): Record<string, unknown>[] {
     stmt.free();
   }
   return rows;
+}
+
+/** Returns true when a table exists (idempotent guard for pre-v10 databases). */
+function tableExists(db: SqlJsDatabase, tableName: string): boolean {
+  const stmt = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1");
+  try {
+    stmt.bind([tableName]);
+    return stmt.step();
+  } finally {
+    stmt.free();
+  }
 }
 
 function asBlob(value: unknown): BlobValue {
@@ -247,6 +268,27 @@ function loadVaultSnapshot(db: SqlJsDatabase): VaultSnapshot {
     historyByItem.set(entry.itemId, list);
   }
 
+  const itemRevisionsByItem = new Map<string, ItemRevisionRow[]>();
+  if (tableExists(db, 'item_revisions')) {
+    for (const row of queryRows(
+      db,
+      'SELECT id, item_id, snapshot_encrypted, changed_fields, reason, created_at FROM item_revisions',
+    )) {
+      const entry: ItemRevisionRow = {
+        id: asString(row.id),
+        itemId: asString(row.item_id),
+        snapshotEncrypted: asBlob(row.snapshot_encrypted),
+        changedFields: asString(row.changed_fields, '[]'),
+        reason: asString(row.reason, 'edit'),
+        createdAt: asNumber(row.created_at),
+      };
+      if (!entry.id || !entry.itemId) continue;
+      const list = itemRevisionsByItem.get(entry.itemId) ?? [];
+      list.push(entry);
+      itemRevisionsByItem.set(entry.itemId, list);
+    }
+  }
+
   const tagsByItem = new Map<string, string[]>();
   for (const row of queryRows(db, 'SELECT item_id, tag_id FROM item_tags')) {
     const itemId = asString(row.item_id);
@@ -269,7 +311,16 @@ function loadVaultSnapshot(db: SqlJsDatabase): VaultSnapshot {
     deletedAt: asNumber(row.deleted_at),
   }));
 
-  return { folders, tags, items, fieldsByItem, historyByItem, tagsByItem, trash };
+  return {
+    folders,
+    tags,
+    items,
+    fieldsByItem,
+    historyByItem,
+    itemRevisionsByItem,
+    tagsByItem,
+    trash,
+  };
 }
 
 /**
@@ -731,6 +782,66 @@ function unionHistory(db: SqlJsDatabase, targetItemId: string, rows: HistoryRow[
   if (added) pruneHistory(db, targetItemId);
 }
 
+const VALID_REVISION_REASONS = new Set(['edit', 'restore', 'merge', 'duplicate']);
+
+function pruneItemRevisions(db: SqlJsDatabase, itemId: string): void {
+  if (!tableExists(db, 'item_revisions')) return;
+  db.run(
+    `DELETE FROM item_revisions
+     WHERE item_id = ?
+       AND id NOT IN (
+         SELECT id FROM item_revisions
+         WHERE item_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?
+       )`,
+    [itemId, itemId, ITEM_REVISION_CONFIG.MAX_REVISIONS_PER_ITEM],
+  );
+}
+
+function unionItemRevisions(
+  db: SqlJsDatabase,
+  targetItemId: string,
+  rows: ItemRevisionRow[],
+): void {
+  if (rows.length === 0 || !tableExists(db, 'item_revisions')) return;
+
+  const existingIds = new Set<string>();
+  const selectStmt = db.prepare('SELECT id FROM item_revisions WHERE item_id = ?');
+  try {
+    selectStmt.bind([targetItemId]);
+    while (selectStmt.step()) {
+      const row = selectStmt.getAsObject() as Record<string, unknown>;
+      existingIds.add(asString(row.id));
+    }
+  } finally {
+    selectStmt.free();
+  }
+
+  let added = false;
+  for (const row of rows) {
+    if (existingIds.has(row.id)) continue;
+    const blob = copyBlob(row.snapshotEncrypted);
+    if (!blob || blob.length === 0) continue;
+    const reason = VALID_REVISION_REASONS.has(row.reason) ? row.reason : 'edit';
+    db.run(
+      `INSERT OR IGNORE INTO item_revisions
+         (id, item_id, snapshot_encrypted, changed_fields, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [row.id, targetItemId, blob, row.changedFields || '[]', reason, row.createdAt],
+    );
+    existingIds.add(row.id);
+    added = true;
+  }
+
+  if (added) pruneItemRevisions(db, targetItemId);
+}
+
+function deleteItemRevisionsForItem(db: SqlJsDatabase, itemId: string): void {
+  if (!tableExists(db, 'item_revisions')) return;
+  db.run('DELETE FROM item_revisions WHERE item_id = ?', [itemId]);
+}
+
 function setItemTags(
   db: SqlJsDatabase,
   itemId: string,
@@ -870,6 +981,7 @@ function copyDiskChildren(
     preserveCustomFieldIds,
   );
   unionHistory(db, targetItemId, snapshot.historyByItem.get(sourceItemId) ?? []);
+  unionItemRevisions(db, targetItemId, snapshot.itemRevisionsByItem.get(sourceItemId) ?? []);
   setItemTags(db, targetItemId, snapshot.tagsByItem.get(sourceItemId) ?? [], tagMapping, false);
 }
 
@@ -1005,6 +1117,7 @@ export function executeSmartMerge(
           activeDb.run('DELETE FROM item_tags WHERE item_id = ?', [localItem.id]);
           activeDb.run('DELETE FROM item_custom_fields WHERE item_id = ?', [localItem.id]);
           activeDb.run('DELETE FROM item_password_history WHERE item_id = ?', [localItem.id]);
+          deleteItemRevisionsForItem(activeDb, localItem.id);
           activeDb.run('DELETE FROM items WHERE id = ?', [localItem.id]);
           removedLocalItemIds.add(localItem.id);
           continue;
@@ -1021,6 +1134,7 @@ export function executeSmartMerge(
         const localFields = local.fieldsByItem.get(localItem.id) ?? [];
         const diskFields = disk.fieldsByItem.get(diskItem.id) ?? [];
         const diskHistory = disk.historyByItem.get(diskItem.id) ?? [];
+        const diskRevisions = disk.itemRevisionsByItem.get(diskItem.id) ?? [];
         const diskTags = disk.tagsByItem.get(diskItem.id) ?? [];
         const differingFields = differingFieldsForItems(
           localItem,
@@ -1033,6 +1147,7 @@ export function executeSmartMerge(
         if (differingFields.length === 0) {
           unionCustomFields(activeDb, localItem.id, diskFields);
           unionHistory(activeDb, localItem.id, diskHistory);
+          unionItemRevisions(activeDb, localItem.id, diskRevisions);
           setItemTags(activeDb, localItem.id, diskTags, tagMapping, false);
           if (diskItem.updatedAt > localItem.updatedAt) {
             activeDb.run('UPDATE items SET updated_at = ? WHERE id = ?', [
@@ -1054,6 +1169,7 @@ export function executeSmartMerge(
         if (choice === 'local') {
           archiveIfPasswordDiffers(activeDb, localItem.id, localItem, diskItem, dek, 'local');
           unionHistory(activeDb, localItem.id, diskHistory);
+          unionItemRevisions(activeDb, localItem.id, diskRevisions);
           finalItemIds.add(localItem.id);
           continue;
         }
@@ -1064,6 +1180,7 @@ export function executeSmartMerge(
           replaceCustomFields(activeDb, localItem.id, diskFields);
           setItemTags(activeDb, localItem.id, diskTags, tagMapping, true);
           unionHistory(activeDb, localItem.id, diskHistory);
+          unionItemRevisions(activeDb, localItem.id, diskRevisions);
           finalItemIds.add(localItem.id);
           continue;
         }

@@ -8,6 +8,7 @@ import { isDatabaseOpen, getDatabase } from '../database/connection';
 import { getMasterKey } from './authHandlers';
 import { encryptString, decryptString } from '../crypto/encryption';
 import { secureClear, secureClearString } from '../../shared/secureMemory';
+import { refreshIndexedFolderPaths } from '../services/searchIndexService';
 
 const folderRepo = new FolderRepository();
 const trashRepo = new TrashRepository();
@@ -137,6 +138,7 @@ export function registerFolderHandlers(): void {
           emoji,
           coverImage,
         });
+        refreshIndexedFolderPaths();
         return { success: true, data };
       } catch (error) {
         return {
@@ -171,6 +173,7 @@ export function registerFolderHandlers(): void {
           };
         }
 
+        refreshIndexedFolderPaths();
         const data = folderRepo.getTree();
         return { success: true, data };
       } catch (error) {

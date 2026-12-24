@@ -1,6 +1,6 @@
 {
   "name": "secure-pass-manager",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Zero-knowledge desktop password manager with Notion-like UI",
   "main": "dist-electron/main/index.js",
   "scripts": {

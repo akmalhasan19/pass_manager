@@ -2,7 +2,7 @@
 
 A zero-knowledge desktop password manager with a Notion-like interface. Built with Electron, React, TypeScript, and Tailwind CSS.
 
-> **Version 0.16.0** — Local usage tracking (Smart Recents, Quick Picker ranking, dormant-account audit), masked `/secret` blocks in Rich Text Notes (excluded from search), and direct cross-vault item copy/move.
+> **Version 0.17.0** — Structured search operators, encrypted item-level revision history, and built-in zero-knowledge WebDAV sync.
 
 ---
 
@@ -11,6 +11,9 @@ A zero-knowledge desktop password manager with a Notion-like interface. Built wi
 - **Zero-Knowledge Encryption**: Master password never leaves your device. AES-256-GCM encryption at rest and in transit.
 - **Hierarchical Folders**: Unlimited nested folders with emoji icons and drag-and-drop reordering.
 - **Notion-like UX**: Collapsible sidebar, slash-command-rich text editor, quick-find (Cmd+K) with command palette (`>` mode), inline quick-copy for username/password/TOTP, emoji covers.
+- **Structured Search Operators**: Global Quick Find and Quick Picker support `tag:`, `in:`, `has:`, `is:`, and `url:` filters (including negation, quoted values, autocomplete hints, and removable filter pills) without indexing secrets.
+- **Item Revision History**: Encrypted, coalesced per-item snapshots cover Notes (`/secret`), custom fields, OTP, and metadata, with metadata-only timelines, safe previews, transactional restore, and undo revisions.
+- **Zero-Knowledge WebDAV Sync**: Sync the encrypted SPDB vault, auth metadata, manifest, and `.enc` attachments to your own WebDAV server with integrity checks, differential transfers, conflict snapshots, and smart merge.
 - **Auto-Backup Snapshots**: Scheduled local `.spmv` v2 snapshots with read-only integrity verification (SHA-256), one-click restore as a new vault, or overwrite the active vault with Master Password re-authentication and an automatic `pre_restore` safety snapshot.
 - **Browser Extension**: Chrome/Firefox/Edge extension with Native Messaging + ECDH WebSocket pairing, anti-phishing, TOTP & credit-card autofill, and a right-click context menu fallback (unlock, password generator, fill login/OTP/card).
 - **Password Generator**: Cryptographically secure generation with customizable length and character sets.

@@ -226,6 +226,9 @@ export class ItemRepository {
     // SECURITY: Explicitly remove encrypted password history entries as
     // defense-in-depth (in addition to the FK ON DELETE CASCADE).
     db.run('DELETE FROM item_password_history WHERE item_id = ?', [id]);
+    // SECURITY: Explicitly remove encrypted item revisions as defense-in-depth
+    // (in addition to the FK ON DELETE CASCADE).
+    db.run('DELETE FROM item_revisions WHERE item_id = ?', [id]);
     // SECURITY: Explicitly remove encrypted custom fields as
     // defense-in-depth (in addition to the FK ON DELETE CASCADE).
     db.run('DELETE FROM item_custom_fields WHERE item_id = ?', [id]);

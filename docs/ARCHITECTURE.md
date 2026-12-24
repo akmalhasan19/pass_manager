@@ -153,8 +153,9 @@ ItemDetail ──► IPC ──► readFileSync() ◄── attachments/*.enc
 |----------|----------|-------------|
 | **Auth** | `auth:init`, `auth:unlock`, `auth:lock`, `auth:change-password`, `auth:check` | `authHandlers.ts` |
 | **Folders** | `folder:getTree`, `folder:create`, `folder:update`, `folder:move`, `folder:delete`, `folder:restore` | `folderHandlers.ts` |
-| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory`, `item:move` (v6), `item:getFavorites` (v6), `item:recordUsage` / `item:resetUsage` (v0.16.0) | `itemHandlers.ts` |
+| **Items** | `item:getByFolder`, `item:getById`, `item:create`, `item:update`, `item:delete`, `item:restore`, `item:toggleFavorite`, `item:search`, `item:getAll`, `item:getPasswordHistory`, `item:restorePasswordHistory`, `item:clearPasswordHistory`, `item:move` (v6), `item:getFavorites` (v6), `item:recordUsage` / `item:resetUsage` (v0.16.0), `item:getRevisions`, `item:getRevisionDetail`, `item:restoreRevision`, `item:clearRevisions` (v0.17.0) | `itemHandlers.ts` |
 | **Vault Transfer** | `vault:inspectTransferTarget`, `vault:transferItems` (v0.16.0) | `vaultHandlers.ts` |
+| **WebDAV Sync** | `webdav:getConfig`, `webdav:saveConfig`, `webdav:clearConfig`, `webdav:testConnection`, `webdav:syncNow`, `webdav:resolveConflict` (v0.17.0) | `webdavHandlers.ts` |
 | **Search** | `item:search`, `item:searchByTag` | `searchHandlers.ts` |
 | **Tags** | `tag:getAll`, `tag:create`, `tag:attach`, `tag:detach`, `tag:delete`, `tag:getAllWithCounts` (v6) | (via itemHandlers) |
 | **Files** | `file:getByItem`, `file:attach`, `file:download`, `file:delete`, `file:preview` (v6, RAM-only), `file:saveAs` (v6) | `fileHandlers.ts` |
@@ -187,10 +188,11 @@ Custom fields have no dedicated channels: they are carried in the
 | `shortcut:action` | Main → Renderer | Global shortcut triggered (action name) |
 | `vault:itemsChanged` | Main → Renderer | Extension `CREATE_ITEM`/`UPDATE_ITEM` succeeded; renderer refreshes item lists (v6) |
 | `vault:conflict-detected` | Main → Renderer | Sync conflict guard detected external DB modification |
+| `webdav:statusChanged` | Main → Renderer | WebDAV sync status, error metadata, and merge preview (v0.17.0) |
 
 ## Database Schema
 
-Current schema version: **v9** (tracked in `settings.schema_version`).
+Current schema version: **v10** (tracked in `settings.schema_version`).
 v5 added auto-backup/deep-search setting defaults; v6 adds eight setting
 defaults for background lifecycle and the generator (no table structure
 changes); v7 adds the encrypted metadata-only `security_audit_log` table
@@ -852,6 +854,48 @@ Detailed design and rationale: [DESIGN-USAGE-TRACKING-MASKED-NOTES-CROSS-VAULT-T
 - `executeCrossVaultTransfer` validates 1-50 unique items, re-encrypts passwords, notes (including `data-secret="true"` markup), TOTP secrets, custom fields, tags and password history with fresh IVs under the target DEK, optionally copies attachments, writes the target DB atomically with rollback on failure, resets `lastUsedAt = null` / `useCount = 0` in the target, and on `move` soft-deletes source originals into the DEK-encrypted Trash. Target folder defaults to `Transferred Items` when none is selected. Metadata-only audit events `items_transferred_out` / `items_transferred_in` carry `transferredCount` and `transferMode`. All transient plaintext/buffers are wiped with `secureClear()` / `secureClearString()` in `finally`.
 - UI: `CrossVaultTransferModal` (step 1 target vault + master password/keyfile + throttle retry; step 2 mode copy/move, target folder, include attachments/password history, result notice) opened from `ItemDetailView` (**Copy / Move to Vault...**) and `BulkActionBar`; `vault.transfer.*` keys exist symmetrically in EN/ID.
 
+## Structured Search, Item Revisions & WebDAV Sync (v0.17.0)
+
+Detailed design and rationale: [DESIGN-REVISION-HISTORY-WEBDAV-SYNC-SEARCH-OPERATORS.md](DESIGN-REVISION-HISTORY-WEBDAV-SYNC-SEARCH-OPERATORS.md).
+
+### Schema v10 and revision repository
+
+The additive, idempotent `v9 -> v10` migration adds `item_revisions` and `idx_item_revisions_item`, plus the default setting `itemRevisionsEnabled = 'true'`. Each revision stores an AES-256-GCM `snapshot_encrypted` blob, item ID, changed-field list, reason, and timestamp. `ItemRevisionRepository` provides parameterized CRUD, coalescing updates, FIFO pruning (15 per item), and cascade cleanup. Revision lists are metadata-only; snapshots are decrypted only for a single detail/restore request with anti-IDOR validation.
+
+```sql
+item_revisions (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  snapshot_encrypted BLOB NOT NULL,
+  changed_fields TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (reason IN ('edit', 'restore', 'merge', 'duplicate')),
+  created_at INTEGER NOT NULL
+)
+```
+
+`itemRevisionService.ts` captures pre-update state for title, username, URL/match mode, notes, custom fields, and OTP, coalesces edits for 60 seconds, and performs restore in one SQLite transaction. The current state is archived as a `restore` revision first, so every restore is undoable; search-index refresh and metadata-only audit events follow the commit.
+
+### Structured search operators
+
+`src/shared/searchQueryParser.ts` is a pure, quote-aware parser for `tag:`, `in:`, `has:`, `is:`, and `url:`, including `-` negation and quoted values. Unknown tokens and complete URLs fall back to free text. `searchIndexService.ts` pre-filters indexed metadata only, then ranks free-text or operator-only results; passwords, OTP secrets, hidden field values, `/secret` notes, and `item_revisions` are never targetable. Quick Find retains command-only `>` mode and adds operator hints and removable filter pills.
+
+### Zero-knowledge WebDAV sync
+
+`webdavClient.ts` uses Node 20 `fetch` and the existing XML parser. `webdavSyncService.ts` stores per-device credentials in `{userData}/webdav-sync.json` using `safeStorage` or DEK-wrapped fallback, serializes sync per vault, and uploads only encrypted SPDB/auth/manifest/`.enc` content:
+
+```text
+Settings / Sidebar / MainAppPage
+  -> webdavHandlers.ts -> webdavSyncService.ts -> webdavClient.ts
+                                      |
+                                      v
+{remotePath}/{vaultId}/vault.db
+{remotePath}/{vaultId}/vault.auth.json
+{remotePath}/{vaultId}/sync-manifest.json
+{remotePath}/{vaultId}/attachments/*.enc
+```
+
+The state machine covers first push, up-to-date, fast-forward push/pull, HTTP 412 races, and true conflicts. Remote DB bytes are size-capped, SPDB/SHA-256 checked, and decryption-tested before atomic replacement. Conflicts create a `pre_conflict` snapshot and reuse `inspectVaultMerge` / `executeSmartMerge` plus `SyncMergeConflictModal`; differential attachment sync rejects traversal names. HTTPS is required for public hosts, loopback HTTP requires explicit opt-in, redirects are manual, and logs contain only safe host/status metadata.
+
 ## Build Pipeline
 
 ```
@@ -899,6 +943,7 @@ tests/
 │   ├── v14-command-palette-snapshot-restore # Command palette, inline quick-copy, Settings snapshot verify/restore/delete
 │   └── v15-concealed-clipboard-url-match-duplicate-merge # Concealed clipboard toggle, URL match mode, duplicate merge flow
 │   └── v16-usage-tracking-masked-notes-cross-vault # Usage tracking settings/reset, masked secret notes reveal/copy/search exclusion, cross-vault copy/move + vault switch
+│   └── v17-revisions-webdav-search-operators # Structured operators/pills, revision preview/restore, WebDAV conflict + smart merge
 └── performance/            # Stress & benchmark tests
     ├── 10K items           # Bulk insert, search, delete
     ├── 100-level folders   # Deep tree navigation

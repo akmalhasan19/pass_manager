@@ -1,7 +1,8 @@
-import React, { useState, useCallback, useEffect, useId } from 'react';
+import React, { useState, useCallback, useEffect, useId, useRef } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useUpdateStore } from '../../stores/updateStore';
+import { useWebDavStore } from '../../stores/webdavStore';
 import {
   APP_NAME,
   APP_VERSION,
@@ -31,6 +32,7 @@ import type {
   SecurityAuditEvent,
   KeyfileStatus,
   TrustedExtensionClient,
+  WebDavSyncStatus,
 } from '../../../shared/types';
 
 const AUDIT_PAGE_SIZE = 50;
@@ -88,6 +90,14 @@ const AUDIT_SOURCE_BADGE_CLASSES: Record<SecurityAuditEvent['source'], string> =
   system: 'bg-surface-200 text-surface-700 dark:bg-surface-700 dark:text-surface-200',
 };
 
+const WEBDAV_STATUS_BADGE_CLASSES: Record<WebDavSyncStatus, string> = {
+  idle: 'bg-surface-100 text-surface-600 dark:bg-surface-800 dark:text-surface-300',
+  syncing: 'bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-300',
+  synced: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
+  conflict: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
+  error: 'bg-danger-50 text-danger-500 dark:bg-danger-500/10 dark:text-danger-400',
+};
+
 const AUTO_LOCK_OPTIONS = [
   { value: 60000, labelKey: 'settings.autoLock.1min' },
   { value: 300000, labelKey: 'settings.autoLock.5min' },
@@ -104,7 +114,7 @@ type ThemeOption = 'light' | 'dark' | 'system';
 export default function SettingsView(): React.ReactElement {
   const { settings, loadSettings, updateSetting } = useSettingsStore();
   const { changePassword, activeVaultName, loadVaults, refreshActiveVaultName } = useAuthStore();
-  const { showSuccess } = useToast();
+  const { showSuccess, showError } = useToast();
   const { t, locale, setLocale } = useTranslation();
   const { status: extStatus, isLoading: extLoading, install, openStore } = useExtensionStatus();
   const updateStatus = useUpdateStore((state) => state.status);
@@ -188,6 +198,150 @@ export default function SettingsView(): React.ReactElement {
   const [keyfileSuccess, setKeyfileSuccess] = useState('');
   const [keyfileBusy, setKeyfileBusy] = useState(false);
   const keyfileErrorId = useId();
+
+  // Built-in Zero-Knowledge WebDAV Sync (v0.17.0 Fase 3): configuration card.
+  const webDavConfig = useWebDavStore((state) => state.config);
+  const webDavStatus = useWebDavStore((state) => state.status);
+  const webDavLastSyncedAt = useWebDavStore((state) => state.lastSyncedAt);
+  const webDavLastError = useWebDavStore((state) => state.lastError);
+  const isSavingWebDav = useWebDavStore((state) => state.isSaving);
+  const isTestingWebDav = useWebDavStore((state) => state.isTesting);
+  const isSyncingWebDav = useWebDavStore((state) => state.isSyncing);
+  const loadWebDavConfig = useWebDavStore((state) => state.loadConfig);
+  const saveWebDavConfig = useWebDavStore((state) => state.saveConfig);
+  const clearWebDavConfig = useWebDavStore((state) => state.clearConfig);
+  const testWebDavConnection = useWebDavStore((state) => state.testConnection);
+  const syncWebDavNow = useWebDavStore((state) => state.syncNow);
+  const [webDavEnabled, setWebDavEnabled] = useState(false);
+  const [webDavServerUrl, setWebDavServerUrl] = useState('');
+  const [webDavUsername, setWebDavUsername] = useState('');
+  const [webDavRemotePath, setWebDavRemotePath] = useState('/SecurePass');
+  const [webDavAutoSyncUnlock, setWebDavAutoSyncUnlock] = useState(true);
+  const [webDavAutoSyncSave, setWebDavAutoSyncSave] = useState(true);
+  const [webDavAllowInsecureLocalhost, setWebDavAllowInsecureLocalhost] = useState(false);
+  const [webDavMessage, setWebDavMessage] = useState('');
+  const [webDavError, setWebDavError] = useState('');
+  const [showDisconnectWebDavConfirm, setShowDisconnectWebDavConfirm] = useState(false);
+  // SECURITY: keep the WebDAV password in an uncontrolled input ref and wipe it
+  // immediately after submit and on unmount instead of holding it in state.
+  const webDavPasswordRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!webDavConfig) return;
+    setWebDavEnabled(webDavConfig.enabled);
+    setWebDavServerUrl(webDavConfig.serverUrl);
+    setWebDavUsername(webDavConfig.username);
+    setWebDavRemotePath(webDavConfig.remotePath || '/SecurePass');
+    setWebDavAutoSyncUnlock(webDavConfig.autoSyncOnUnlock);
+    setWebDavAutoSyncSave(webDavConfig.autoSyncOnSave);
+    setWebDavAllowInsecureLocalhost(webDavConfig.allowInsecureLocalhost);
+  }, [webDavConfig]);
+
+  useEffect(() => {
+    if (activeSection === 'data') {
+      void loadWebDavConfig();
+    }
+  }, [activeSection, loadWebDavConfig]);
+
+  useEffect(() => {
+    return () => {
+      // Wipe whatever password DOM node is still mounted when SettingsView unmounts.
+      if (webDavPasswordRef.current) {
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        webDavPasswordRef.current.value = '';
+      }
+    };
+  }, []);
+
+  const buildWebDavInput = useCallback(() => {
+    const password = webDavPasswordRef.current?.value ?? '';
+    return {
+      enabled: webDavEnabled,
+      serverUrl: webDavServerUrl,
+      username: webDavUsername,
+      remotePath: webDavRemotePath,
+      autoSyncOnUnlock: webDavAutoSyncUnlock,
+      autoSyncOnSave: webDavAutoSyncSave,
+      allowInsecureLocalhost: webDavAllowInsecureLocalhost,
+      ...(password.length > 0 ? { password } : {}),
+    };
+  }, [
+    webDavAllowInsecureLocalhost,
+    webDavAutoSyncSave,
+    webDavAutoSyncUnlock,
+    webDavEnabled,
+    webDavRemotePath,
+    webDavServerUrl,
+    webDavUsername,
+  ]);
+
+  const wipeWebDavPasswordField = useCallback(() => {
+    if (webDavPasswordRef.current) {
+      webDavPasswordRef.current.value = '';
+    }
+  }, []);
+
+  const handleTestWebDav = useCallback(async () => {
+    setWebDavError('');
+    setWebDavMessage('');
+    const result = await testWebDavConnection(buildWebDavInput());
+    if (result.ok) {
+      setWebDavMessage(t('settings.sync.webdav.testSuccess'));
+    } else {
+      setWebDavError(result.message || t('settings.sync.webdav.testFailed'));
+    }
+  }, [buildWebDavInput, t, testWebDavConnection]);
+
+  const handleSaveWebDav = useCallback(async () => {
+    setWebDavError('');
+    setWebDavMessage('');
+    const input = buildWebDavInput();
+    wipeWebDavPasswordField();
+    const result = await saveWebDavConfig(input);
+    if (result.success) {
+      setWebDavMessage(t('settings.sync.webdav.saved'));
+    } else {
+      setWebDavError(result.error || t('settings.sync.webdav.errors.saveFailed'));
+    }
+  }, [buildWebDavInput, saveWebDavConfig, t, wipeWebDavPasswordField]);
+
+  const handleSyncWebDavNow = useCallback(async () => {
+    setWebDavError('');
+    setWebDavMessage('');
+    const result = await syncWebDavNow();
+    if (result.success) {
+      if (result.outcome === 'conflict') {
+        setWebDavMessage(t('settings.sync.webdav.syncConflict'));
+      } else {
+        setWebDavMessage(t('settings.sync.webdav.syncCompleted'));
+      }
+    } else {
+      setWebDavError(result.error || t('settings.sync.webdav.errors.syncFailed'));
+    }
+  }, [syncWebDavNow, t]);
+
+  const handleConfirmDisconnectWebDav = useCallback(async () => {
+    setShowDisconnectWebDavConfirm(false);
+    setWebDavError('');
+    setWebDavMessage('');
+    wipeWebDavPasswordField();
+    const result = await clearWebDavConfig();
+    if (result.success) {
+      setWebDavEnabled(false);
+      setWebDavServerUrl('');
+      setWebDavUsername('');
+      setWebDavRemotePath('/SecurePass');
+      setWebDavAutoSyncUnlock(true);
+      setWebDavAutoSyncSave(true);
+      setWebDavAllowInsecureLocalhost(false);
+      setWebDavMessage(t('settings.sync.webdav.disconnected'));
+      showSuccess(t('settings.sync.webdav.disconnected'));
+    } else {
+      const message = result.error || t('settings.sync.webdav.errors.clearFailed');
+      setWebDavError(message);
+      showError(message);
+    }
+  }, [clearWebDavConfig, showError, showSuccess, t, wipeWebDavPasswordField]);
 
   useEffect(() => {
     loadSettings();
@@ -1151,6 +1305,23 @@ export default function SettingsView(): React.ReactElement {
                     </span>
                   )}
                 </div>
+              </div>
+
+              {/* Item revision history (v0.17.0) */}
+              <div className="mt-6 space-y-3">
+                <label className="text-sm font-medium text-surface-700 dark:text-surface-300">
+                  {t('settings.revisions.heading')}
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                  <input
+                    type="checkbox"
+                    checked={settings.itemRevisionsEnabled}
+                    onChange={(e) => updateSetting('itemRevisionsEnabled', e.target.checked)}
+                    className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                  />
+                  {t('settings.revisions.toggle')}
+                </label>
+                <p className="text-xs text-surface-400">{t('settings.revisions.hint')}</p>
               </div>
 
               {/* Desktop & Background (app-level, main-process owned) */}
@@ -2477,6 +2648,190 @@ export default function SettingsView(): React.ReactElement {
                     </ul>
                   )}
                 </div>
+
+                {/* WebDAV Sync (Zero-Knowledge) */}
+                <div className="rounded-lg border border-surface-200 p-4 dark:border-surface-700">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium text-surface-800 dark:text-surface-200">
+                      {t('settings.sync.webdav.heading')}
+                    </h3>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${WEBDAV_STATUS_BADGE_CLASSES[webDavStatus]}`}
+                      role="status"
+                    >
+                      {t(`settings.sync.webdav.status.${webDavStatus}`)}
+                    </span>
+                  </div>
+                  <p className="mb-3 text-xs text-surface-400">
+                    {t('settings.sync.webdav.description')}
+                  </p>
+                  <p className="mb-3 text-[11px] text-surface-400">
+                    {t('settings.sync.webdav.hints.zeroKnowledge')}
+                  </p>
+                  <p className="mb-3 text-xs text-surface-500 dark:text-surface-400">
+                    {t('settings.sync.webdav.lastSynced')}:{' '}
+                    {(webDavLastSyncedAt ?? webDavConfig?.lastSyncedAt)
+                      ? new Date(
+                          (webDavLastSyncedAt ?? webDavConfig?.lastSyncedAt) as number,
+                        ).toLocaleString(getIntlLocale(locale))
+                      : t('settings.sync.webdav.never')}
+                  </p>
+                  {(webDavLastError || webDavConfig?.lastError) && (
+                    <p className="mb-3 text-xs text-danger-500" role="alert">
+                      {webDavLastError || webDavConfig?.lastError}
+                    </p>
+                  )}
+
+                  <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.sync.webdav.serverUrl')}
+                      <input
+                        type="url"
+                        value={webDavServerUrl}
+                        onChange={(e) => setWebDavServerUrl(e.target.value)}
+                        placeholder={t('settings.sync.webdav.serverUrlPlaceholder')}
+                        className="notion-input mt-1 h-9 w-full text-sm"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </label>
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.sync.webdav.username')}
+                      <input
+                        type="text"
+                        value={webDavUsername}
+                        onChange={(e) => setWebDavUsername(e.target.value)}
+                        className="notion-input mt-1 h-9 w-full text-sm"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </label>
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.sync.webdav.password')}
+                      <input
+                        ref={webDavPasswordRef}
+                        type="password"
+                        placeholder={
+                          webDavConfig?.hasPassword
+                            ? t('settings.sync.webdav.passwordKeepPlaceholder')
+                            : t('settings.sync.webdav.passwordPlaceholder')
+                        }
+                        className="notion-input mt-1 h-9 w-full text-sm"
+                        autoComplete="new-password"
+                        spellCheck={false}
+                      />
+                    </label>
+                    <label className="block text-xs text-surface-500 dark:text-surface-400">
+                      {t('settings.sync.webdav.remotePath')}
+                      <input
+                        type="text"
+                        value={webDavRemotePath}
+                        onChange={(e) => setWebDavRemotePath(e.target.value)}
+                        placeholder="/SecurePass"
+                        className="notion-input mt-1 h-9 w-full text-sm"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <span className="mt-1 block text-[11px] text-surface-400">
+                        {t('settings.sync.webdav.remotePathHint')}
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="mb-3 space-y-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                      <input
+                        type="checkbox"
+                        checked={webDavEnabled}
+                        onChange={(e) => setWebDavEnabled(e.target.checked)}
+                        className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                      />
+                      {t('settings.sync.webdav.enabled')}
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                      <input
+                        type="checkbox"
+                        checked={webDavAutoSyncUnlock}
+                        onChange={(e) => setWebDavAutoSyncUnlock(e.target.checked)}
+                        className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                      />
+                      {t('settings.sync.webdav.autoSyncOnUnlock')}
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                      <input
+                        type="checkbox"
+                        checked={webDavAutoSyncSave}
+                        onChange={(e) => setWebDavAutoSyncSave(e.target.checked)}
+                        className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                      />
+                      {t('settings.sync.webdav.autoSyncOnSave')}
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
+                      <input
+                        type="checkbox"
+                        checked={webDavAllowInsecureLocalhost}
+                        onChange={(e) => setWebDavAllowInsecureLocalhost(e.target.checked)}
+                        className="h-4 w-4 rounded border-surface-300 accent-accent-500"
+                      />
+                      {t('settings.sync.webdav.allowInsecureLocalhost')}
+                    </label>
+                    <p className="text-[11px] text-surface-400">
+                      {t('settings.sync.webdav.allowInsecureLocalhostHint')}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="notion-button-ghost h-8 text-xs disabled:opacity-50"
+                      disabled={isTestingWebDav}
+                      onClick={() => void handleTestWebDav()}
+                    >
+                      {isTestingWebDav
+                        ? t('settings.sync.webdav.testing')
+                        : t('settings.sync.webdav.testConnection')}
+                    </button>
+                    <button
+                      type="button"
+                      className="notion-button h-8 text-xs disabled:opacity-50"
+                      disabled={isSavingWebDav}
+                      onClick={() => void handleSaveWebDav()}
+                    >
+                      {isSavingWebDav
+                        ? t('settings.sync.webdav.saving')
+                        : t('settings.sync.webdav.save')}
+                    </button>
+                    <button
+                      type="button"
+                      className="notion-button-ghost h-8 text-xs disabled:opacity-50"
+                      disabled={isSyncingWebDav || !webDavConfig?.enabled}
+                      onClick={() => void handleSyncWebDavNow()}
+                    >
+                      {isSyncingWebDav
+                        ? t('settings.sync.webdav.syncing')
+                        : t('settings.sync.webdav.syncNow')}
+                    </button>
+                    <button
+                      type="button"
+                      className="notion-button-danger h-8 text-xs disabled:opacity-50"
+                      disabled={!webDavConfig}
+                      onClick={() => setShowDisconnectWebDavConfirm(true)}
+                    >
+                      {t('settings.sync.webdav.disconnect')}
+                    </button>
+                  </div>
+
+                  {webDavMessage && (
+                    <p className="mt-2 text-xs text-green-600 dark:text-green-400" role="status">
+                      {webDavMessage}
+                    </p>
+                  )}
+                  {webDavError && (
+                    <p className="mt-2 text-xs text-danger-500" role="alert">
+                      {webDavError}
+                    </p>
+                  )}
+                </div>
               </div>
             </section>
           )}
@@ -2721,6 +3076,18 @@ export default function SettingsView(): React.ReactElement {
           }
         }}
         onCancel={() => setDeleteSnapshotTarget(null)}
+      />
+      <ConfirmDialog
+        isOpen={showDisconnectWebDavConfirm}
+        title={t('settings.sync.webdav.disconnectConfirmTitle')}
+        message={t('settings.sync.webdav.disconnectConfirmMessage')}
+        confirmLabel={t('settings.sync.webdav.disconnectConfirmButton')}
+        cancelLabel={t('settings.autoBackup.restore.cancel')}
+        variant="danger"
+        onConfirm={() => {
+          void handleConfirmDisconnectWebDav();
+        }}
+        onCancel={() => setShowDisconnectWebDavConfirm(false)}
       />
       <SnapshotRestoreDialog
         isOpen={restoreTarget !== null}

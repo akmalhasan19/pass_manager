@@ -20,6 +20,11 @@ import { useAuthStore } from '../stores/authStore';
 import { useItemStore } from '../stores/itemStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFolderStore } from '../stores/folderStore';
+import {
+  useWebDavStore,
+  WEBDAV_CONFLICT_EVENT,
+  WEBDAV_DATA_CHANGED_EVENT,
+} from '../stores/webdavStore';
 import { useTranslation } from '../i18n/useTranslation';
 import {
   buildPresetCustomFields,
@@ -50,6 +55,7 @@ export default function MainAppPage(): React.ReactElement {
   const [isResolvingConflict, setIsResolvingConflict] = useState(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [mergePreview, setMergePreview] = useState<VaultMergePreview | null>(null);
+  const [mergeSource, setMergeSource] = useState<'vault' | 'webdav'>('vault');
   const [externalChange, setExternalChange] = useState<VaultExternalChangeInfo | null>(null);
   const [isReloadingExternal, setIsReloadingExternal] = useState(false);
   const [externalReloadError, setExternalReloadError] = useState<string | null>(null);
@@ -62,6 +68,7 @@ export default function MainAppPage(): React.ReactElement {
     window.electron.vaults.onConflictDetected((info) => {
       setConflictInfo(info);
       setMergePreview(null);
+      setMergeSource('vault');
       setConflictError(null);
     });
     return () => {
@@ -92,6 +99,30 @@ export default function MainAppPage(): React.ReactElement {
     }
     void useFolderStore.getState().loadTree();
   }, []);
+
+  // Fase 3 (v0.17.0): WebDAV status stream, conflict events, and pull refresh.
+  useEffect(() => {
+    const cleanup = useWebDavStore.getState().initListeners();
+    void useWebDavStore.getState().loadConfig();
+    const onWebDavConflict = (event: Event) => {
+      const detail = (event as CustomEvent<{ preview?: VaultMergePreview }>).detail;
+      if (!detail?.preview) return;
+      setMergePreview(detail.preview);
+      setMergeSource('webdav');
+      setConflictError(null);
+    };
+    const onWebDavDataChanged = () => {
+      refreshVisibleData();
+      void useWebDavStore.getState().loadConfig();
+    };
+    window.addEventListener(WEBDAV_CONFLICT_EVENT, onWebDavConflict);
+    window.addEventListener(WEBDAV_DATA_CHANGED_EVENT, onWebDavDataChanged);
+    return () => {
+      window.removeEventListener(WEBDAV_CONFLICT_EVENT, onWebDavConflict);
+      window.removeEventListener(WEBDAV_DATA_CHANGED_EVENT, onWebDavDataChanged);
+      cleanup();
+    };
+  }, [refreshVisibleData]);
 
   const handleReloadFromDisk = useCallback(async () => {
     setIsReloadingExternal(true);
@@ -161,6 +192,7 @@ export default function MainAppPage(): React.ReactElement {
           // Inspect first; the merge preview modal handles per-item choices.
           const previewResult = await window.electron.vaults.inspectMerge(conflictInfo.vaultId);
           if (previewResult.success && previewResult.data) {
+            setMergeSource('vault');
             setMergePreview(previewResult.data);
           } else {
             setConflictError(previewResult.error || t('vaultConflict.smartMerge.inspectFailed'));
@@ -199,6 +231,29 @@ export default function MainAppPage(): React.ReactElement {
 
   const handleConfirmSmartMerge = useCallback(
     async (payload: SmartMergeCommitPayload) => {
+      if (mergeSource === 'webdav') {
+        setIsResolvingConflict(true);
+        setConflictError(null);
+        try {
+          const result = await useWebDavStore.getState().resolveConflict({
+            strategy: 'smart_merge',
+            mergeChoices: payload,
+          });
+          if (result.success) {
+            setMergePreview(null);
+            setConflictInfo(null);
+            setMergeSource('vault');
+            refreshVisibleData();
+          } else {
+            setConflictError(result.error || t('settings.sync.webdav.errors.resolveFailed'));
+          }
+        } catch {
+          setConflictError(t('settings.sync.webdav.errors.resolveFailed'));
+        } finally {
+          setIsResolvingConflict(false);
+        }
+        return;
+      }
       if (!conflictInfo) return;
       setIsResolvingConflict(true);
       setConflictError(null);
@@ -222,11 +277,12 @@ export default function MainAppPage(): React.ReactElement {
         setIsResolvingConflict(false);
       }
     },
-    [conflictInfo, refreshVisibleData, t],
+    [conflictInfo, mergeSource, refreshVisibleData, t],
   );
 
   const handleCancelSmartMerge = useCallback(() => {
     setMergePreview(null);
+    setMergeSource('vault');
     setConflictError(null);
   }, []);
 

@@ -10,6 +10,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Structured Search Operators, Item Revision History & Zero-Knowledge WebDAV Sync (v0.17.0)
+
+- **Structured Search Operators in Global Quick Find & Quick Picker**:
+  - New pure TypeScript `searchQueryParser.ts` supports `tag:`, `in:`, `has:`, `is:`, and `url:` with negation, quoted values, safe free-text fallback, and linear quote-aware tokenization.
+  - `searchIndexService.ts` adds folder path/name and attachment metadata, pre-filters operator queries, supports operator-only ranking, and keeps passwords, OTP secrets, hidden fields, `/secret` notes, and revision snapshots out of the index. Quick Find adds operator hints/autocomplete and removable filter pills while preserving command-only `>` mode.
+- **Item-Level Encrypted Revision History (schema v10)**:
+  - Additive idempotent `v9 -> v10` migration adds `item_revisions`, its item index, and `itemRevisionsEnabled`; `ItemRevisionRepository` provides parameterized CRUD, coalescing, FIFO pruning, and cascade cleanup.
+  - `itemRevisionService.ts` captures pre-edit Notes (`/secret`), custom fields, OTP, and metadata with fresh-IV AES-256-GCM, 60-second coalescing, a 256 KB limit, and a 15-revision ring buffer. Metadata-only lists, anti-IDOR detail access, atomic undoable restore, search-index refresh, and audit events are included.
+  - New `ItemRevisionHistoryDrawer` and Item Detail integration provide safe previews, partial/full restore, clear-history confirmation, and a Settings toggle. Revision previews reuse read-only `RichTextEditor`; secret spans retain their fixed blur class without `dangerouslySetInnerHTML`.
+- **Built-in Zero-Knowledge WebDAV Sync**:
+  - New zero-dependency `webdavClient.ts` and `webdavSyncService.ts` sync encrypted SPDB, auth metadata, manifest, and differential `.enc` attachments to a user-configured server. Profiles use `safeStorage` or DEK-wrapped fallback in an atomic `0o600` per-device file.
+  - HTTPS enforcement with explicit loopback HTTP opt-in, manual redirects, timeout/size guards, safe logging, per-vault mutex, ETag/`If-Match`, SPDB/SHA-256/decryption verification, and path-traversal protection are implemented.
+  - First push, fast-forward push/pull, conflict snapshots, smart merge through the existing `SyncMergeConflictModal`, and conflict resolution are wired through new `webdav:*` IPC, Settings/Data controls, Sidebar status, and lifecycle hooks.
+- **Invariants & verification**: zero new dependencies; Native Messaging Protocol v1 unchanged (`PROTOCOL_VERSION = 1`); deterministic `secureClear()` / `secureClearString()` in sensitive `finally` paths; 100% EN/ID i18n parity. Verified by v17 unit/integration suites, Playwright `v17-revisions-webdav-search-operators.spec.ts`, full desktop quality gates, and browser-extension tests/builds for Chrome, Firefox, and Edge. Design document marked `Implemented`.
+
 #### Local Usage Tracking, Masked Secret Notes & Cross-Vault Transfer (v0.16.0)
 
 - **Local Usage Tracking (`last_used_at`, `use_count`) for Smart Recents, Quick Picker Ranking & Dormant Account Audit**:

@@ -30,6 +30,10 @@ import type {
   PairingResolvedEvent,
   CrossVaultUnlockTargetRequest,
   CrossVaultTransferRequest,
+  ItemRevisionFieldKey,
+  WebDavSyncConfigInput,
+  WebDavConflictResolution,
+  WebDavStatusEvent,
 } from '../shared/types';
 
 const api = {
@@ -302,6 +306,14 @@ const api = {
     bulkToggleFavorite: (itemIds: string[], isFavorite: boolean) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_BULK_TOGGLE_FAVORITE, { itemIds, isFavorite }),
     getAttachmentItemIds: () => ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_ATTACHMENT_ITEM_IDS),
+    getRevisions: (itemId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_REVISIONS, { itemId }),
+    getRevisionDetail: (itemId: string, revisionId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_GET_REVISION_DETAIL, { itemId, revisionId }),
+    restoreRevision: (itemId: string, revisionId: string, fields?: ItemRevisionFieldKey[]) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_RESTORE_REVISION, { itemId, revisionId, fields }),
+    clearRevisions: (itemId: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ITEM_CLEAR_REVISIONS, { itemId }),
     duplicate: (itemId: string, options?: ItemDuplicateOptions) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_DUPLICATE, { itemId, options }),
     recordUsage: (itemId: string) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_RECORD_USAGE, { itemId }),
@@ -310,6 +322,24 @@ const api = {
       ipcRenderer.on(IPC_CHANNELS.VAULT_ITEMS_CHANGED, (_event, payload) => callback(payload)),
     removeItemsChangedListener: () =>
       ipcRenderer.removeAllListeners(IPC_CHANNELS.VAULT_ITEMS_CHANGED),
+  },
+
+  webdav: {
+    getConfig: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_GET_CONFIG, { vaultId }),
+    saveConfig: (config: WebDavSyncConfigInput, vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_SAVE_CONFIG, { vaultId, config }),
+    clearConfig: (vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_CLEAR_CONFIG, { vaultId }),
+    testConnection: (config: WebDavSyncConfigInput, vaultId?: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_TEST_CONNECTION, { vaultId, config }),
+    syncNow: (vaultId?: string) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_SYNC_NOW, { vaultId }),
+    resolveConflict: (resolution: WebDavConflictResolution) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_RESOLVE_CONFLICT, { resolution }),
+    onStatusChanged: (callback: (status: WebDavStatusEvent) => void) =>
+      ipcRenderer.on(IPC_CHANNELS.WEBDAV_STATUS_CHANGED, (_event, status) => callback(status)),
+    removeStatusChangedListener: () =>
+      ipcRenderer.removeAllListeners(IPC_CHANNELS.WEBDAV_STATUS_CHANGED),
   },
 
   tags: {
@@ -623,6 +653,8 @@ function removeAllSensitiveListeners(): void {
   // Remove extension pairing push listeners
   ipcRenderer.removeAllListeners(IPC_CHANNELS.EXTENSION_PAIRING_REQUEST);
   ipcRenderer.removeAllListeners(IPC_CHANNELS.EXTENSION_PAIRING_RESOLVED);
+  // Remove WebDAV sync status push listener
+  ipcRenderer.removeAllListeners(IPC_CHANNELS.WEBDAV_STATUS_CHANGED);
 }
 
 contextBridge.exposeInMainWorld('electron', api);

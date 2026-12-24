@@ -9,6 +9,11 @@ import { useTranslation } from '../../i18n/useTranslation';
 import Modal from '../ui/Modal';
 import { QUICK_FIND_CONFIG } from '../../../shared/constants';
 import type { Folder, Item, Tag, SearchMatchSource, QuickCopyField } from '../../../shared/types';
+import {
+  parseSearchQuery,
+  removeOperatorFromQuery,
+  tokenizeSearchQuery,
+} from '../../../shared/searchQueryParser';
 import type { ItemTemplateId } from '../../utils/customFieldPresets';
 import {
   buildQuickFindCommands,
@@ -142,6 +147,58 @@ function toCommandResult(command: QuickFindCommand): SearchResult {
   };
 }
 
+interface ActiveOperatorPill {
+  token: string;
+  key: 'tag' | 'in' | 'has' | 'is' | 'url';
+  value: string;
+  negated: boolean;
+}
+
+interface OperatorSuggestion {
+  token: string;
+  label: string;
+}
+
+const HAS_OPERATOR_VALUES = ['2fa', 'notes', 'attachments', 'fields', 'password'];
+const IS_OPERATOR_VALUES = ['fav', 'favorite', 'dormant'];
+const OPERATOR_KEYS = ['tag', 'in', 'has', 'is', 'url'];
+
+function describeOperatorToken(token: string): ActiveOperatorPill | null {
+  const parsed = parseSearchQuery(token);
+  if (!parsed.hasOperators) return null;
+  const negated =
+    parsed.excludeTags.length > 0 ||
+    parsed.excludeFolders.length > 0 ||
+    parsed.excludeUrls.length > 0 ||
+    parsed.excludeHas.length > 0 ||
+    parsed.excludeIs.length > 0;
+
+  const tagValue = parsed.tags[0] ?? parsed.excludeTags[0];
+  if (tagValue !== undefined) return { token, key: 'tag', value: tagValue, negated };
+  const folderValue = parsed.folders[0] ?? parsed.excludeFolders[0];
+  if (folderValue !== undefined) return { token, key: 'in', value: folderValue, negated };
+  const urlValue = parsed.urls[0] ?? parsed.excludeUrls[0];
+  if (urlValue !== undefined) return { token, key: 'url', value: urlValue, negated };
+  const hasValue = parsed.has[0] ?? parsed.excludeHas[0];
+  if (hasValue !== undefined) return { token, key: 'has', value: hasValue, negated };
+  const isValue = parsed.is[0] ?? parsed.excludeIs[0];
+  if (isValue !== undefined) return { token, key: 'is', value: isValue, negated };
+  return null;
+}
+
+function quoteOperatorValue(value: string): string {
+  let needsQuote = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === ' ' || ch === '\t' || ch === '"' || ch === "'") {
+      needsQuote = true;
+      break;
+    }
+  }
+  if (!needsQuote) return value;
+  return `"${value.replace(/"/g, '')}"`;
+}
+
 export default function QuickFind({
   onOpenPasswordGenerator,
   onCreateItemFromTemplate,
@@ -164,6 +221,13 @@ export default function QuickFind({
   const vaults = useAuthStore((state) => state.vaults);
   const activeVaultId = useAuthStore((state) => state.activeVaultId);
 
+  const commandOnly = isCommandOnlyQuery(query);
+  const isEmptyQuery = !query.trim();
+  const parsedQuery = useMemo(
+    () => (commandOnly ? null : parseSearchQuery(query)),
+    [query, commandOnly],
+  );
+
   const commands = useMemo(
     () => buildQuickFindCommands({ vaults, activeVaultId }),
     [vaults, activeVaultId],
@@ -175,6 +239,16 @@ export default function QuickFind({
       setResults(getPopularQuickCommands(commands).map(toCommandResult));
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
+      void (async () => {
+        try {
+          if (window.electron?.tags?.getAll) {
+            const allTags = await window.electron.tags.getAll();
+            setTags(allTags);
+          }
+        } catch {
+          // Tags might not be available
+        }
+      })();
     }
   }, [quickFindOpen, commands]);
 
@@ -211,20 +285,24 @@ export default function QuickFind({
 
       setIsLoading(true);
       try {
+        const parsedSearch = parseSearchQuery(searchQuery);
+        const hasOperators = parsedSearch.hasOperators;
         const searchResults: SearchResult[] = [];
 
-        // Search folders
-        const allFolders = flattenFolders(folders);
-        for (const folder of allFolders) {
-          if (fuzzyMatch(folder.name, searchQuery)) {
-            searchResults.push({
-              type: 'folder',
-              id: folder.id,
-              title: folder.name,
-              subtitle: 'Folder',
-              emoji: folder.emoji,
-              data: folder,
-            });
+        // Search folders (operators only filter items via the main process)
+        if (!hasOperators) {
+          const allFolders = flattenFolders(folders);
+          for (const folder of allFolders) {
+            if (fuzzyMatch(folder.name, searchQuery)) {
+              searchResults.push({
+                type: 'folder',
+                id: folder.id,
+                title: folder.name,
+                subtitle: 'Folder',
+                emoji: folder.emoji,
+                data: folder,
+              });
+            }
           }
         }
 
@@ -266,31 +344,35 @@ export default function QuickFind({
         }
 
         // Search tags
-        if (tags.length === 0) {
-          try {
-            const allTags = await window.electron.tags.getAll();
-            setTags(allTags);
-          } catch {
-            // Tags might not be available
+        if (!hasOperators) {
+          if (tags.length === 0) {
+            try {
+              const allTags = await window.electron.tags.getAll();
+              setTags(allTags);
+            } catch {
+              // Tags might not be available
+            }
           }
-        }
-        for (const tag of tags) {
-          if (fuzzyMatch(tag.name, searchQuery)) {
-            searchResults.push({
-              type: 'tag',
-              id: tag.id,
-              title: tag.name,
-              subtitle: 'Tag',
-              emoji: null,
-              data: tag,
-            });
+          for (const tag of tags) {
+            if (fuzzyMatch(tag.name, searchQuery)) {
+              searchResults.push({
+                type: 'tag',
+                id: tag.id,
+                title: tag.name,
+                subtitle: 'Tag',
+                emoji: null,
+                data: tag,
+              });
+            }
           }
         }
 
         // Matching commands (max 3) appended at the bottom.
-        const matchedCommands = filterQuickFindCommands(commands, searchQuery, 3);
-        for (const command of matchedCommands) {
-          searchResults.push(toCommandResult(command));
+        if (!hasOperators) {
+          const matchedCommands = filterQuickFindCommands(commands, searchQuery, 3);
+          for (const command of matchedCommands) {
+            searchResults.push(toCommandResult(command));
+          }
         }
 
         setResults(searchResults);
@@ -306,6 +388,112 @@ export default function QuickFind({
     const timer = setTimeout(() => search(query), 150);
     return () => clearTimeout(timer);
   }, [query, search]);
+
+  const activeOperatorPills = useMemo(() => {
+    if (!parsedQuery?.hasOperators) return [];
+    const pills: ActiveOperatorPill[] = [];
+    for (const token of tokenizeSearchQuery(query)) {
+      const pill = describeOperatorToken(token);
+      if (pill) pills.push(pill);
+    }
+    return pills;
+  }, [query, parsedQuery]);
+
+  const operatorSuggestions = useMemo((): OperatorSuggestion[] => {
+    if (commandOnly) return [];
+    const trimmedQuery = query.trim();
+    if (trimmedQuery.length === 0) {
+      return [
+        { token: 'tag:', label: t('quickFind.operators.chipTag') },
+        { token: 'in:', label: t('quickFind.operators.chipIn') },
+        { token: 'has:2fa', label: t('quickFind.operators.chipHas2fa') },
+        { token: 'has:notes', label: t('quickFind.operators.chipHasNotes') },
+        { token: 'has:attachments', label: t('quickFind.operators.chipHasAttachments') },
+        { token: 'is:fav', label: t('quickFind.operators.chipIsFav') },
+        { token: 'is:dormant', label: t('quickFind.operators.chipIsDormant') },
+      ];
+    }
+    if (/\s$/.test(query)) return [];
+
+    const tokens = tokenizeSearchQuery(trimmedQuery);
+    const lastToken = tokens[tokens.length - 1] ?? '';
+    let negatedPrefix = '';
+    let body = lastToken;
+    if (body.startsWith('-')) {
+      negatedPrefix = '-';
+      body = body.slice(1);
+    }
+    const lowerBody = body.toLowerCase();
+    const colonIndex = lowerBody.indexOf(':');
+    if (colonIndex === -1) {
+      if (lowerBody.length === 0) return [];
+      return OPERATOR_KEYS.filter((key) => key.startsWith(lowerBody)).map((key) => ({
+        token: `${negatedPrefix}${key}:`,
+        label: `${negatedPrefix}${key}:`,
+      }));
+    }
+
+    const key = lowerBody.slice(0, colonIndex);
+    const rawPartial = body.slice(colonIndex + 1);
+    const partial = rawPartial.replace(/^["']/, '').toLowerCase();
+
+    if (key === 'has') {
+      return HAS_OPERATOR_VALUES.filter((value) => value.startsWith(partial)).map((value) => ({
+        token: `${negatedPrefix}has:${value}`,
+        label: `${negatedPrefix}has:${value}`,
+      }));
+    }
+    if (key === 'is') {
+      return IS_OPERATOR_VALUES.filter((value) => value.startsWith(partial)).map((value) => ({
+        token: `${negatedPrefix}is:${value}`,
+        label: `${negatedPrefix}is:${value}`,
+      }));
+    }
+    if (key === 'tag') {
+      return tags
+        .filter((tag) => tag.name.toLowerCase().includes(partial))
+        .slice(0, 6)
+        .map((tag) => ({
+          token: `${negatedPrefix}tag:${quoteOperatorValue(tag.name)}`,
+          label: `${negatedPrefix}tag:${tag.name}`,
+        }));
+    }
+    if (key === 'in') {
+      return flattenFolders(folders)
+        .filter((folder) => folder.name.toLowerCase().includes(partial))
+        .slice(0, 6)
+        .map((folder) => ({
+          token: `${negatedPrefix}in:${quoteOperatorValue(folder.name)}`,
+          label: `${negatedPrefix}in:${folder.name}`,
+        }));
+    }
+    if (key === 'url') {
+      return partial.length === 0
+        ? [{ token: `${negatedPrefix}url:`, label: `${negatedPrefix}url:` }]
+        : [];
+    }
+    return [];
+  }, [commandOnly, folders, query, t, tags]);
+
+  const applyOperatorSuggestion = useCallback(
+    (token: string) => {
+      const trimmed = query.trim();
+      if (trimmed.length === 0) {
+        setQuery(`${token} `);
+        inputRef.current?.focus();
+        return;
+      }
+      const tokens = tokenizeSearchQuery(trimmed);
+      const endsWithSpace = query.length > query.trimEnd().length;
+      if (endsWithSpace || tokens.length === 0) {
+        setQuery(`${trimmed} ${token} `);
+      } else {
+        setQuery(`${[...tokens.slice(0, -1), token].join(' ')} `);
+      }
+      inputRef.current?.focus();
+    },
+    [query],
+  );
 
   const quickCopy = useCallback(
     async (result: SearchResult, field: QuickCopyField) => {
@@ -431,6 +619,11 @@ export default function QuickFind({
         setQuickFindOpen(false);
         return;
       }
+      if (e.key === 'Tab' && operatorSuggestions.length > 0) {
+        e.preventDefault();
+        applyOperatorSuggestion(operatorSuggestions[0].token);
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.min(prev + 1, results.length - 1));
@@ -471,7 +664,15 @@ export default function QuickFind({
         }
       }
     },
-    [results, selectedIndex, setQuickFindOpen, handleSelect, quickCopy],
+    [
+      results,
+      selectedIndex,
+      setQuickFindOpen,
+      handleSelect,
+      quickCopy,
+      operatorSuggestions,
+      applyOperatorSuggestion,
+    ],
   );
 
   useEffect(() => {
@@ -498,9 +699,7 @@ export default function QuickFind({
     };
   }, [results]);
 
-  const commandOnly = isCommandOnlyQuery(query);
   const displayCommandQuery = commandOnly ? stripCommandPrefix(query) : query.trim();
-  const isEmptyQuery = !query.trim();
 
   const resolveCommandTitle = (result: SearchResult): string => {
     if (!result.command) return result.title;
@@ -576,6 +775,50 @@ export default function QuickFind({
             </svg>
           )}
         </div>
+
+        {/* Active operator filter pills */}
+        {!commandOnly && activeOperatorPills.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-surface-200 px-5 py-2 dark:border-surface-700">
+            {activeOperatorPills.map((pill, index) => (
+              <span
+                key={`${pill.token}-${index}`}
+                className="inline-flex items-center gap-1 rounded-full bg-accent-50 px-2 py-0.5 text-xs text-accent-700 dark:bg-accent-900/30 dark:text-accent-300"
+              >
+                <span className="font-mono">
+                  {`${pill.negated ? '-' : ''}${t(`quickFind.operators.key.${pill.key}`)}: ${pill.value}`}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t('quickFind.operators.remove')}
+                  title={t('quickFind.operators.remove')}
+                  className="rounded-full px-0.5 leading-none hover:bg-accent-100 dark:hover:bg-accent-800/50"
+                  onClick={() => setQuery(removeOperatorFromQuery(query, pill.token))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Operator hint / autocomplete */}
+        {!commandOnly && operatorSuggestions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-surface-200 px-5 py-2 dark:border-surface-700">
+            <span className="mr-1 text-xs text-surface-400 dark:text-surface-500">
+              {isEmptyQuery ? t('quickFind.operators.hint') : t('quickFind.operators.suggestions')}
+            </span>
+            {operatorSuggestions.map((suggestion) => (
+              <button
+                key={suggestion.token}
+                type="button"
+                className="rounded-full bg-surface-100 px-2 py-0.5 font-mono text-[11px] text-surface-600 transition-colors hover:bg-accent-100 hover:text-accent-700 dark:bg-surface-800 dark:text-surface-300 dark:hover:bg-accent-900/40 dark:hover:text-accent-300"
+                onClick={() => applyOperatorSuggestion(suggestion.token)}
+              >
+                {suggestion.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Results */}
         <div ref={listRef} className="notion-scrollbar max-h-[400px] overflow-y-auto">

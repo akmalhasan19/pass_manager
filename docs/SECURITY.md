@@ -593,6 +593,35 @@ Audit confirmed: schema migrates idempotently `v8 -> v9` (two additive `items` c
 
 ---
 
+## Structured Search, Revision History & WebDAV Sync Security (v0.17.0)
+
+Detailed design and invariants: [DESIGN-REVISION-HISTORY-WEBDAV-SYNC-SEARCH-OPERATORS.md](DESIGN-REVISION-HISTORY-WEBDAV-SYNC-SEARCH-OPERATORS.md).
+
+### Encrypted Item Revisions and Safe Restore
+
+- `item_revisions.snapshot_encrypted` is encrypted with the active DEK using AES-256-GCM and a fresh IV for every snapshot and restore. The revision list IPC returns metadata only; detail and restore validate `revision.itemId === itemId` to prevent IDOR.
+- Capture is limited to non-password tracked fields, respects `itemRevisionsEnabled`, enforces the 256 KB snapshot limit and 15-entry FIFO ring buffer, and coalesces edit bursts for 60 seconds. Password history remains in its existing dedicated store.
+- Restore runs in one SQLite transaction: the current state is archived as a `restore` revision first, selected fields are re-encrypted with fresh IVs, and only then are the database, search index, and metadata-only audit event updated. Errors roll back; transient plaintext and buffers are wiped with `secureClear()` / `secureClearString()` in `finally`.
+- Revision previews use the existing read-only `RichTextEditor` and strict `sanitizeRichText` allow-list. Valid secret spans retain only the fixed `notion-secret-span` class so `/secret` remains blurred by default; hidden custom fields and OTP secrets are not exposed by the preview. No `dangerouslySetInnerHTML` or `navigator.clipboard` is used in the changed revision path.
+
+### Structured Search Operators
+
+The parser is deterministic and quote-aware, with linear tokenization and free-text fallback for malformed/unknown operators and complete URLs. Search pre-filters use metadata only: tags, folder names/paths, attachment presence, favorite/dormant state, URL metadata, and non-secret field presence. Passwords, OTP secrets, hidden custom-field values, `/secret` notes, and revision snapshots are never indexed or targetable. Search results and snippets do not expose revision plaintext.
+
+### Zero-Knowledge WebDAV Threat Model
+
+- **Credential protection:** WebDAV passwords are stored per device in `{userData}/webdav-sync.json` using Electron `safeStorage`, or DEK-wrapped fallback when the OS keyring is unavailable. Plaintext credentials are never written to the vault, manifest, logs, or remote server. Temporary password strings are cleared in `finally`.
+- **Transport and SSRF controls:** public hosts require HTTPS; loopback HTTP requires explicit opt-in. Embedded URL credentials, query/fragment URLs, path traversal, and cross-origin redirects are rejected. `redirect: 'manual'`, request timeouts, response-size caps, and safe host/status-only errors prevent credential or path leakage.
+- **Remote integrity:** the remote layout contains only SPDB `vault.db`, `vault.auth.json`, metadata-only `sync-manifest.json`, and `.enc` attachments. Downloaded DB bytes must pass size, SPDB magic, manifest SHA-256, and active-DEK decryption checks before atomic replacement; corrupt or wrong-vault data cannot overwrite the local vault.
+- **Conflict safety:** one sync mutex per vault, ETag/`If-Match` race handling, differential attachment hashes, and path-traversal guards prevent concurrent or unsafe writes. True conflicts create a `pre_conflict` snapshot and use the existing smart-merge pipeline and modal; no silent remote overwrite occurs.
+- **Audit and memory hygiene:** audit events contain only safe metadata such as revision ID, sync outcome, remote host, and attachment count. Sensitive response chunks, plaintext, keys, and temporary buffers are wiped with `secureClear()` / `secureClearString()` in `finally`; no sensitive logging or direct clipboard API is introduced.
+
+### v0.17.0 Invariant Verification
+
+Schema migration is additive and idempotent (`v9 -> v10`), zero new dependencies were added, Native Messaging `PROTOCOL_VERSION` remains `1`, and EN/ID locale parity passes. Verification includes the v17 unit/integration suites, `tests/e2e/v17-revisions-webdav-search-operators.spec.ts`, full desktop quality gates, and browser-extension tests plus Chrome/Firefox/Edge builds.
+
+---
+
 ## Responsible Disclosure
 
 If you discover a security vulnerability in SecurePass Manager, please report it privately. **Do not open a public GitHub issue.**

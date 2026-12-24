@@ -111,6 +111,8 @@ test.describe('Password Generator E2E', () => {
     const passphraseTab = dialog.getByRole('button', { name: 'Passphrase', exact: true });
     await passphraseTab.click();
     await expect(passphraseTab).toHaveAttribute('aria-pressed', 'true');
+    // Avoid counting the hyphen inside the EFF word "yo-yo" as a separator.
+    await dialog.getByLabel('Separator').selectOption('.');
 
     const passphraseSlider = dialog.locator('input[type="range"]').first();
     await passphraseSlider.evaluate((element, value) => {
@@ -122,7 +124,7 @@ test.describe('Password Generator E2E', () => {
     }, '7');
 
     const passphrase = ((await valueEl.textContent()) ?? '').trim();
-    expect(passphrase.split('-').length).toBe(7);
+    expect(passphrase.split('.').length).toBe(7);
   });
 
   test('should use generated password in item', async () => {

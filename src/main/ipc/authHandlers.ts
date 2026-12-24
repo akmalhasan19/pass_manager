@@ -68,6 +68,7 @@ import {
   maybeRunScheduledBackup,
 } from '../services/autoBackupService';
 import { buildSearchIndex, clearSearchIndex } from '../services/searchIndexService';
+import { autoSyncOnUnlock, cancelPendingWebDavSync } from '../services/webdavSyncService';
 import { flushAndClearUsageTracking } from '../services/usageTrackingService';
 import { checkThrottle, recordFailure, resetThrottle } from '../services/unlockThrottleService';
 import {
@@ -913,6 +914,13 @@ function startWatchdogForActiveVault(): void {
 export function lockCurrentVault(reason: VaultLockReason = 'manual'): string | null {
   const lockedVaultId = activeVaultId;
 
+  // Cancel any debounced WebDAV auto-sync before keys/database are torn down.
+  if (lockedVaultId) {
+    cancelPendingWebDavSync(lockedVaultId);
+  } else {
+    cancelPendingWebDavSync();
+  }
+
   stopAutoLockWatchdog();
 
   // Persist buffered local usage stats before keys/DB are torn down.
@@ -1322,6 +1330,12 @@ export async function unlockVault(
     scheduleSearchIndexBuild();
     scheduleTrashAutoPurge();
     startWatchdogForActiveVault();
+
+    // Non-blocking WebDAV auto-sync on unlock (honors autoSyncOnUnlock flag).
+    const unlockedDek = activeDek;
+    if (unlockedDek) {
+      void autoSyncOnUnlock(vaultId, unlockedDek);
+    }
 
     const argon2idAvailable = isArgon2idAvailable();
     return {

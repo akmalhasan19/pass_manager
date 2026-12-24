@@ -94,6 +94,19 @@ export const IPC_CHANNELS = {
   ITEM_DUPLICATE: 'item:duplicate',
   ITEM_RECORD_USAGE: 'item:recordUsage',
   ITEM_RESET_USAGE: 'item:resetUsage',
+  ITEM_GET_REVISIONS: 'item:getRevisions',
+  ITEM_GET_REVISION_DETAIL: 'item:getRevisionDetail',
+  ITEM_RESTORE_REVISION: 'item:restoreRevision',
+  ITEM_CLEAR_REVISIONS: 'item:clearRevisions',
+
+  // Built-in Zero-Knowledge WebDAV Sync (v0.17.0)
+  WEBDAV_GET_CONFIG: 'webdav:getConfig',
+  WEBDAV_SAVE_CONFIG: 'webdav:saveConfig',
+  WEBDAV_CLEAR_CONFIG: 'webdav:clearConfig',
+  WEBDAV_TEST_CONNECTION: 'webdav:testConnection',
+  WEBDAV_SYNC_NOW: 'webdav:syncNow',
+  WEBDAV_RESOLVE_CONFLICT: 'webdav:resolveConflict',
+  WEBDAV_STATUS_CHANGED: 'webdav:statusChanged',
 
   OTP_GENERATE: 'otp:generate',
   OTP_GET_CONFIG: 'otp:getConfig',

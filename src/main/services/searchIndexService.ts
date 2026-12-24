@@ -19,13 +19,18 @@
  *   plaintext, snippets, or key material.
  */
 
-import { SEARCH_INDEX_LIMITS } from '../../shared/constants';
+import { SEARCH_INDEX_LIMITS, USAGE_TRACKING_CONFIG } from '../../shared/constants';
 import type {
   CustomFieldType,
+  Folder,
   Item,
+  ParsedSearchQuery,
+  SearchHasFilter,
+  SearchIsFilter,
   SearchMatchSource,
   SearchResultItem,
 } from '../../shared/types';
+import { parseSearchQuery } from '../../shared/searchQueryParser';
 import { logger } from '../../shared/logger';
 import { decryptString } from '../crypto/encryption';
 import { getDatabase, isDatabaseOpen } from '../database/connection';
@@ -61,9 +66,13 @@ export interface IndexedItemDoc {
   /** Local usage tracking (v0.16.0): used only as a light ranking tie-breaker. */
   lastUsedAt: number | null;
   useCount: number;
+  /** Item creation timestamp (used for `is:dormant` age calculation). */
+  createdAt: number;
   /** Metadata-only presence flags (never read/decrypt secret values). */
   hasPassword: boolean;
   hasOtp: boolean;
+  /** True when at least one file attachment belongs to this item. */
+  hasAttachments: boolean;
   tags: string[];
   notesPlaintext: string;
   customFields: IndexedCustomField[];
@@ -76,6 +85,10 @@ export interface IndexedItemDoc {
   urlLower: string;
   tagsLower: string[];
   notesLower: string;
+  /** Lowercase folder name / hierarchical path (e.g. `work/cloud/aws`). */
+  folderNameLower: string;
+  folderPathLower: string;
+  customUrlsLower: string[];
 }
 
 export interface SearchQueryOptions {
@@ -240,6 +253,85 @@ export function extractPlaintextFromNotes(rawNotes: string): string {
 // Index construction (Sub-Tasks 5.1.2 & 5.1.3)
 // ---------------------------------------------------------------------------
 
+interface IndexBuildContext {
+  folderPaths: Map<string, { nameLower: string; pathLower: string }>;
+  attachmentItemIds: Set<string>;
+}
+
+/** Builds the folder name/path map in one pass over the folder list (O(N)). */
+function loadFolderPathMap(): Map<string, { nameLower: string; pathLower: string }> {
+  const info = new Map<string, { nameLower: string; pathLower: string }>();
+  try {
+    const folders: Folder[] = folderRepo.getFlatList();
+    const byId = new Map<string, Folder>();
+    for (const folder of folders) {
+      byId.set(folder.id, folder);
+    }
+    const pathCache = new Map<string, string>();
+    const resolvePath = (folderId: string): string => {
+      const cached = pathCache.get(folderId);
+      if (cached !== undefined) return cached;
+      const parts: string[] = [];
+      const visited = new Set<string>();
+      let currentId: string | null = folderId;
+      while (currentId && !visited.has(currentId)) {
+        visited.add(currentId);
+        const cachedPrefix = pathCache.get(currentId);
+        if (cachedPrefix !== undefined) {
+          parts.unshift(cachedPrefix);
+          break;
+        }
+        const folder = byId.get(currentId);
+        if (!folder) break;
+        parts.unshift(folder.name);
+        currentId = folder.parentId;
+      }
+      const resolved = parts.join('/').toLowerCase();
+      pathCache.set(folderId, resolved);
+      return resolved;
+    };
+    for (const folder of folders) {
+      info.set(folder.id, {
+        nameLower: folder.name.toLowerCase(),
+        pathLower: resolvePath(folder.id),
+      });
+    }
+  } catch {
+    // Folder metadata unavailable — operators degrade gracefully.
+  }
+  return info;
+}
+
+/** Loads item ids that have attachments in a single aggregate query (no N+1). */
+function loadAttachmentItemIds(): Set<string> {
+  const ids = new Set<string>();
+  if (!isDatabaseOpen()) return ids;
+  try {
+    const db = getDatabase();
+    const stmt = db.prepare('SELECT DISTINCT item_id FROM attachments WHERE item_id IS NOT NULL');
+    try {
+      while (stmt.step()) {
+        const row = stmt.getAsObject() as { item_id?: unknown };
+        if (typeof row.item_id === 'string' && row.item_id.length > 0) {
+          ids.add(row.item_id);
+        }
+      }
+    } finally {
+      stmt.free();
+    }
+  } catch {
+    // Attachments table unavailable — treat items as having no attachments.
+  }
+  return ids;
+}
+
+function loadIndexBuildContext(): IndexBuildContext {
+  return {
+    folderPaths: loadFolderPathMap(),
+    attachmentItemIds: loadAttachmentItemIds(),
+  };
+}
+
 /**
  * Builds the searchable document for one item.
  *
@@ -247,7 +339,7 @@ export function extractPlaintextFromNotes(rawNotes: string): string {
  * and password history are never touched. Hidden custom field values are
  * not even decrypted — only their labels are indexed.
  */
-function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
+function buildIndexedDoc(item: Item, dek: Buffer, context: IndexBuildContext): IndexedItemDoc {
   let notesPlaintext = '';
   if (item.notesEncrypted) {
     try {
@@ -306,6 +398,7 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
   const title = item.title ?? '';
   const username = item.username ?? '';
   const url = item.url ?? '';
+  const folderInfo = context.folderPaths.get(item.folderId);
   return {
     id: item.id,
     folderId: item.folderId,
@@ -316,8 +409,10 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
     isFavorite: item.isFavorite,
     lastUsedAt: item.lastUsedAt ?? null,
     useCount: item.useCount ?? 0,
+    createdAt: item.createdAt,
     hasPassword: Boolean(item.passwordEncrypted),
     hasOtp: Boolean(item.otpSecretEncrypted),
+    hasAttachments: context.attachmentItemIds.has(item.id),
     tags,
     notesPlaintext,
     customFields,
@@ -327,6 +422,9 @@ function buildIndexedDoc(item: Item, dek: Buffer): IndexedItemDoc {
     urlLower: url.toLowerCase(),
     tagsLower: tags.map((tag) => tag.toLowerCase()),
     notesLower: notesPlaintext.toLowerCase(),
+    folderNameLower: folderInfo?.nameLower ?? '',
+    folderPathLower: folderInfo?.pathLower ?? '',
+    customUrlsLower: customUrls.map((customUrl) => customUrl.toLowerCase()),
   };
 }
 
@@ -345,13 +443,14 @@ export async function buildSearchIndex(dek: Buffer): Promise<void> {
   }
 
   const items = itemRepo.getAll();
+  const context = loadIndexBuildContext();
   const chunked = items.length > CHUNKED_BUILD_THRESHOLD;
   const step = chunked ? BUILD_CHUNK_SIZE : items.length;
 
   for (let start = 0; start < items.length; start += step) {
     const end = Math.min(start + step, items.length);
     for (let i = start; i < end; i++) {
-      const doc = buildIndexedDoc(items[i], dek);
+      const doc = buildIndexedDoc(items[i], dek, context);
       searchIndex.set(doc.id, doc);
     }
     if (chunked && end < items.length) {
@@ -375,7 +474,25 @@ export function upsertIndexedItem(itemId: string, dek: Buffer): void {
     searchIndex.delete(itemId);
     return;
   }
-  searchIndex.set(itemId, buildIndexedDoc(item, dek));
+  searchIndex.set(itemId, buildIndexedDoc(item, dek, loadIndexBuildContext()));
+}
+
+/** Updates the attachment presence flag of an indexed item (no rebuild). */
+export function updateIndexedItemAttachments(itemId: string, hasAttachments: boolean): void {
+  const doc = searchIndex.get(itemId);
+  if (!doc) return;
+  doc.hasAttachments = hasAttachments;
+}
+
+/** Refreshes folder name/path metadata across the index after rename/move. */
+export function refreshIndexedFolderPaths(): void {
+  if (searchIndex.size === 0) return;
+  const folderPaths = loadFolderPathMap();
+  for (const doc of searchIndex.values()) {
+    const info = folderPaths.get(doc.folderId);
+    doc.folderNameLower = info?.nameLower ?? '';
+    doc.folderPathLower = info?.pathLower ?? '';
+  }
 }
 
 /**
@@ -678,12 +795,166 @@ function buildBreadcrumb(
   return parts.length > 0 ? parts.join(' > ') : 'Home';
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Reads `dormantAccountDays` from settings (clamped), falling back to the default. */
+function readDormantAccountDays(): number {
+  if (!isDatabaseOpen()) return USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS;
+  try {
+    const db = getDatabase();
+    const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+    try {
+      stmt.bind(['dormantAccountDays']);
+      if (!stmt.step()) return USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS;
+      const row = stmt.getAsObject() as { value?: unknown };
+      const raw = typeof row.value === 'string' ? row.value : '';
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        return USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS;
+      }
+      return Math.min(
+        USAGE_TRACKING_CONFIG.MAX_DORMANT_DAYS,
+        Math.max(USAGE_TRACKING_CONFIG.MIN_DORMANT_DAYS, parsed),
+      );
+    } finally {
+      stmt.free();
+    }
+  } catch {
+    return USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS;
+  }
+}
+
+interface PreparedOperatorFilter {
+  tags: string[];
+  excludeTags: string[];
+  folders: string[];
+  excludeFolders: string[];
+  urls: string[];
+  excludeUrls: string[];
+  has: SearchHasFilter[];
+  excludeHas: SearchHasFilter[];
+  is: SearchIsFilter[];
+  excludeIs: SearchIsFilter[];
+  nowMs: number;
+  dormantThresholdMs: number;
+}
+
+function prepareOperatorFilter(parsed: ParsedSearchQuery): PreparedOperatorFilter {
+  const needsDormant = parsed.is.includes('dormant') || parsed.excludeIs.includes('dormant');
+  return {
+    tags: parsed.tags.map((value) => value.toLowerCase()),
+    excludeTags: parsed.excludeTags.map((value) => value.toLowerCase()),
+    folders: parsed.folders.map((value) => value.toLowerCase()),
+    excludeFolders: parsed.excludeFolders.map((value) => value.toLowerCase()),
+    urls: parsed.urls.map((value) => value.toLowerCase()),
+    excludeUrls: parsed.excludeUrls.map((value) => value.toLowerCase()),
+    has: parsed.has,
+    excludeHas: parsed.excludeHas,
+    is: parsed.is,
+    excludeIs: parsed.excludeIs,
+    nowMs: Date.now(),
+    dormantThresholdMs: needsDormant ? readDormantAccountDays() * DAY_MS : 0,
+  };
+}
+
+/** True only when EVERY term matches at least one haystack (AND semantics). */
+function matchesAllTerms(haystacksLower: string[], termsLower: string[]): boolean {
+  for (const term of termsLower) {
+    let hit = false;
+    for (const haystack of haystacksLower) {
+      if (haystack.includes(term)) {
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) return false;
+  }
+  return true;
+}
+
+/** True when ANY term matches ANY haystack (used for negation filters). */
+function matchesAnyTerm(haystacksLower: string[], termsLower: string[]): boolean {
+  for (const term of termsLower) {
+    for (const haystack of haystacksLower) {
+      if (haystack.includes(term)) return true;
+    }
+  }
+  return false;
+}
+
+function isDormantDoc(doc: IndexedItemDoc, filter: PreparedOperatorFilter): boolean {
+  if (!doc.hasPassword && !doc.hasOtp) return false;
+  const reference = doc.lastUsedAt ?? doc.createdAt;
+  return filter.nowMs - reference > filter.dormantThresholdMs;
+}
+
+function hasFilterMatches(doc: IndexedItemDoc, filter: SearchHasFilter): boolean {
+  switch (filter) {
+    case '2fa':
+      return doc.hasOtp;
+    case 'notes':
+      return doc.notesPlaintext.length > 0;
+    case 'attachments':
+      return doc.hasAttachments;
+    case 'fields':
+      return doc.customFields.length > 0;
+    case 'password':
+      return doc.hasPassword;
+  }
+}
+
+/**
+ * Deterministic AND pre-filter over non-secret indexed metadata only.
+ * Operators never inspect password/OTP secrets, hidden field values,
+ * `/secret` notes, or revision payloads.
+ */
+function passesOperatorFilters(doc: IndexedItemDoc, filter: PreparedOperatorFilter): boolean {
+  if (filter.tags.length > 0 && !matchesAllTerms(doc.tagsLower, filter.tags)) return false;
+  if (filter.excludeTags.length > 0 && matchesAnyTerm(doc.tagsLower, filter.excludeTags)) {
+    return false;
+  }
+
+  const folderHaystacks = [doc.folderNameLower, doc.folderPathLower];
+  if (filter.folders.length > 0 && !matchesAllTerms(folderHaystacks, filter.folders)) return false;
+  if (filter.excludeFolders.length > 0 && matchesAnyTerm(folderHaystacks, filter.excludeFolders)) {
+    return false;
+  }
+
+  const urlHaystacks = [doc.urlLower, ...doc.customUrlsLower];
+  if (filter.urls.length > 0 && !matchesAllTerms(urlHaystacks, filter.urls)) return false;
+  if (filter.excludeUrls.length > 0 && matchesAnyTerm(urlHaystacks, filter.excludeUrls)) {
+    return false;
+  }
+
+  for (const hasFilter of filter.has) {
+    if (!hasFilterMatches(doc, hasFilter)) return false;
+  }
+  for (const hasFilter of filter.excludeHas) {
+    if (hasFilterMatches(doc, hasFilter)) return false;
+  }
+
+  for (const isFilter of filter.is) {
+    const matched = isFilter === 'dormant' ? isDormantDoc(doc, filter) : doc.isFavorite;
+    if (!matched) return false;
+  }
+  for (const isFilter of filter.excludeIs) {
+    const matched = isFilter === 'dormant' ? isDormantDoc(doc, filter) : doc.isFavorite;
+    if (matched) return false;
+  }
+
+  return true;
+}
+
 /**
  * Queries the in-memory index with multi-token matching: an item matches
  * only when EVERY token hits at least one searchable field. Results are
  * scored by field weight (title > username/url > tag > customField >
  * notes) and carry `matchedIn`/`matchedFieldLabel`/`matchSnippet` per the
  * strongest contributing field.
+ *
+ * Structured operators (`tag:`, `in:`, `has:`, `is:`, `url:` plus `-`
+ * negation) are pre-filtered with AND semantics. Operator-only queries are
+ * ranked by favorite, usage, then title.
  *
  * Returns [] for empty queries or when the index is empty (locked).
  */
@@ -697,11 +968,12 @@ export function querySearchIndex(
     limit: options.limit ?? SEARCH_INDEX_LIMITS.MAX_RESULTS,
   };
 
-  const tokens = query
-    .toLowerCase()
-    .split(/\s+/)
+  const parsed = parseSearchQuery(typeof query === 'string' ? query : '');
+  const tokens = parsed.freeTextTokens
+    .map((token) => token.toLowerCase())
     .filter((token) => token.length > 0);
-  if (tokens.length === 0 || searchIndex.size === 0) {
+  const operatorOnly = parsed.hasOperators && tokens.length === 0;
+  if ((tokens.length === 0 && !operatorOnly) || searchIndex.size === 0) {
     return [];
   }
 
@@ -714,14 +986,20 @@ export function querySearchIndex(
     // Breadcrumbs degrade to 'Home' when folder data is unavailable.
   }
 
+  const operatorFilter = parsed.hasOperators ? prepareOperatorFilter(parsed) : null;
+
   interface ScoredResult {
     doc: IndexedItemDoc;
-    primary: TokenFieldMatch;
+    primary: TokenFieldMatch | null;
     score: number;
   }
   const scored: ScoredResult[] = [];
 
   for (const doc of searchIndex.values()) {
+    if (operatorFilter && !passesOperatorFilters(doc, operatorFilter)) {
+      continue;
+    }
+
     let totalScore = 0;
     let primary: TokenFieldMatch | null = null;
     let allTokensMatched = true;
@@ -738,34 +1016,47 @@ export function querySearchIndex(
       }
     }
 
-    if (!allTokensMatched || !primary) {
+    if (!allTokensMatched) {
       continue;
     }
 
-    const isFavoriteBoost = doc.isFavorite ? 5 : 0;
-    scored.push({ doc, primary, score: totalScore + isFavoriteBoost + usageBoost(doc) });
+    if (operatorOnly) {
+      scored.push({ doc, primary: null, score: 0 });
+    } else if (primary) {
+      const isFavoriteBoost = doc.isFavorite ? 5 : 0;
+      scored.push({ doc, primary, score: totalScore + isFavoriteBoost + usageBoost(doc) });
+    }
   }
 
   scored.sort((a, b) => {
+    if (operatorOnly) {
+      if (a.doc.isFavorite !== b.doc.isFavorite) return a.doc.isFavorite ? -1 : 1;
+      const usageDiff = usageBoost(b.doc) - usageBoost(a.doc);
+      if (usageDiff !== 0) return usageDiff;
+      return a.doc.title.localeCompare(b.doc.title);
+    }
     if (b.score !== a.score) return b.score - a.score;
     return a.doc.title.localeCompare(b.doc.title);
   });
 
   // Snippets/breadcrumbs are materialized only for the surviving results.
-  return scored.slice(0, resolved.limit).map(
-    (entry): SearchResultItem => ({
+  return scored.slice(0, resolved.limit).map((entry): SearchResultItem => {
+    const result: SearchResultItem = {
       type: 'item',
       id: entry.doc.id,
       title: entry.doc.title,
       subtitle: entry.doc.username || entry.doc.url || 'No details',
       emoji: entry.doc.emoji,
       breadcrumb: buildBreadcrumb(entry.doc.folderId, folderMap),
-      matchedIn: entry.primary.source,
-      matchedFieldLabel: entry.primary.fieldLabel,
-      matchSnippet: buildPrimarySnippet(entry.doc, entry.primary),
+      matchSnippet: entry.primary ? buildPrimarySnippet(entry.doc, entry.primary) : '',
       hasPassword: entry.doc.hasPassword,
       hasOtp: entry.doc.hasOtp,
       username: entry.doc.username || undefined,
-    }),
-  );
+    };
+    if (entry.primary) {
+      result.matchedIn = entry.primary.source;
+      result.matchedFieldLabel = entry.primary.fieldLabel;
+    }
+    return result;
+  });
 }

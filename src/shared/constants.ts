@@ -433,3 +433,34 @@ export const CROSS_VAULT_TRANSFER_CONFIG = {
   MAX_ITEMS: 50,
   DEFAULT_TARGET_FOLDER_NAME: 'Transferred Items',
 } as const;
+
+// ---------------------------------------------------------------------------
+// Item Revision History, Zero-Knowledge WebDAV Sync & Search Operators (v0.17.0)
+// ---------------------------------------------------------------------------
+
+/** Konfigurasi item-level encrypted revision history (v0.17.0 Fase 2). */
+export const ITEM_REVISION_CONFIG = {
+  /** Maksimal revisi tersimpan per item (ring-buffer FIFO). */
+  MAX_REVISIONS_PER_ITEM: 15,
+  /** Jendela coalescing (ms): edit beruntun pada item yang sama dalam 60 detik digabung ke revisi terbaru. */
+  COALESCE_WINDOW_MS: 60_000,
+  /** Batas ukuran JSON snapshot per revisi sebelum enkripsi (256 KB). */
+  MAX_SNAPSHOT_BYTES: 256 * 1024,
+} as const;
+
+/** Konfigurasi Built-in Zero-Knowledge WebDAV Sync (v0.17.0 Fase 3). */
+export const WEBDAV_SYNC_CONFIG = {
+  /** Timeout per request HTTP WebDAV (ms). */
+  REQUEST_TIMEOUT_MS: 20_000,
+  /** Debounce auto-sync setelah saveDatabase() agar edit beruntun tidak spam upload (ms). */
+  AUTO_SYNC_DEBOUNCE_MS: 5_000,
+  /** Batas ukuran file DB/attachment yang diizinkan diunduh dari remote (100 MB). */
+  MAX_REMOTE_FILE_BYTES: 100 * 1024 * 1024,
+  MANIFEST_FILENAME: 'sync-manifest.json',
+  DB_FILENAME: 'vault.db',
+  AUTH_FILENAME: 'vault.auth.json',
+  ATTACHMENTS_DIR: 'attachments',
+} as const;
+
+/** Key operator pencarian terstruktur yang didukung (v0.17.0 Fase 1). */
+export const SEARCH_OPERATOR_KEYS = ['tag', 'in', 'has', 'is', 'url'] as const;

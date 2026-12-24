@@ -60,6 +60,20 @@ CREATE TABLE IF NOT EXISTS item_password_history (
 
 CREATE INDEX IF NOT EXISTS idx_password_history_item ON item_password_history(item_id, changed_at DESC);
 
+-- Item-Level Encrypted Revision History (Schema v10, capped ring buffer per item)
+CREATE TABLE IF NOT EXISTS item_revisions (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    snapshot_encrypted BLOB NOT NULL,
+    changed_fields TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'edit'
+        CHECK (reason IN ('edit', 'restore', 'merge', 'duplicate')),
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_item_revisions_item
+    ON item_revisions(item_id, created_at DESC);
+
 -- Encrypted Custom Fields (Notion-like properties per item)
 CREATE TABLE IF NOT EXISTS item_custom_fields (
     id TEXT PRIMARY KEY,
@@ -169,6 +183,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseCapitalize
 INSERT OR IGNORE INTO settings (key, value) VALUES ('defaultPassphraseIncludeNumber', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('trackItemUsage', 'true');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('dormantAccountDays', '365');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '9');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('itemRevisionsEnabled', 'true');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('schema_version', '10');
 
 

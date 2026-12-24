@@ -30,6 +30,7 @@ import type {
   Item,
   ItemDecrypted,
   ItemDuplicateOptions,
+  ItemRevisionFieldKey,
   PasswordHistoryEntryDecrypted,
   UrlMatchMode,
   TagUpdateInput,
@@ -52,6 +53,14 @@ import { logger } from '../../shared/logger';
 import { upsertIndexedItem, removeIndexedItem } from '../services/searchIndexService';
 import { recordItemUsage, resetUsageHistory } from '../services/usageTrackingService';
 import { recordAuditEvent } from '../services/auditLogService';
+import {
+  captureItemRevisionBeforeUpdate,
+  clearItemRevisions,
+  getItemRevisionDetail,
+  listItemRevisions,
+  restoreItemRevision,
+  type ItemRevisionUpdatePayload,
+} from '../services/itemRevisionService';
 
 /**
  * Best-effort search-index sync after an item mutation. Index failures must
@@ -1209,11 +1218,13 @@ export function registerItemHandlers(): void {
           normalizedCustomFields = customResult.fields;
         }
 
+        let normalizedOtpConfig: TotpConfig | null | undefined;
         if (fields.otpConfig !== undefined && fields.otpConfig !== null) {
           const { sanitized, error } = sanitizeTotpConfig(fields.otpConfig);
           if (error) {
             return { success: false, error: 'Invalid OTP configuration: ' + error };
           }
+          normalizedOtpConfig = sanitized;
           updateFields.otpSecretEncrypted = encryptString(
             sanitized.secret,
             key,
@@ -1222,6 +1233,7 @@ export function registerItemHandlers(): void {
           updateFields.otpDigits = sanitized.digits;
           updateFields.otpAlgorithm = sanitized.algorithm;
         } else if (fields.otpConfig === null) {
+          normalizedOtpConfig = null;
           updateFields.otpSecretEncrypted = null;
         }
 
@@ -1296,6 +1308,35 @@ export function registerItemHandlers(): void {
             oldPlaintext = secureClearString(oldPlaintext);
           }
           secureClear(oldBuf);
+        }
+
+        // Encrypted item-level revision capture (notes, custom fields, OTP,
+        // metadata). Best-effort: a revision failure must not block the update.
+        try {
+          const revisionPayload: ItemRevisionUpdatePayload = {};
+          if (updateFields.title !== undefined) revisionPayload.title = updateFields.title;
+          if (updateFields.username !== undefined) {
+            revisionPayload.username = updateFields.username;
+          }
+          if (updateFields.url !== undefined) revisionPayload.url = updateFields.url;
+          if (updateFields.urlMatchMode !== undefined) {
+            revisionPayload.urlMatchMode = updateFields.urlMatchMode;
+          }
+          if (fields.notes !== undefined) {
+            revisionPayload.notes = fields.notes ? fields.notes : null;
+          }
+          if (normalizedOtpConfig !== undefined) {
+            revisionPayload.otpConfig = normalizedOtpConfig;
+          }
+          if (normalizedCustomFields !== null) {
+            revisionPayload.customFields = normalizedCustomFields;
+          }
+          captureItemRevisionBeforeUpdate({ item: existing, payload: revisionPayload, dek: key });
+        } catch (error) {
+          logger.warn('Failed to capture item revision before update', {
+            itemId: id,
+            cause: error instanceof Error ? error.message : String(error),
+          });
         }
 
         const item = itemRepo.update(id, updateFields);
@@ -1520,6 +1561,130 @@ export function registerItemHandlers(): void {
       }
     },
   );
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_GET_REVISIONS, (_event, { itemId }: { itemId: string }) => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+
+      const key = getMasterKey();
+      if (!key) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+
+      const item = itemRepo.getById(itemId);
+      if (!item) {
+        return { success: false, error: 'Item not found.' };
+      }
+
+      // Metadata-only: snapshot blobs are never decrypted for the list view.
+      return { success: true, data: listItemRevisions(itemId) };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_GET_REVISION_DETAIL,
+    (_event, { itemId, revisionId }: { itemId: string; revisionId: string }) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const item = itemRepo.getById(itemId);
+        if (!item) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        const data = getItemRevisionDetail(itemId, revisionId, key);
+        return { success: true, data };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.ITEM_RESTORE_REVISION,
+    (
+      _event,
+      {
+        itemId,
+        revisionId,
+        fields,
+      }: { itemId: string; revisionId: string; fields?: ItemRevisionFieldKey[] },
+    ) => {
+      try {
+        if (!isDatabaseOpen()) {
+          return { success: false, error: 'Database is not open.' };
+        }
+
+        const key = getMasterKey();
+        if (!key) {
+          return { success: false, error: 'No master key available. Unlock first.' };
+        }
+
+        const existing = itemRepo.getById(itemId);
+        if (!existing) {
+          return { success: false, error: 'Item not found.' };
+        }
+
+        const updated = restoreItemRevision(itemId, revisionId, key, fields);
+        return { success: true, data: decryptItem(updated, key) };
+      } catch (error) {
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.ITEM_CLEAR_REVISIONS, (_event, { itemId }: { itemId: string }) => {
+    try {
+      if (!isDatabaseOpen()) {
+        return { success: false, error: 'Database is not open.' };
+      }
+
+      const key = getMasterKey();
+      if (!key) {
+        return { success: false, error: 'No master key available. Unlock first.' };
+      }
+
+      const item = itemRepo.getById(itemId);
+      if (!item) {
+        return { success: false, error: 'Item not found.' };
+      }
+
+      clearItemRevisions(itemId);
+      saveDatabase();
+      recordAuditEvent({
+        eventType: 'item_revisions_cleared',
+        severity: 'warning',
+        source: 'desktop',
+        metadata: { itemId },
+      });
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  });
 
   ipcMain.handle(IPC_CHANNELS.ITEM_DELETE, (_event, { id }: { id: string }) => {
     try {

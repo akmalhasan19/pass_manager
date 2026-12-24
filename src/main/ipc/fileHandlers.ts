@@ -33,6 +33,7 @@ import {
   resolveAttachmentFilePath,
 } from '../file-system/vaultPathResolver';
 import { getVaultById } from '../file-system/vaultRegistry';
+import { updateIndexedItemAttachments } from '../services/searchIndexService';
 
 const fileRepo = new FileAttachmentRepository();
 
@@ -341,6 +342,8 @@ export function registerFileHandlers(): void {
           storedPath,
         );
 
+        updateIndexedItemAttachments(itemId, true);
+
         return { success: true, data: attachment };
       } catch (error) {
         return {
@@ -562,6 +565,11 @@ export function registerFileHandlers(): void {
         }
 
         fileRepo.delete(attachmentId);
+
+        if (attachment.itemId) {
+          const remaining = fileRepo.getByItem(attachment.itemId);
+          updateIndexedItemAttachments(attachment.itemId, remaining.length > 0);
+        }
 
         return { success: true };
       } catch (error) {

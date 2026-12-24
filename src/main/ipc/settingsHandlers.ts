@@ -95,6 +95,7 @@ export function validateVaultHardeningSetting(key: string, value: string): strin
     case 'defaultPassphraseCapitalize':
     case 'defaultPassphraseIncludeNumber':
     case 'trackItemUsage':
+    case 'itemRevisionsEnabled':
       return value === 'true' || value === 'false' ? null : `Invalid boolean value for ${key}.`;
     case 'dormantAccountDays': {
       const parsedDays = Number.parseInt(value, 10);

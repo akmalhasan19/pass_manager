@@ -17,6 +17,8 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { parseSearchQuery } from '../../shared/searchQueryParser';
+import type { ParsedSearchQuery, SearchHasFilter } from '../../shared/types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -103,16 +105,58 @@ function generateId(prefix = 'id'): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 11)}`;
 }
 
-/**
- * Perform fuzzy matching locally for instant feedback.
- * Mirrors the scoring logic in quickPickerManager.
- */
-function fuzzySearch(items: QuickPickerItem[], query: string): QuickPickerItem[] {
-  if (!query || query.trim().length === 0) {
+function matchesLocalHasFilter(item: QuickPickerItem, filter: SearchHasFilter): boolean {
+  switch (filter) {
+    case '2fa':
+      return Boolean(item.hasOtp);
+    case 'password':
+      return Boolean(item.hasPassword);
+    case 'fields':
+      return (item.customFieldCount ?? 0) > 0;
+    case 'notes':
+    case 'attachments':
+      // Notes/attachment presence is not part of the overlay item metadata;
+      // fail closed so operators never return unfiltered items.
+      return false;
+  }
+}
+
+function matchesLocalOperators(item: QuickPickerItem, parsed: ParsedSearchQuery): boolean {
+  // Tags and folders are only known to the main-process search index.
+  if (parsed.tags.length > 0 || parsed.excludeTags.length > 0) return false;
+  if (parsed.folders.length > 0 || parsed.excludeFolders.length > 0) return false;
+
+  const url = (item.url ?? '').toLowerCase();
+  for (const term of parsed.urls) {
+    if (!url.includes(term.toLowerCase())) return false;
+  }
+  for (const term of parsed.excludeUrls) {
+    if (url.includes(term.toLowerCase())) return false;
+  }
+  for (const filter of parsed.has) {
+    if (!matchesLocalHasFilter(item, filter)) return false;
+  }
+  for (const filter of parsed.excludeHas) {
+    if (matchesLocalHasFilter(item, filter)) return false;
+  }
+  for (const filter of parsed.is) {
+    if (filter === 'dormant') return false;
+    if (!item.isFavorite) return false;
+  }
+  for (const filter of parsed.excludeIs) {
+    if (filter === 'dormant') continue;
+    if (item.isFavorite) return false;
+  }
+  return true;
+}
+
+/** Text-only fuzzy scoring (mirrors quickPickerManager). */
+function scoreItemsByText(items: QuickPickerItem[], queryText: string): QuickPickerItem[] {
+  if (!queryText || queryText.trim().length === 0) {
     return items.slice(0, 50);
   }
 
-  const normalizedQuery = query.toLowerCase().trim();
+  const normalizedQuery = queryText.toLowerCase().trim();
   const queryTokens = normalizedQuery.split(/\s+/);
 
   const scored: Array<{ item: QuickPickerItem; score: number }> = [];
@@ -171,6 +215,33 @@ function fuzzySearch(items: QuickPickerItem[], query: string): QuickPickerItem[]
     .sort((a, b) => b.score - a.score)
     .slice(0, 50)
     .map(({ item }) => item);
+}
+
+/**
+ * Perform fuzzy matching locally for instant feedback.
+ * Mirrors the scoring logic in quickPickerManager, including structured
+ * search operators when the IPC search path is unavailable.
+ */
+function fuzzySearch(items: QuickPickerItem[], query: string): QuickPickerItem[] {
+  if (!query || query.trim().length === 0) {
+    return items.slice(0, 50);
+  }
+
+  const parsed = parseSearchQuery(query);
+  if (!parsed.hasOperators) {
+    return scoreItemsByText(items, query);
+  }
+
+  const filtered = items.filter((item) => matchesLocalOperators(item, parsed));
+  if (parsed.freeTextTokens.length === 0) {
+    return [...filtered]
+      .sort((a, b) => {
+        if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+        return a.title.localeCompare(b.title);
+      })
+      .slice(0, 50);
+  }
+  return scoreItemsByText(filtered, parsed.freeTextTokens.join(' '));
 }
 
 // ---------------------------------------------------------------------------

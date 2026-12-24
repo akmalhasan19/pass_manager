@@ -242,6 +242,19 @@ export function getLastKnownFileHash(): string | null {
   return lastKnownFileHash;
 }
 
+type PostSaveHook = (vaultId: string) => void;
+let postSaveHook: PostSaveHook | null = null;
+
+/**
+ * Registers a best-effort listener invoked after a successful `saveDatabase()`.
+ * Used by WebDAV auto-sync so `connection.ts` does not import higher-level
+ * services (avoids circular imports). Exceptions are swallowed so the hook can
+ * never break persistence.
+ */
+export function setPostSaveHook(hook: PostSaveHook | null): void {
+  postSaveHook = hook;
+}
+
 function sha256Hex(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex');
 }
@@ -694,6 +707,13 @@ export function saveDatabase(options?: { forceOverwrite?: boolean }): void {
     recordKnownFileState(data, path);
     notifySelfWriteFinished(lastKnownFileHash ?? sha256Hex(data), lastKnownMtimeMs ?? Date.now());
     needsFullDbEncryptionUpgrade = false;
+    if (postSaveHook) {
+      try {
+        postSaveHook(vaultId);
+      } catch {
+        // Best-effort hook: never break persistence or leak details.
+      }
+    }
   } finally {
     secureClear(rawSqlite);
     secureClear(spdbBuffer);

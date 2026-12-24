@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultPassphraseIncludeNumber: PASSPHRASE_DEFAULTS.DEFAULT_INCLUDE_NUMBER,
   trackItemUsage: USAGE_TRACKING_CONFIG.DEFAULT_ENABLED,
   dormantAccountDays: USAGE_TRACKING_CONFIG.DEFAULT_DORMANT_DAYS,
+  itemRevisionsEnabled: true,
 };
 
 type SettingKey = keyof AppSettings;

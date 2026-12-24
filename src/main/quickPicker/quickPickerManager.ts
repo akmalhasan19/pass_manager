@@ -35,6 +35,7 @@ import { setVaultLockState } from '../shortcuts/shortcutManager';
 import type { ClipboardCopyResult } from '../services/clipboardService';
 import type { Item, QuickPickerCustomFieldMeta, SearchMatchSource } from '../../shared/types';
 import { querySearchIndex, readSearchSettingsFromDb } from '../services/searchIndexService';
+import { parseSearchQuery } from '../../shared/searchQueryParser';
 import { CustomFieldRepository } from '../database/repositories/CustomFieldRepository';
 import { QUICK_PICKER_CUSTOM_FIELD_CONFIG } from '../../shared/constants';
 import { assertValidId } from '../../shared/sqlSafety';
@@ -218,6 +219,7 @@ function fuzzySearch(
 
   const normalizedQuery = query.toLowerCase().trim();
   const queryTokens = normalizedQuery.split(/\s+/);
+  const parsed = parseSearchQuery(query);
 
   // Deep search first: the in-memory index (notes + non-hidden custom
   // fields + tags + metadata) ranked by field weight. Secret values
@@ -240,6 +242,12 @@ function fuzzySearch(
       matchedFieldLabel: result.matchedFieldLabel,
       matchSnippet: result.matchSnippet,
     });
+  }
+
+  // Operator queries are fully resolved by the search index; local fuzzy
+  // fallback would bypass the operator filters and must be skipped.
+  if (parsed.hasOperators) {
+    return merged.slice(0, 50);
   }
 
   const scored: Array<{ item: Item; score: number }> = [];
